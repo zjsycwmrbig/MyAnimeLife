@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   cleanDisplayTitle,
   extractBilibiliIds,
+  extractTitleEntities,
   extractTitleVariants,
   normalizeTitle,
 } from "../src/core/title-normalize.js";
@@ -33,6 +34,20 @@ test("extractTitleVariants includes bracketed and split title candidates", () =>
   assert.ok(variants.includes("【10月新番】相反的你和我"));
   assert.ok(variants.includes("10月新番"));
   assert.ok(variants.includes("相反的你和我"));
+});
+
+test("extractTitleEntities splits by symbols and excludes non-title noise", () => {
+  assert.deepEqual(
+    extractTitleEntities("4K超清《暗黑格林童话》全6集 (CLAMP)"),
+    ["暗黑格林童话", "CLAMP"],
+  );
+  assert.deepEqual(
+    extractTitleEntities("[BD1080P][简繁内封] 葬送的芙莉莲 第01集 [完结]"),
+    ["葬送的芙莉莲"],
+  );
+  const variants = extractTitleVariants("4K超清《暗黑格林童话》全6集 (CLAMP)");
+  assert.ok(variants.includes("暗黑格林童话"));
+  assert.ok(variants.includes("CLAMP"));
 });
 
 test("extracts Bilibili media, season and episode ids", () => {

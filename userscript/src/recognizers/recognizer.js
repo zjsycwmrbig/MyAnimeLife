@@ -12,7 +12,7 @@ import {
 } from "./bilibili.js";
 import { inferAnimeWithDeepSeek } from "./deepseek.js";
 
-const MAX_REGEX_INDEX_QUERIES = 8;
+const MAX_REGEX_INDEX_QUERIES = 12;
 const BATCH_MATCH_CHUNK_SIZE = 40;
 
 function yieldToEventLoop() {

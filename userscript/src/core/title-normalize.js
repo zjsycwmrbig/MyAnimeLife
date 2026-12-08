@@ -31,6 +31,41 @@ const EPISODE_PATTERNS = [
 
 const SEPARATORS = /\s+[-–—|｜]\s+|\s*[|｜]\s*/u;
 
+const NOISE_ENTITY_TERM =
+  "(?:[248]k|2160p|1080p|720p|480p|360p|uhd|fhd|hd|sd|bdrip|bd|dvdrip|dvd|web-?dl|webrip|hevc|avc|x264|x265|h264|h265|10bit|8bit|aac|flac|mp4|mkv|avi|hdr|sdr|60fps|120fps|超清|高清|标清|蓝光|原盘|高码|流畅|极速|臻彩|杜比|全集|合集|完结|已完结|连载中?|更新中|中字|中文字幕|双语|双语字幕|简中|繁中|简繁|内嵌|内封|外挂|无修版?|未删减版?|完整版|删减版|抢先版|国语|日语|粤语|配音|生肉|熟肉|官中|机翻|独家|免费|正版|在线观看|免费观看|第?(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期|季|部)|全(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期|季|部)|更新至(?:第)?(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期)|s\\d{1,2}e\\d{1,3}|ep?\\d{1,4})";
+const NOISE_ENTITY_REGEX = new RegExp(`^(?:${NOISE_ENTITY_TERM})+$`, "iu");
+
+function isNoiseEntity(token) {
+  const value = String(token ?? "").trim();
+  if (!value) {
+    return true;
+  }
+  return NOISE_ENTITY_REGEX.test(value);
+}
+
+export function extractTitleEntities(rawTitle) {
+  const base = cleanDisplayTitle(rawTitle);
+  if (!base) {
+    return [];
+  }
+
+  const seen = new Set();
+  const entities = [];
+  const tokens = base.replace(/[\p{P}\p{S}]+/gu, " ").split(/\s+/u);
+
+  for (const token of tokens) {
+    const cleaned = token.trim();
+    const key = normalizeTitle(cleaned);
+    if (!cleaned || key.length < 2 || isNoiseEntity(cleaned) || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    entities.push(cleaned);
+  }
+
+  return entities;
+}
+
 function replaceHtmlEntities(value) {
   return value.replace(
     /&(?:amp|apos|quot|lt|gt|nbsp|#39);/giu,
@@ -74,7 +109,7 @@ export function normalizeTitle(rawTitle) {
 }
 
 export function extractTitleVariants(rawTitle, options = {}) {
-  const maxVariants = options.maxVariants ?? 8;
+  const maxVariants = options.maxVariants ?? 12;
   const base = cleanDisplayTitle(rawTitle);
   if (!base) {
     return [];
@@ -115,6 +150,10 @@ export function extractTitleVariants(rawTitle, options = {}) {
   const colonIndex = base.search(/[：:]/u);
   if (colonIndex > 1) {
     add(base.slice(0, colonIndex));
+  }
+
+  for (const entity of extractTitleEntities(base)) {
+    add(entity);
   }
 
   return variants.slice(0, maxVariants);

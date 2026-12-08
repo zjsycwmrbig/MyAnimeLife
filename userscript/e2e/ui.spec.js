@@ -843,7 +843,27 @@ test("selects a search candidate and saves a local rating draft", async ({
 
   const host = page.locator("#bangumi-scout-host");
   await host.getByRole("button", { name: "手动搜索" }).click();
-  await host.locator(".scout-search input").fill("芙莉莲");
+  const searchInput = host.locator(".scout-search input");
+  await searchInput.fill("相反的你");
+  await expect(
+    host.locator(".scout-manual-results .scout-list-row"),
+  ).toHaveCount(0);
+
+  await searchInput.press("Enter");
+  await expect(
+    host
+      .locator(".scout-manual-results .scout-list-row")
+      .filter({ hasText: "相反的你和我" })
+      .first(),
+  ).toBeVisible();
+
+  await searchInput.fill("芙莉莲");
+  await expect(
+    host
+      .locator(".scout-manual-results .scout-list-row")
+      .filter({ hasText: "葬送的芙莉莲" }),
+  ).toHaveCount(0);
+  await host.locator(".scout-search").getByRole("button", { name: "搜索" }).click();
 
   const frierenRow = host
     .locator(".scout-manual-results .scout-list-row")

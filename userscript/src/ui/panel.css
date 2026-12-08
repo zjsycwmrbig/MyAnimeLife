@@ -638,11 +638,19 @@ button {
 }
 
 .scout-search {
-  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-top: 12px;
 }
 
-.scout-search .lucide {
+.scout-search-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.scout-search-field > .lucide {
   position: absolute;
   top: 50%;
   left: 10px;
@@ -651,6 +659,11 @@ button {
   color: var(--scout-muted);
   pointer-events: none;
   transform: translateY(-50%);
+}
+
+.scout-search .scout-button {
+  flex-shrink: 0;
+  min-height: 34px;
 }
 
 .scout-search input,

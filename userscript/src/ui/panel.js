@@ -859,8 +859,21 @@ export class ScoutPanel {
       placeholder: "手动搜索番剧名或别名",
       autocomplete: "off",
       attrs: { "aria-label": "手动搜索番剧" },
-      on: { input: () => this.scheduleManualSearch() },
+      on: {
+        keydown: (event) => {
+          if (event.key === "Enter" && !event.isComposing) {
+            event.preventDefault();
+            this.runManualSearch();
+          }
+        },
+      },
     });
+    this.manualSearchSubmitButton = button(
+      "搜索",
+      Search,
+      () => this.runManualSearch(),
+      { variant: "primary" },
+    );
     this.manualSearchResults = element("div", {
       className: "scout-list scout-manual-results",
     });
@@ -873,8 +886,11 @@ export class ScoutPanel {
           "索引搜索",
         ]),
         element("div", { className: "scout-search" }, [
-          icon(Search),
-          this.searchInput,
+          element("div", { className: "scout-search-field" }, [
+            icon(Search),
+            this.searchInput,
+          ]),
+          this.manualSearchSubmitButton,
         ]),
         this.manualSearchResults,
       ],
@@ -3849,18 +3865,19 @@ export class ScoutPanel {
     this.batchRenderTimer = window.setTimeout(scan, 0);
   }
 
-  scheduleManualSearch() {
+  runManualSearch() {
     clearTimeout(this.searchTimer);
     const query = this.searchInput.value.trim();
     if (!query) {
-      this.manualSearchSection.hidden = true;
+      this.manualSearchRows = [];
+      this.manualSearchResults.textContent = "";
+      this.showToast("请输入番剧名或别名");
+      this.searchInput.focus();
       return;
     }
     this.manualSearchSection.hidden = false;
-    this.searchTimer = setTimeout(() => {
-      const results = this.recognizer.search(query, { limit: 10 });
-      this.renderManualSearchRows(results);
-    }, 180);
+    const results = this.recognizer.search(query, { limit: 10 });
+    this.renderManualSearchRows(results);
   }
 
   showManualSearch() {
