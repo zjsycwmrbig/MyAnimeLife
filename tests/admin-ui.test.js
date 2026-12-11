@@ -188,28 +188,56 @@ test("catalog discovery keeps source status collapsed and merges advanced filter
   assert.match(styles, /\.catalog-fetch-mode \{/u);
 });
 
-test("watching reminder settings expose schedule, trigger mode, channel, and secrets guide", async () => {
-  const [html, source] = await Promise.all([
+test("watching reminder settings match admin design system and expose immediate test controls", async () => {
+  const [html, styles, source, runtime, server] = await Promise.all([
     readAdminFile("index.html"),
+    readAdminFile("styles.css"),
     readAdminFile("catalog.js"),
+    readAdminFile("runtime.js"),
+    readAdminFile("../scripts/admin.mjs"),
   ]);
   for (const id of [
     "watchingNotifyEnabled",
     "watchingNotifyChannel",
+    "watchingNotifyScheduleGrid",
     "watchingNotifyFrequency",
     "watchingNotifyWeekday",
     "watchingNotifyHour",
     "watchingNotifyTimezone",
+    "watchingNotifyTriggerModeField",
     "watchingNotifyTriggerMode",
     "watchingNotifyBacklogThreshold",
     "watchingNotifyAiredThreshold",
     "watchingNotifyIncludeCover",
     "watchingNotifyIncludePlanToWatch",
+    "watchingNotifyStatusBadge",
+    "watchingNotifyTestDryRun",
+    "watchingNotifyTestSend",
+    "watchingNotifyTestForce",
+    "watchingNotifyActionsLink",
+    "watchingNotifyDirtyHint",
+    "watchingNotifyTestStatus",
+    "watchingNotifyTestOutput",
     "watchingNotifyGuide",
   ]) {
     assert.match(html, new RegExp(`id="${id}"`, "u"));
   }
+  for (const channel of ["smtp", "resend", "issue"]) {
+    assert.match(
+      html,
+      new RegExp(`name="watchingNotifyChannel" value="${channel}"`, "u"),
+    );
+  }
+  assert.match(html, /<details id="watchingNotifyGuide" class="tag-advanced-settings/u);
+  assert.match(styles, /\.field select \{/u);
+  assert.match(styles, /\.field\[hidden\] \{\s*display: none;/u);
+  assert.match(styles, /\.notify-test-panel \{/u);
+  assert.doesNotMatch(styles, /--surface-soft\b/u);
   assert.match(source, /function renderWatchingNotifySettings\(/u);
   assert.match(source, /function readWatchingNotifyForm\(/u);
   assert.match(source, /function syncWatchingNotifyControls\(/u);
+  assert.match(source, /async function triggerWatchingReminderTest\(/u);
+  assert.match(source, /api\("\/api\/notifications\/watching\/test"/u);
+  assert.match(runtime, /url\.pathname === "\/api\/notifications\/watching\/test"/u);
+  assert.match(server, /url\.pathname === "\/api\/notifications\/watching\/test"/u);
 });

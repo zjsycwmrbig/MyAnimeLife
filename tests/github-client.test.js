@@ -785,3 +785,113 @@ test("turns a stale branch update into an actionable conflict", async () => {
       /刷新后重新操作/u.test(error.message),
   );
 });
+
+test("dispatches watching reminders workflow and resolves the newly queued run URL", async () => {
+  const requests = [];
+  const createdAt = new Date().toISOString();
+  const client = new GitHubClient({
+    repository: "example/anime",
+    branch: "main",
+    token: "github_pat_secret",
+    sleepImpl: async () => {},
+    fetchImpl: async (url, init = {}) => {
+      requests.push({
+        url,
+        method: init.method ?? "GET",
+        body: init.body ? JSON.parse(init.body) : null,
+      });
+      if (url.endsWith("/dispatches")) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes("/runs?")) {
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 987654,
+                status: "queued",
+                created_at: createdAt,
+                html_url: "https://github.com/example/anime/actions/runs/987654",
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+  const store = new GitHubAdminStore(client);
+  const result = await store.triggerWatchingReminderTest({
+    dryRun: false,
+    forceSend: true,
+    channel: "resend",
+  });
+
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].method, "POST");
+  assert.match(
+    requests[0].url,
+    /\/repos\/example\/anime\/actions\/workflows\/watching-reminders\.yml\/dispatches$/u,
+  );
+  assert.deepEqual(requests[0].body, {
+    ref: "main",
+    inputs: {
+      dry_run: "false",
+      force_send: "true",
+      channel: "resend",
+    },
+  });
+  assert.equal(result.mode, "github");
+  assert.equal(result.dispatched, true);
+  assert.equal(result.runId, 987654);
+  assert.equal(
+    result.runUrl,
+    "https://github.com/example/anime/actions/runs/987654",
+  );
+});
+
+test("explains required Actions permission or missing workflow when reminder dispatch fails", async () => {
+  for (const [status, pattern] of [
+    [403, /Actions: Read and write/u],
+    [404, /watching-reminders\.yml/u],
+  ]) {
+    const client = new GitHubClient({
+      repository: "example/anime",
+      branch: "main",
+      token: "github_pat_secret",
+      sleepImpl: async () => {},
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ message: "Forbidden" }), {
+          status,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+
+    await assert.rejects(
+      () => client.dispatchWatchingReminders({ dryRun: true, channel: "smtp" }),
+      (error) => error instanceof GitHubApiError && error.status === status && pattern.test(error.message),
+    );
+  }
+
+  const readOnlyStore = new GitHubAdminStore(
+    new GitHubClient({ repository: "example/anime", branch: "main", token: "" }),
+  );
+  await assert.rejects(
+    () => readOnlyStore.triggerWatchingReminderTest({ dryRun: true }),
+    /Token/u,
+  );
+
+  const writer = new GitHubClient({
+    repository: "example/anime",
+    branch: "main",
+    token: "github_pat_secret",
+  });
+  await assert.rejects(
+    () => writer.dispatchWatchingReminders({ channel: "telegram" }),
+    /不支持的提醒方式/u,
+  );
+});

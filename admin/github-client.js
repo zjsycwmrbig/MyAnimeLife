@@ -27,6 +27,7 @@ import {
   updateFromTemplate,
 } from "./template-updater.js";
 import {
+  WATCHING_NOTIFICATION_CHANNELS,
   applySiteSettings,
   siteSettingsPayload,
 } from "../scripts/site-settings.mjs";
@@ -41,6 +42,7 @@ import {
 } from "../scripts/bangumi-cache-data.mjs";
 
 const API_ROOT = "https://api.github.com";
+const WATCHING_REMINDERS_WORKFLOW = "watching-reminders.yml";
 const RAW_ROOT = "https://raw.githubusercontent.com";
 const DEFAULT_BACKUP_LIMIT = 5;
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -466,6 +468,75 @@ export class GitHubClient {
         : 0;
     const delay = error.retryAfterMs ?? exponentialDelay + jitter;
     await this.sleepImpl(delay);
+  }
+
+  async dispatchWatchingReminders(options = {}) {
+    const dryRun = options.dryRun !== false;
+    const forceSend = options.forceSend !== false;
+    const channel = cleanString(options.channel);
+    if (channel && !WATCHING_NOTIFICATION_CHANNELS.includes(channel)) {
+      throw new Error(`不支持的提醒方式：${channel}`);
+    }
+    const workflowPath = `/actions/workflows/${encodeURIComponent(WATCHING_REMINDERS_WORKFLOW)}`;
+    const workflowUrl = `https://github.com/${this.repository}/actions/workflows/${WATCHING_REMINDERS_WORKFLOW}`;
+    const dispatchedAt = Date.now();
+    try {
+      await this.request(`${workflowPath}/dispatches`, {
+        method: "POST",
+        body: {
+          ref: this.branch,
+          inputs: {
+            dry_run: String(dryRun),
+            force_send: String(forceSend),
+            channel,
+          },
+        },
+      });
+    } catch (error) {
+      if (error instanceof GitHubApiError) {
+        if (error.status === 403) {
+          throw new GitHubApiError(
+            403,
+            "GitHub 拒绝触发工作流 (HTTP 403)。请确认当前 Token 对该仓库拥有 Actions: Read and write 权限，或直接前往仓库 Actions 页面手动点击 Run workflow。",
+          );
+        }
+        if (error.status === 404) {
+          throw new GitHubApiError(
+            404,
+            `未找到追番提醒工作流（.github/workflows/${WATCHING_REMINDERS_WORKFLOW}）或 Token 无权访问。请先在“关于我们 → 更新管理页”升级仓库，并确认 Token 拥有 Actions: Read and write 权限。`,
+          );
+        }
+        if (error.status === 422) {
+          throw new GitHubApiError(
+            422,
+            `无法触发追番提醒工作流 (HTTP 422)。请确认该工作流已在仓库 Actions 页面启用，且分支 ${this.branch} 存在。`,
+          );
+        }
+      }
+      throw error;
+    }
+
+    await this.sleepImpl(1000);
+    const runs = await this.request(
+      `${workflowPath}/runs?event=workflow_dispatch&branch=${encodeURIComponent(this.branch)}&per_page=5`,
+    ).catch(() => null);
+    const matchedRun = (runs?.workflow_runs ?? []).find((run) => {
+      const createdMs = Date.parse(run?.created_at ?? "");
+      return Number.isFinite(createdMs) && createdMs >= dispatchedAt - 15_000;
+    });
+    return {
+      mode: "github",
+      dispatched: true,
+      workflow: WATCHING_REMINDERS_WORKFLOW,
+      branch: this.branch,
+      dryRun,
+      forceSend,
+      channel,
+      workflowUrl,
+      runId: matchedRun?.id ?? null,
+      runUrl: matchedRun?.html_url ?? null,
+      runStatus: matchedRun?.status ?? "queued",
+    };
   }
 
   async getRepository() {
@@ -1230,6 +1301,11 @@ export class GitHubAdminStore {
       settings: siteSettingsPayload(next),
       file: "config/site.json",
     };
+  }
+
+  async triggerWatchingReminderTest(options = {}) {
+    this.requireWriteAccess();
+    return this.client.dispatchWatchingReminders(options);
   }
 
   async templateStatus(options = {}) {

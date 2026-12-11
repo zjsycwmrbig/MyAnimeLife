@@ -1276,17 +1276,40 @@
                   </label>
                 </div>
                 <p class="settings-section-intro">
-                  由 GitHub Actions 工作流 <code>watching-reminders.yml</code> 按时查询 <code>data/watching.jsonl</code> 在 Bangumi 的播映进度，并在满足条件时发送带封面的汇总提醒（默认仅在全集更新完成时触发）。为避免公开仓库泄露隐私，收件邮箱与发信密钥不会写入 <code>config/site.json</code>，请保存在仓库 Secrets 中。
+                  由 GitHub Actions 定时核对正在追番的 Bangumi 播映进度，默认仅在全集完结时发送带封面的汇总提醒。收件邮箱与发信密钥不会写入仓库配置，统一保存在仓库 Secrets 中。
                 </p>
-                <div class="settings-fields notify-settings-fields">
-                  <label class="field settings-field-wide">
-                    <span>提醒方式</span>
-                    <select id="watchingNotifyChannel">
-                      <option value="smtp">SMTP 邮箱（QQ / 163 / Gmail 等，发送 HTML 卡片邮件）</option>
-                      <option value="resend">Resend 邮件 API（HTTP 发信，发送 HTML 卡片邮件）</option>
-                      <option value="issue">GitHub Issue（免配邮箱密钥，通过仓库 Issue 触发账号邮件）</option>
-                    </select>
-                  </label>
+
+                <fieldset id="watchingNotifyChannel" class="notify-channel-fieldset">
+                  <legend>提醒方式</legend>
+                  <div class="template-choice-grid notify-channel-grid">
+                    <label class="template-choice notify-channel-choice">
+                      <input type="radio" name="watchingNotifyChannel" value="smtp" />
+                      <span class="notify-channel-head">
+                        <strong>SMTP 邮箱</strong>
+                        <span class="notify-channel-tag">HTML 邮件</span>
+                      </span>
+                      <small>QQ、163、Gmail 等授权码发信</small>
+                    </label>
+                    <label class="template-choice notify-channel-choice">
+                      <input type="radio" name="watchingNotifyChannel" value="resend" />
+                      <span class="notify-channel-head">
+                        <strong>Resend API</strong>
+                        <span class="notify-channel-tag">HTTP 发信</span>
+                      </span>
+                      <small>调用接口发送 HTML 卡片邮件</small>
+                    </label>
+                    <label class="template-choice notify-channel-choice">
+                      <input type="radio" name="watchingNotifyChannel" value="issue" />
+                      <span class="notify-channel-head">
+                        <strong>GitHub Issue</strong>
+                        <span class="notify-channel-tag">免配密钥</span>
+                      </span>
+                      <small>创建 Issue 并 @仓库所有者通知</small>
+                    </label>
+                  </div>
+                </fieldset>
+
+                <div id="watchingNotifyScheduleGrid" class="settings-fields notify-schedule-fields">
                   <label class="field">
                     <span>检查频率</span>
                     <select id="watchingNotifyFrequency">
@@ -1349,7 +1372,10 @@
                       <option value="Europe/London">伦敦时间（Europe/London）</option>
                     </select>
                   </label>
-                  <label class="field settings-field-wide">
+                </div>
+
+                <div class="settings-fields notify-trigger-fields">
+                  <label id="watchingNotifyTriggerModeField" class="field settings-field-wide">
                     <span>触发条件</span>
                     <select id="watchingNotifyTriggerMode">
                       <option value="completed">仅更新完成时提醒（默认）</option>
@@ -1367,31 +1393,101 @@
                     <span>已播总集数阈值（集）</span>
                     <input id="watchingNotifyAiredThreshold" type="number" min="1" max="500" step="1" inputmode="numeric" />
                   </label>
-                  <label class="field settings-field-wide">
-                    <span>站点访问地址（可选）</span>
-                    <input id="watchingNotifySiteUrl" type="url" maxlength="240" placeholder="留空则自动推断为 https://用户名.github.io/仓库名/" />
-                  </label>
                 </div>
 
                 <div class="notify-options-row">
-                  <label class="notify-checkbox">
+                  <label class="setting-toggle notify-option-toggle">
                     <input id="watchingNotifyIncludeCover" type="checkbox" />
-                    <span>在提醒中附带番剧封面图</span>
+                    <span>附带番剧封面图</span>
                   </label>
-                  <label id="watchingNotifyPlanToWatchWrap" class="notify-checkbox">
+                  <label id="watchingNotifyPlanToWatchWrap" class="setting-toggle notify-option-toggle" hidden>
                     <input id="watchingNotifyIncludePlanToWatch" type="checkbox" />
-                    <span>待看（第 0 集）也参与集数阈值提醒</span>
+                    <span>待看（第 0 集）参与集数阈值提醒</span>
                   </label>
                 </div>
 
-                <div id="watchingNotifyGuide" class="notify-setup-guide" aria-live="polite">
-                  <p id="watchingNotifySummary" class="notify-setup-summary"></p>
-                  <p id="watchingNotifySecretHint" class="notify-setup-copy"></p>
-                  <ul id="watchingNotifySecretList" class="notify-secret-list"></ul>
-                  <p class="notify-setup-footnote">
-                    可在仓库 Actions → <strong>Watching anime reminders</strong> → <strong>Run workflow</strong> 手动试跑（支持勾选演练或忽略去重）。去重状态自动保存在 <code>data/watching-notify-state.json</code>，不会触发 Pages 重新构建；GitHub Actions 定时任务在高峰期可能延迟数分钟至数十分钟。
+                <div class="notify-test-panel" aria-live="polite">
+                  <div class="notify-test-heading">
+                    <div>
+                      <h3>立即测试</h3>
+                      <p id="watchingNotifySummary" class="notify-test-summary"></p>
+                    </div>
+                    <span id="watchingNotifyStatusBadge" class="status-badge is-muted">未开启</span>
+                  </div>
+                  <div class="local-style-cache-actions notify-test-actions">
+                    <button
+                      id="watchingNotifyTestDryRun"
+                      class="button button-quiet"
+                      data-watching-test-control="true"
+                      type="button"
+                    >
+                      演练检查
+                    </button>
+                    <button
+                      id="watchingNotifyTestSend"
+                      class="button"
+                      data-watching-test-control="true"
+                      type="button"
+                    >
+                      立即发送测试
+                    </button>
+                    <label class="setting-toggle notify-option-toggle notify-inline-toggle">
+                      <input
+                        id="watchingNotifyTestForce"
+                        data-watching-test-control="true"
+                        type="checkbox"
+                        checked
+                      />
+                      <span>忽略历史去重</span>
+                    </label>
+                    <a
+                      id="watchingNotifyActionsLink"
+                      class="text-button notify-actions-link"
+                      target="_blank"
+                      rel="noreferrer"
+                      hidden
+                    >
+                      查看 Actions 记录
+                    </a>
+                  </div>
+                  <p id="watchingNotifyDirtyHint" class="notify-dirty-hint" hidden>
+                    当前触发条件或附带选项尚未保存；立即测试会临时采用上方所选提醒方式，其余规则以仓库已保存版本为准。
                   </p>
+                  <p
+                    id="watchingNotifyTestStatus"
+                    class="local-style-cache-status notify-test-status"
+                    role="status"
+                    aria-live="polite"
+                  ></p>
+                  <pre id="watchingNotifyTestOutput" class="notify-test-output" hidden></pre>
                 </div>
+
+                <details class="tag-advanced-settings notify-advanced-settings">
+                  <summary>高级提醒选项</summary>
+                  <div class="settings-fields">
+                    <label class="field settings-field-wide">
+                      <span>站点访问地址（可选）</span>
+                      <input
+                        id="watchingNotifySiteUrl"
+                        type="url"
+                        maxlength="240"
+                        placeholder="留空则自动推断为 https://用户名.github.io/仓库名/"
+                      />
+                      <small>仅在绑定自定义域名时需要填写，用于拼接提醒卡片里的详情页链接。</small>
+                    </label>
+                  </div>
+                </details>
+
+                <details id="watchingNotifyGuide" class="tag-advanced-settings notify-guide-details">
+                  <summary>通道配置指引</summary>
+                  <div class="notify-guide-body">
+                    <p id="watchingNotifySecretHint" class="notify-guide-copy"></p>
+                    <ul id="watchingNotifySecretList" class="notify-secret-list"></ul>
+                    <p class="notify-guide-footnote">
+                      在线点击「演练检查」或「立即发送测试」需要 Token 具备 <code>Actions: Read and write</code> 权限。去重状态写入 <code>data/watching-notify-state.json</code>，不会触发 Pages 重新构建；定时巡检在每小时 UTC :05 运行，高峰期可能延迟数分钟至数十分钟。
+                    </p>
+                  </div>
+                </details>
               </section>
 
               <section
@@ -1618,7 +1714,8 @@
             仅选择该数据仓库，并授予 Repository permissions →
             Contents: Read and write。若要通过管理页从模板更新，模板中的
             <code>.github/workflows/</code> 还需要 Workflows: Read and write；
-            仅编辑番剧数据时不需要该权限。不要使用写入 URL 或提交到仓库的 Token。
+            若要在站点设置中直接触发追番提醒测试，还需 Actions: Read and write；
+            仅编辑番剧数据时不需要这两项权限。不要使用写入 URL 或提交到仓库的 Token。
           </span>
           <a
             href="https://github.com/settings/personal-access-tokens/new"

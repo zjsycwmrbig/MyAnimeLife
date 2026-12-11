@@ -483,6 +483,9 @@ async function onlineApi(path, options) {
   if (url.pathname === "/api/settings" && method === "PUT") {
     return store.saveSiteSettings(parseBody(options));
   }
+  if (url.pathname === "/api/notifications/watching/test" && method === "POST") {
+    return store.triggerWatchingReminderTest(parseBody(options));
+  }
   if (url.pathname === "/api/bangumi-cache" && method === "GET") {
     const library = await githubLibrary(
       url.searchParams.get("fresh") === "1",

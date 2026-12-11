@@ -1,7 +1,12 @@
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { WATCHING_NOTIFICATION_CHANNELS } from "./site-settings.mjs";
 import { LibraryAdminStore } from "./admin-store.mjs";
 import { CatalogStore } from "./catalog-store.mjs";
 import { findDuplicateGroups } from "./duplicate-data.mjs";
@@ -12,7 +17,66 @@ const root = path.resolve(
 );
 const adminDirectory = path.join(root, "admin");
 const scriptsDirectory = path.join(root, "scripts");
+const execFileAsync = promisify(execFile);
 const store = new LibraryAdminStore(root);
+
+async function runLocalWatchingReminderTest(body = {}) {
+  const dryRun = body.dryRun !== false;
+  const forceSend = body.forceSend !== false;
+  const channel = String(body.channel ?? "").trim();
+  if (channel && !WATCHING_NOTIFICATION_CHANNELS.includes(channel)) {
+    const error = new Error(`不支持的提醒方式：${channel}`);
+    error.status = 400;
+    throw error;
+  }
+  const summaryFile = path.join(
+    os.tmpdir(),
+    `myanimelife-notify-summary-${crypto.randomUUID()}.md`,
+  );
+  const env = {
+    ...process.env,
+    GITHUB_EVENT_NAME: "manual",
+    GITHUB_STEP_SUMMARY: summaryFile,
+    NOTIFY_DRY_RUN: dryRun ? "true" : "false",
+    NOTIFY_FORCE_SEND: forceSend ? "true" : "false",
+    NOTIFY_CHANNEL_OVERRIDE: channel,
+  };
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      [path.join(scriptsDirectory, "notify-watching.mjs")],
+      {
+        cwd: root,
+        env,
+        timeout: 60_000,
+        maxBuffer: 1024 * 1024,
+      },
+    );
+    const summary = await fs.readFile(summaryFile, "utf8").catch(() => "");
+    return {
+      mode: "local",
+      dispatched: false,
+      dryRun,
+      forceSend,
+      channel,
+      summary: summary.trim(),
+      output: [stdout, stderr].map((part) => String(part ?? "").trim()).filter(Boolean).join("\n"),
+    };
+  } catch (error) {
+    const detail = [error.stderr, error.stdout]
+      .map((part) => String(part ?? "").trim())
+      .filter(Boolean)
+      .join("\n")
+      .split(/\r?\n/u)
+      .filter(Boolean)
+      .at(-1);
+    const wrapped = new Error(detail || error.message || "本地执行追番提醒失败");
+    wrapped.status = 500;
+    throw wrapped;
+  } finally {
+    await fs.rm(summaryFile, { force: true }).catch(() => {});
+  }
+}
 const catalogStore = new CatalogStore(root);
 const host = process.env.ADMIN_HOST || "127.0.0.1";
 const port = Number(process.env.ADMIN_PORT || 4174);
@@ -153,6 +217,18 @@ const server = http.createServer(async (request, response) => {
         response,
         200,
         await store.saveSiteSettings(await readBody(request)),
+      );
+      return;
+    }
+    if (
+      url.pathname === "/api/notifications/watching/test" &&
+      request.method === "POST"
+    ) {
+      assertLocalRequest(request);
+      sendJson(
+        response,
+        200,
+        await runLocalWatchingReminderTest(await readBody(request)),
       );
       return;
     }

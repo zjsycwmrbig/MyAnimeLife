@@ -62,6 +62,10 @@ const state = {
   loading: false,
   busy: false,
   settingsBusy: false,
+  watchingNotifyTestBusy: false,
+  watchingNotifyTestState: null,
+  watchingNotifyLastRunUrl: "",
+  watchingNotifySavedRuleKey: "",
   templateLogs: [],
   operationLogs: [],
   remoteSettings: null,
@@ -314,11 +318,16 @@ const elements = {
   tagRadarAliasGroups: document.querySelector("#tagRadarAliasGroups"),
   watchingNotifyEnabled: document.querySelector("#watchingNotifyEnabled"),
   watchingNotifyChannel: document.querySelector("#watchingNotifyChannel"),
+  watchingNotifyChannelInputs: [
+    ...document.querySelectorAll('input[name="watchingNotifyChannel"]'),
+  ],
+  watchingNotifyScheduleGrid: document.querySelector("#watchingNotifyScheduleGrid"),
   watchingNotifyFrequency: document.querySelector("#watchingNotifyFrequency"),
   watchingNotifyWeekdayField: document.querySelector("#watchingNotifyWeekdayField"),
   watchingNotifyWeekday: document.querySelector("#watchingNotifyWeekday"),
   watchingNotifyHour: document.querySelector("#watchingNotifyHour"),
   watchingNotifyTimezone: document.querySelector("#watchingNotifyTimezone"),
+  watchingNotifyTriggerModeField: document.querySelector("#watchingNotifyTriggerModeField"),
   watchingNotifyTriggerMode: document.querySelector("#watchingNotifyTriggerMode"),
   watchingNotifyBacklogField: document.querySelector("#watchingNotifyBacklogField"),
   watchingNotifyBacklogThreshold: document.querySelector("#watchingNotifyBacklogThreshold"),
@@ -329,6 +338,14 @@ const elements = {
   watchingNotifyPlanToWatchWrap: document.querySelector("#watchingNotifyPlanToWatchWrap"),
   watchingNotifyIncludePlanToWatch: document.querySelector("#watchingNotifyIncludePlanToWatch"),
   watchingNotifySummary: document.querySelector("#watchingNotifySummary"),
+  watchingNotifyStatusBadge: document.querySelector("#watchingNotifyStatusBadge"),
+  watchingNotifyTestDryRun: document.querySelector("#watchingNotifyTestDryRun"),
+  watchingNotifyTestSend: document.querySelector("#watchingNotifyTestSend"),
+  watchingNotifyTestForce: document.querySelector("#watchingNotifyTestForce"),
+  watchingNotifyActionsLink: document.querySelector("#watchingNotifyActionsLink"),
+  watchingNotifyDirtyHint: document.querySelector("#watchingNotifyDirtyHint"),
+  watchingNotifyTestStatus: document.querySelector("#watchingNotifyTestStatus"),
+  watchingNotifyTestOutput: document.querySelector("#watchingNotifyTestOutput"),
   watchingNotifySecretHint: document.querySelector("#watchingNotifySecretHint"),
   watchingNotifySecretList: document.querySelector("#watchingNotifySecretList"),
   settingsNav: [...document.querySelectorAll("[data-settings-nav]")],
@@ -874,11 +891,35 @@ function syncTagRadarControls() {
 }
 
 const NOTIFY_WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const NOTIFY_CHANNEL_LABELS = {
+  smtp: "SMTP 邮箱",
+  resend: "Resend API",
+  issue: "GitHub Issue",
+};
+
+function watchingNotifyRuleKey(config) {
+  const normalized = normalizeWatchingNotificationsConfig(config);
+  return JSON.stringify({
+    triggerMode: normalized.triggerMode,
+    backlogThreshold: normalized.backlogThreshold,
+    airedThreshold: normalized.airedThreshold,
+    includePlanToWatch: normalized.includePlanToWatch,
+    includeCover: normalized.includeCover,
+    siteUrl: normalized.siteUrl,
+  });
+}
+
+function selectedWatchingNotifyChannel() {
+  return (
+    elements.watchingNotifyChannelInputs.find((input) => input.checked)?.value ||
+    "smtp"
+  );
+}
 
 function readWatchingNotifyForm() {
   return {
     enabled: Boolean(elements.watchingNotifyEnabled?.checked),
-    channel: elements.watchingNotifyChannel?.value || "smtp",
+    channel: selectedWatchingNotifyChannel(),
     frequency: elements.watchingNotifyFrequency?.value || "weekly",
     weekday: Number.parseInt(elements.watchingNotifyWeekday?.value ?? "0", 10),
     hour: Number.parseInt(elements.watchingNotifyHour?.value ?? "20", 10),
@@ -898,13 +939,71 @@ function readWatchingNotifyForm() {
   };
 }
 
+function setWatchingNotifyTestStatus(message = "", tone = "", output = "") {
+  if (elements.watchingNotifyTestStatus) {
+    elements.watchingNotifyTestStatus.textContent = message;
+    elements.watchingNotifyTestStatus.classList.toggle("is-success", tone === "success");
+    elements.watchingNotifyTestStatus.classList.toggle("is-error", tone === "error");
+  }
+  if (elements.watchingNotifyTestOutput) {
+    const cleaned = String(output ?? "").trim();
+    elements.watchingNotifyTestOutput.textContent = cleaned;
+    elements.watchingNotifyTestOutput.hidden = !cleaned;
+  }
+}
+
+function renderWatchingNotifyBadge(config) {
+  const badge = elements.watchingNotifyStatusBadge;
+  if (!badge) {
+    return;
+  }
+  let text = config.enabled ? "已开启" : "未开启";
+  let tone = config.enabled ? "success" : "muted";
+  if (state.watchingNotifyTestBusy) {
+    text = "执行中";
+    tone = "muted";
+  } else if (state.watchingNotifyTestState === "dispatched") {
+    text = "已触发";
+    tone = "success";
+  } else if (state.watchingNotifyTestState === "done") {
+    text = "测试完成";
+    tone = "success";
+  } else if (state.watchingNotifyTestState === "error") {
+    text = "触发失败";
+    tone = "error";
+  }
+  badge.textContent = text;
+  badge.classList.toggle("is-muted", tone === "muted");
+  badge.classList.toggle("is-deleted", tone === "error");
+}
+
+function renderWatchingNotifyActionsLink() {
+  const link = elements.watchingNotifyActionsLink;
+  if (!link) {
+    return;
+  }
+  const runtime = getRuntime();
+  if (runtime.mode !== "github" || !runtime.repository) {
+    link.hidden = true;
+    link.removeAttribute("href");
+    return;
+  }
+  const fallbackUrl = `https://github.com/${runtime.repository}/actions/workflows/watching-reminders.yml`;
+  link.href = state.watchingNotifyLastRunUrl || fallbackUrl;
+  link.textContent = state.watchingNotifyLastRunUrl
+    ? "查看本次运行 ↗"
+    : "查看 Actions 记录";
+  link.hidden = false;
+}
+
 function renderWatchingNotifySettings(rawConfig) {
   if (!elements.watchingNotifyEnabled) {
     return;
   }
   const config = normalizeWatchingNotificationsConfig(rawConfig);
+  state.watchingNotifySavedRuleKey = watchingNotifyRuleKey(config);
   elements.watchingNotifyEnabled.checked = config.enabled;
-  elements.watchingNotifyChannel.value = config.channel;
+  selectRadio(elements.watchingNotifyChannelInputs, config.channel);
   elements.watchingNotifyFrequency.value = config.frequency;
   elements.watchingNotifyWeekday.value = String(config.weekday);
   elements.watchingNotifyHour.value = String(config.hour);
@@ -929,6 +1028,27 @@ function renderWatchingNotifySettings(rawConfig) {
   syncWatchingNotifyControls();
 }
 
+function buildWatchingSecretItem(entry) {
+  const li = document.createElement("li");
+  li.className = "notify-secret-item";
+  if (entry.name) {
+    const code = document.createElement("code");
+    code.className = "notify-secret-name";
+    code.textContent = entry.name;
+    li.append(code);
+  }
+  if (entry.badge) {
+    const badge = document.createElement("span");
+    badge.className = `notify-secret-badge${entry.required ? " is-required" : ""}`;
+    badge.textContent = entry.badge;
+    li.append(badge);
+  }
+  const desc = document.createElement("span");
+  desc.textContent = entry.desc;
+  li.append(desc);
+  return li;
+}
+
 function renderWatchingNotifyGuide(config) {
   if (
     !elements.watchingNotifySummary ||
@@ -945,56 +1065,61 @@ function renderWatchingNotifyGuide(config) {
   const ruleMap = {
     completed: "仅全集更新完成时提醒",
     backlog: `未看积压满 ${config.backlogThreshold} 集提醒`,
-    "completed-or-backlog": `全集完结，或未看积压满 ${config.backlogThreshold} 集提醒`,
+    "completed-or-backlog": `全集完结，或未看积压满 ${config.backlogThreshold} 集`,
     aired: `已播总集数满 ${config.airedThreshold} 集提醒`,
-    "completed-or-aired": `全集完结，或已播满 ${config.airedThreshold} 集提醒`,
+    "completed-or-aired": `全集完结，或已播满 ${config.airedThreshold} 集`,
   };
-  const prefix = config.enabled ? "已开启" : "未开启";
+  const channelLabel = NOTIFY_CHANNEL_LABELS[config.channel] ?? config.channel;
   const planNote =
     config.triggerMode === "completed"
       ? ""
       : config.includePlanToWatch
-        ? "；含待看（第 0 集）"
-        : "；待看（第 0 集）仅在完结时提醒";
-  elements.watchingNotifySummary.textContent = `${prefix} · ${cadence}（${config.timezone}）· ${ruleMap[config.triggerMode] ?? ruleMap.completed}${planNote}`;
+        ? " · 含待看"
+        : " · 待看仅完结提醒";
+  elements.watchingNotifySummary.textContent = `${channelLabel} · ${cadence}（${config.timezone}）· ${ruleMap[config.triggerMode] ?? ruleMap.completed}${planNote}`;
+
+  if (elements.watchingNotifyDirtyHint) {
+    const hasSaved = Boolean(state.watchingNotifySavedRuleKey);
+    elements.watchingNotifyDirtyHint.hidden =
+      !hasSaved || watchingNotifyRuleKey(config) === state.watchingNotifySavedRuleKey;
+  }
+  renderWatchingNotifyBadge(config);
+  renderWatchingNotifyActionsLink();
 
   const guides = {
     smtp: {
-      hint: "请在数据仓库 GitHub → Settings → Secrets and variables → Actions 中添加以下 Secrets（QQ 邮箱示例：smtp.qq.com，端口 465，密码填邮箱授权码）：",
+      hint: "在数据仓库 Settings → Secrets and variables → Actions → Repository secrets 中添加（QQ 邮箱示例：smtp.qq.com，端口 465，密码填 16 位授权码）：",
       items: [
-        "SMTP_HOST（必填，如 smtp.qq.com / smtp.163.com / smtp.gmail.com）",
-        "SMTP_PORT（可选，默认 465 SSL；587 自动启用 STARTTLS）",
-        "SMTP_USER（必填，发件邮箱账号）",
-        "SMTP_PASS（必填，邮箱授权码或应用专用密码）",
-        "NOTIFY_EMAIL_TO（必填，收件邮箱，多个用英文逗号分隔）",
-        "NOTIFY_EMAIL_FROM（可选，自定义发件人名称与地址，留空则用 SMTP_USER）",
+        { name: "SMTP_HOST", badge: "必填", required: true, desc: "发信服务器，如 smtp.qq.com、smtp.163.com、smtp.gmail.com" },
+        { name: "SMTP_PORT", badge: "可选", required: false, desc: "默认 465（隐式 SSL）；587 自动启用 STARTTLS" },
+        { name: "SMTP_USER", badge: "必填", required: true, desc: "完整发件邮箱账号" },
+        { name: "SMTP_PASS", badge: "必填", required: true, desc: "邮箱授权码或应用专用密码，非登录密码" },
+        { name: "NOTIFY_EMAIL_TO", badge: "必填", required: true, desc: "收件邮箱，多个用英文逗号分隔" },
+        { name: "NOTIFY_EMAIL_FROM", badge: "可选", required: false, desc: "显示名与地址，留空默认使用 <站点标题> <SMTP_USER>" },
       ],
     },
     resend: {
-      hint: "请在数据仓库 GitHub → Settings → Secrets and variables → Actions 中添加以下 Secrets：",
+      hint: "在数据仓库 Settings → Secrets and variables → Actions → Repository secrets 中添加：",
       items: [
-        "RESEND_API_KEY（必填，Resend 后台生成的 API Key）",
-        "NOTIFY_EMAIL_TO（必填，收件邮箱，多个用英文逗号分隔）",
-        "NOTIFY_EMAIL_FROM（可选，已验证域名的发件人地址；留空默认使用 Resend 测试发件人，仅支持发往注册邮箱）",
+        { name: "RESEND_API_KEY", badge: "必填", required: true, desc: "Resend 后台创建的 API Key（Sending 权限即可）" },
+        { name: "NOTIFY_EMAIL_TO", badge: "必填", required: true, desc: "收件邮箱，多个用英文逗号分隔" },
+        { name: "NOTIFY_EMAIL_FROM", badge: "可选", required: false, desc: "已验证域名发件地址；留空仅支持发往注册 Resend 的本人邮箱" },
       ],
     },
     issue: {
-      hint: "无需配置任何邮箱或 API Secret，工作流会以 github-actions[bot] 在当前仓库创建提醒 Issue 并自动 @仓库所有者。",
+      hint: "无需配置任何 Secret，工作流会以 github-actions[bot] 创建 Issue 并自动 @仓库所有者：",
       items: [
-        "请确认仓库已开启 Issues，且右上角 Watch 不是 Ignore（建议 Participating and @mentions 或 All Activity）",
-        "请确认 GitHub Settings → Notifications → Email 已勾选 @mentions / Watching 邮件通知",
-        "若数据仓库为公开仓库，提醒 Issue 也会公开可见（仅含在追番剧进度，不包含邮箱）",
+        { badge: "步骤 1", required: true, desc: "仓库 Settings → General → Features 确认已勾选 Issues" },
+        { badge: "步骤 2", required: true, desc: "仓库主页右上角 Watch 选择 Participating and @mentions 或 All Activity" },
+        { badge: "步骤 3", required: true, desc: "GitHub 个人 Settings → Notifications 确认对应分类已勾选 Email" },
+        { badge: "提示", required: false, desc: "公开仓库中的提醒 Issue 会公开可见，仅含在追番剧进度，不含邮箱" },
       ],
     },
   };
   const activeGuide = guides[config.channel] ?? guides.smtp;
   elements.watchingNotifySecretHint.textContent = activeGuide.hint;
   elements.watchingNotifySecretList.replaceChildren(
-    ...activeGuide.items.map((text) => {
-      const li = document.createElement("li");
-      li.textContent = text;
-      return li;
-    }),
+    ...activeGuide.items.map(buildWatchingSecretItem),
   );
 }
 
@@ -1002,20 +1127,33 @@ function syncWatchingNotifyControls() {
   if (!elements.watchingNotifyEnabled) {
     return;
   }
-  const locked = state.settingsBusy || !getRuntime().writable;
+  const writable = getRuntime().writable;
+  const locked = state.settingsBusy || !writable;
   const active = elements.watchingNotifyEnabled.checked && !locked;
+  const testLocked = locked || state.watchingNotifyTestBusy;
   const frequency = elements.watchingNotifyFrequency.value || "weekly";
+  const isDaily = frequency !== "weekly";
   const mode = elements.watchingNotifyTriggerMode.value || "completed";
   const usesBacklog = mode === "backlog" || mode === "completed-or-backlog";
   const usesAired = mode === "aired" || mode === "completed-or-aired";
   const usesThreshold = usesBacklog || usesAired;
 
-  elements.watchingNotifyChannel.disabled = !active;
+  if (elements.watchingNotifyChannel) {
+    elements.watchingNotifyChannel.disabled = false;
+  }
+  for (const input of elements.watchingNotifyChannelInputs) {
+    input.disabled = !active;
+  }
+  elements.watchingNotifyScheduleGrid?.classList.toggle("is-daily", isDaily);
   elements.watchingNotifyFrequency.disabled = !active;
-  elements.watchingNotifyWeekday.disabled = !active || frequency !== "weekly";
-  elements.watchingNotifyWeekdayField.hidden = frequency !== "weekly";
+  elements.watchingNotifyWeekday.disabled = !active || isDaily;
+  elements.watchingNotifyWeekdayField.hidden = isDaily;
   elements.watchingNotifyHour.disabled = !active;
   elements.watchingNotifyTimezone.disabled = !active;
+  elements.watchingNotifyTriggerModeField?.classList.toggle(
+    "settings-field-wide",
+    !usesThreshold,
+  );
   elements.watchingNotifyTriggerMode.disabled = !active;
   elements.watchingNotifyBacklogThreshold.disabled = !active || !usesBacklog;
   elements.watchingNotifyBacklogField.hidden = !usesBacklog;
@@ -1026,7 +1164,84 @@ function syncWatchingNotifyControls() {
   elements.watchingNotifyIncludePlanToWatch.disabled = !active || !usesThreshold;
   elements.watchingNotifyPlanToWatchWrap.hidden = !usesThreshold;
 
+  if (elements.watchingNotifyTestDryRun) {
+    elements.watchingNotifyTestDryRun.disabled = testLocked;
+    elements.watchingNotifyTestDryRun.classList.toggle(
+      "is-loading",
+      state.watchingNotifyTestBusy && state.watchingNotifyTestState === "running-dry",
+    );
+  }
+  if (elements.watchingNotifyTestSend) {
+    elements.watchingNotifyTestSend.disabled = testLocked;
+    elements.watchingNotifyTestSend.classList.toggle(
+      "is-loading",
+      state.watchingNotifyTestBusy && state.watchingNotifyTestState === "running-send",
+    );
+  }
+  if (elements.watchingNotifyTestForce) {
+    elements.watchingNotifyTestForce.disabled = testLocked;
+  }
+
   renderWatchingNotifyGuide(normalizeWatchingNotificationsConfig(readWatchingNotifyForm()));
+}
+
+async function triggerWatchingReminderTest(options = {}) {
+  const dryRun = options.dryRun !== false;
+  if (state.watchingNotifyTestBusy || state.settingsBusy) {
+    return;
+  }
+  const runtime = getRuntime();
+  if (!runtime.writable) {
+    const message = writableMessage();
+    state.watchingNotifyTestState = "error";
+    setWatchingNotifyTestStatus(message, "error");
+    syncWatchingNotifyControls();
+    return;
+  }
+  const channel = selectedWatchingNotifyChannel();
+  const channelLabel = NOTIFY_CHANNEL_LABELS[channel] ?? channel;
+  const forceSend = Boolean(elements.watchingNotifyTestForce?.checked);
+  const actionLabel = dryRun ? "演练检查" : "立即发送测试";
+
+  state.watchingNotifyTestBusy = true;
+  state.watchingNotifyTestState = dryRun ? "running-dry" : "running-send";
+  state.watchingNotifyLastRunUrl = "";
+  setWatchingNotifyTestStatus(
+    runtime.mode === "github"
+      ? `正在触发 ${actionLabel}工作流（${channelLabel}）...`
+      : `正在本地执行${actionLabel}（${channelLabel}）...`,
+  );
+  syncWatchingNotifyControls();
+
+  try {
+    const result = await api("/api/notifications/watching/test", {
+      method: "POST",
+      body: JSON.stringify({ dryRun, forceSend, channel }),
+    });
+    if (result.mode === "github") {
+      state.watchingNotifyTestState = "dispatched";
+      state.watchingNotifyLastRunUrl = result.runUrl || result.workflowUrl || "";
+      const detail = dryRun
+        ? `已派发演练检查工作流（${channelLabel}，不实际发信）。约 10–30 秒后可在 Actions Summary 查看命中结果。`
+        : `已派发测试发送工作流（${channelLabel}${forceSend ? "，已忽略历史去重" : ""}）。若当前有满足条件的在追番剧将会立即发出。`;
+      setWatchingNotifyTestStatus(detail, "success");
+      showToast(`已触发追番提醒${actionLabel}`);
+    } else {
+      state.watchingNotifyTestState = "done";
+      const detail = dryRun
+        ? `本地演练检查完成（${channelLabel}，未实际发信）。`
+        : `本地测试发送执行完成（${channelLabel}）。`;
+      setWatchingNotifyTestStatus(detail, "success", result.output || result.summary);
+      showToast(`追番提醒${actionLabel}完成`);
+    }
+  } catch (error) {
+    state.watchingNotifyTestState = "error";
+    setWatchingNotifyTestStatus(error.message || `${actionLabel}失败`, "error");
+    showToast(error.message || `${actionLabel}失败`, { error: true, duration: 7000 });
+  } finally {
+    state.watchingNotifyTestBusy = false;
+    syncWatchingNotifyControls();
+  }
 }
 
 function settingsSectionByName(sectionName) {
@@ -1245,9 +1460,13 @@ function renderSettingsAccess() {
   const writable = getRuntime().writable;
   const disabled = state.settingsBusy || !writable;
   for (const control of elements.siteSettingsForm.elements) {
-    control.disabled = control.dataset.localAppearanceControl === "true"
-      ? state.settingsBusy
-      : disabled;
+    if (control.dataset.localAppearanceControl === "true") {
+      control.disabled = state.settingsBusy;
+    } else if (control.dataset.watchingTestControl === "true") {
+      control.disabled = disabled || state.watchingNotifyTestBusy;
+    } else {
+      control.disabled = disabled;
+    }
   }
   elements.siteSettingsSave.classList.toggle("is-loading", state.settingsBusy);
   elements.siteSettingsSave.textContent =
@@ -3615,6 +3834,9 @@ elements.siteSettingsForm.addEventListener("change", (event) => {
       }
     }
     if (event.target.closest("#setting-notifications")) {
+      if (event.target === elements.watchingNotifyEnabled && !state.watchingNotifyTestBusy) {
+        state.watchingNotifyTestState = null;
+      }
       syncWatchingNotifyControls();
       return;
     }
@@ -3624,7 +3846,8 @@ elements.siteSettingsForm.addEventListener("change", (event) => {
 elements.siteSettingsForm.addEventListener("input", (event) => {
   if (
     event.target === elements.watchingNotifyBacklogThreshold ||
-    event.target === elements.watchingNotifyAiredThreshold
+    event.target === elements.watchingNotifyAiredThreshold ||
+    event.target === elements.watchingNotifySiteUrl
   ) {
     renderWatchingNotifyGuide(
       normalizeWatchingNotificationsConfig(readWatchingNotifyForm()),
@@ -3724,6 +3947,12 @@ for (const input of [elements.siteTitleInput, elements.siteBrandInput]) {
 }
 elements.siteSettingsLocalSave.addEventListener("click", saveLocalAppearance);
 elements.siteSettingsLocalClear.addEventListener("click", clearLocalAppearance);
+elements.watchingNotifyTestDryRun?.addEventListener("click", () => {
+  void triggerWatchingReminderTest({ dryRun: true });
+});
+elements.watchingNotifyTestSend?.addEventListener("click", () => {
+  void triggerWatchingReminderTest({ dryRun: false });
+});
 
 elements.catalogSearch.addEventListener("input", () => {
   clearTimeout(searchTimer);
@@ -4007,6 +4236,9 @@ window.addEventListener("anime-runtime:changed", () => {
   state.dirty = pendingCount() > 0;
   state.catalogLoaded = false;
   state.settingsLoaded = false;
+  state.watchingNotifyTestState = null;
+  state.watchingNotifyLastRunUrl = "";
+  setWatchingNotifyTestStatus();
   state.items = [];
   state.pageItems = [];
   state.total = 0;
