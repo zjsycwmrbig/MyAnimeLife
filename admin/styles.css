@@ -5279,3 +5279,71 @@ th:nth-child(4) {
   background: rgb(38 120 103 / 14%);
   color: #1f6b5b;
 }
+
+.notify-options-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-top: 14px;
+}
+
+.notify-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.notify-checkbox[hidden] {
+  display: none;
+}
+
+.notify-checkbox:has(input:disabled) {
+  color: var(--ink-soft);
+  cursor: not-allowed;
+}
+
+.notify-checkbox input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--share-accent);
+}
+
+.notify-setup-guide {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft, var(--surface));
+  display: grid;
+  gap: 8px;
+}
+
+.notify-setup-summary {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+.notify-setup-copy,
+.notify-setup-footnote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+
+.notify-secret-list {
+  margin: 2px 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink);
+}

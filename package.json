@@ -1,6 +1,6 @@
 {
   "name": "myanimelife",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "private": true,
   "type": "module",
   "description": "A GitHub Pages template and Tampermonkey client for a personal anime archive.",
@@ -12,6 +12,7 @@
     "sync:anilist-covers": "node scripts/sync-anilist-covers.mjs",
     "sync:bangumi-public": "node scripts/sync-bangumi-public.mjs",
     "validate": "node scripts/validate.mjs",
+    "notify:watching": "node scripts/notify-watching.mjs",
     "dev": "npm run build && node scripts/serve.mjs",
     "admin": "node scripts/admin.mjs",
     "test": "node --test tests/*.test.js",

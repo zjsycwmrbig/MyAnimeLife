@@ -78,6 +78,22 @@ test("updates presentation settings without touching repository or data paths", 
         aliasGroups: [],
       },
     },
+    notifications: {
+      watching: {
+        enabled: false,
+        channel: "smtp",
+        frequency: "weekly",
+        weekday: 0,
+        hour: 20,
+        timezone: "Asia/Shanghai",
+        triggerMode: "completed",
+        backlogThreshold: 4,
+        airedThreshold: 12,
+        includePlanToWatch: false,
+        includeCover: true,
+        siteUrl: "",
+      },
+    },
   });
 });
 
@@ -124,5 +140,62 @@ test("rejects unsupported templates and accents", () => {
         share: { template: "default", accent: "pink" },
       }),
     /分享配色不在支持范围内/u,
+  );
+});
+
+test("normalizes and validates watching notification settings", () => {
+  const next = applySiteSettings(config, {
+    notifications: {
+      watching: {
+        enabled: true,
+        channel: "issue",
+        frequency: "daily",
+        weekday: "5",
+        hour: "21",
+        timezone: "Asia/Tokyo",
+        triggerMode: "completed-or-backlog",
+        backlogThreshold: "6",
+        airedThreshold: "10",
+        includePlanToWatch: true,
+        includeCover: false,
+        siteUrl: "https://example.github.io/anime///",
+      },
+    },
+  });
+
+  assert.deepEqual(next.notifications.watching, {
+    enabled: true,
+    channel: "issue",
+    frequency: "daily",
+    weekday: 5,
+    hour: 21,
+    timezone: "Asia/Tokyo",
+    triggerMode: "completed-or-backlog",
+    backlogThreshold: 6,
+    airedThreshold: 10,
+    includePlanToWatch: true,
+    includeCover: false,
+    siteUrl: "https://example.github.io/anime",
+  });
+  assert.throws(
+    () =>
+      applySiteSettings(config, {
+        notifications: { watching: { channel: "sms" } },
+      }),
+    /提醒方式不在支持范围内/u,
+  );
+  assert.throws(
+    () =>
+      applySiteSettings(config, {
+        notifications: { watching: { hour: 25 } },
+      }),
+    /触发小时/u,
+  );
+  assert.throws(
+    () =>
+      applySiteSettings(config, {
+        notifications: { watching: { siteUrl: "javascript:alert(1)" } },
+      }),
+    /站点访问地址/u,
   );
 });

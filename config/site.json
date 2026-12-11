@@ -25,6 +25,22 @@
       "aliasGroups": []
     }
   },
+  "notifications": {
+    "watching": {
+      "enabled": false,
+      "channel": "smtp",
+      "frequency": "weekly",
+      "weekday": 0,
+      "hour": 20,
+      "timezone": "Asia/Shanghai",
+      "triggerMode": "completed",
+      "backlogThreshold": 4,
+      "airedThreshold": 12,
+      "includePlanToWatch": false,
+      "includeCover": true,
+      "siteUrl": ""
+    }
+  },
   "dataFile": "data/anime.jsonl",
   "indexFile": "data/anime-index.jsonl",
   "watchingFile": "data/watching.jsonl",

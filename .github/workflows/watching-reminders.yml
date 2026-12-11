@@ -1,0 +1,82 @@
+name: Watching anime reminders
+
+on:
+  schedule:
+    # Run hourly at :05 UTC; scripts/notify-watching.mjs reads the user's
+    # enabled flag, frequency, weekday, hour, and timezone from config/site.json
+    # and exits immediately when outside the scheduled window.
+    - cron: "5 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "仅演练检查并输出结果，不实际发送或更新去重状态"
+        required: false
+        type: boolean
+        default: false
+      force_send:
+        description: "忽略触发时间与历史去重，立即提醒当前所有满足条件的番剧"
+        required: false
+        type: boolean
+        default: false
+      channel:
+        description: "临时覆盖提醒方式（留空则读取 config/site.json）"
+        required: false
+        type: choice
+        default: ""
+        options:
+          - ""
+          - smtp
+          - resend
+          - issue
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: watching-reminders
+  cancel-in-progress: false
+
+jobs:
+  remind:
+    if: github.repository != 'zjsycwmrbig/MyAnimeLife' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Check watching progress and send reminders
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTIFY_DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          NOTIFY_FORCE_SEND: ${{ inputs.force_send || 'false' }}
+          NOTIFY_CHANNEL_OVERRIDE: ${{ inputs.channel || '' }}
+          NOTIFY_EMAIL_TO: ${{ secrets.NOTIFY_EMAIL_TO }}
+          NOTIFY_EMAIL_FROM: ${{ secrets.NOTIFY_EMAIL_FROM }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_SECURE: ${{ secrets.SMTP_SECURE }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: node scripts/notify-watching.mjs
+
+      - name: Commit reminder state
+        run: |
+          if [ ! -f data/watching-notify-state.json ]; then
+            exit 0
+          fi
+          if [ -z "$(git status --porcelain -- data/watching-notify-state.json)" ]; then
+            echo "Reminder state is unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/watching-notify-state.json
+          git commit -m "chore(reminders): update watching notification state"
+          git push

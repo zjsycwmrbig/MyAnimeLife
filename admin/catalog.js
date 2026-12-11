@@ -34,7 +34,10 @@ import {
 } from "./draft-store.js";
 import { applyAdminAppearance } from "./appearance.js";
 import { replaceChildrenSafe } from "./dom.js";
-import { normalizeTagRadarConfig } from "../scripts/site-settings.mjs";
+import {
+  normalizeTagRadarConfig,
+  normalizeWatchingNotificationsConfig,
+} from "../scripts/site-settings.mjs";
 import { calculateTagRadar } from "../scripts/insights-data.mjs";
 
 const MAX_BATCH_SIZE = 100;
@@ -309,6 +312,25 @@ const elements = {
   tagCustomAdd: document.querySelector("#tagCustomAdd"),
   tagRadarExcludedTags: document.querySelector("#tagRadarExcludedTags"),
   tagRadarAliasGroups: document.querySelector("#tagRadarAliasGroups"),
+  watchingNotifyEnabled: document.querySelector("#watchingNotifyEnabled"),
+  watchingNotifyChannel: document.querySelector("#watchingNotifyChannel"),
+  watchingNotifyFrequency: document.querySelector("#watchingNotifyFrequency"),
+  watchingNotifyWeekdayField: document.querySelector("#watchingNotifyWeekdayField"),
+  watchingNotifyWeekday: document.querySelector("#watchingNotifyWeekday"),
+  watchingNotifyHour: document.querySelector("#watchingNotifyHour"),
+  watchingNotifyTimezone: document.querySelector("#watchingNotifyTimezone"),
+  watchingNotifyTriggerMode: document.querySelector("#watchingNotifyTriggerMode"),
+  watchingNotifyBacklogField: document.querySelector("#watchingNotifyBacklogField"),
+  watchingNotifyBacklogThreshold: document.querySelector("#watchingNotifyBacklogThreshold"),
+  watchingNotifyAiredField: document.querySelector("#watchingNotifyAiredField"),
+  watchingNotifyAiredThreshold: document.querySelector("#watchingNotifyAiredThreshold"),
+  watchingNotifySiteUrl: document.querySelector("#watchingNotifySiteUrl"),
+  watchingNotifyIncludeCover: document.querySelector("#watchingNotifyIncludeCover"),
+  watchingNotifyPlanToWatchWrap: document.querySelector("#watchingNotifyPlanToWatchWrap"),
+  watchingNotifyIncludePlanToWatch: document.querySelector("#watchingNotifyIncludePlanToWatch"),
+  watchingNotifySummary: document.querySelector("#watchingNotifySummary"),
+  watchingNotifySecretHint: document.querySelector("#watchingNotifySecretHint"),
+  watchingNotifySecretList: document.querySelector("#watchingNotifySecretList"),
   settingsNav: [...document.querySelectorAll("[data-settings-nav]")],
   settingsSections: [
     ...document.querySelectorAll("[data-settings-section]"),
@@ -851,6 +873,162 @@ function syncTagRadarControls() {
   }
 }
 
+const NOTIFY_WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function readWatchingNotifyForm() {
+  return {
+    enabled: Boolean(elements.watchingNotifyEnabled?.checked),
+    channel: elements.watchingNotifyChannel?.value || "smtp",
+    frequency: elements.watchingNotifyFrequency?.value || "weekly",
+    weekday: Number.parseInt(elements.watchingNotifyWeekday?.value ?? "0", 10),
+    hour: Number.parseInt(elements.watchingNotifyHour?.value ?? "20", 10),
+    timezone: elements.watchingNotifyTimezone?.value || "Asia/Shanghai",
+    triggerMode: elements.watchingNotifyTriggerMode?.value || "completed",
+    backlogThreshold: Number.parseInt(
+      elements.watchingNotifyBacklogThreshold?.value ?? "4",
+      10,
+    ),
+    airedThreshold: Number.parseInt(
+      elements.watchingNotifyAiredThreshold?.value ?? "12",
+      10,
+    ),
+    includePlanToWatch: Boolean(elements.watchingNotifyIncludePlanToWatch?.checked),
+    includeCover: Boolean(elements.watchingNotifyIncludeCover?.checked),
+    siteUrl: String(elements.watchingNotifySiteUrl?.value ?? "").trim(),
+  };
+}
+
+function renderWatchingNotifySettings(rawConfig) {
+  if (!elements.watchingNotifyEnabled) {
+    return;
+  }
+  const config = normalizeWatchingNotificationsConfig(rawConfig);
+  elements.watchingNotifyEnabled.checked = config.enabled;
+  elements.watchingNotifyChannel.value = config.channel;
+  elements.watchingNotifyFrequency.value = config.frequency;
+  elements.watchingNotifyWeekday.value = String(config.weekday);
+  elements.watchingNotifyHour.value = String(config.hour);
+  if (
+    elements.watchingNotifyTimezone &&
+    ![...elements.watchingNotifyTimezone.options].some(
+      (option) => option.value === config.timezone,
+    )
+  ) {
+    const customOption = document.createElement("option");
+    customOption.value = config.timezone;
+    customOption.textContent = config.timezone;
+    elements.watchingNotifyTimezone.append(customOption);
+  }
+  elements.watchingNotifyTimezone.value = config.timezone;
+  elements.watchingNotifyTriggerMode.value = config.triggerMode;
+  elements.watchingNotifyBacklogThreshold.value = String(config.backlogThreshold);
+  elements.watchingNotifyAiredThreshold.value = String(config.airedThreshold);
+  elements.watchingNotifyIncludePlanToWatch.checked = config.includePlanToWatch;
+  elements.watchingNotifyIncludeCover.checked = config.includeCover;
+  elements.watchingNotifySiteUrl.value = config.siteUrl;
+  syncWatchingNotifyControls();
+}
+
+function renderWatchingNotifyGuide(config) {
+  if (
+    !elements.watchingNotifySummary ||
+    !elements.watchingNotifySecretHint ||
+    !elements.watchingNotifySecretList
+  ) {
+    return;
+  }
+  const hourText = `${String(config.hour).padStart(2, "0")}:00`;
+  const cadence =
+    config.frequency === "daily"
+      ? `每天 ${hourText}`
+      : `每${NOTIFY_WEEKDAY_LABELS[config.weekday] ?? "周日"} ${hourText}`;
+  const ruleMap = {
+    completed: "仅全集更新完成时提醒",
+    backlog: `未看积压满 ${config.backlogThreshold} 集提醒`,
+    "completed-or-backlog": `全集完结，或未看积压满 ${config.backlogThreshold} 集提醒`,
+    aired: `已播总集数满 ${config.airedThreshold} 集提醒`,
+    "completed-or-aired": `全集完结，或已播满 ${config.airedThreshold} 集提醒`,
+  };
+  const prefix = config.enabled ? "已开启" : "未开启";
+  const planNote =
+    config.triggerMode === "completed"
+      ? ""
+      : config.includePlanToWatch
+        ? "；含待看（第 0 集）"
+        : "；待看（第 0 集）仅在完结时提醒";
+  elements.watchingNotifySummary.textContent = `${prefix} · ${cadence}（${config.timezone}）· ${ruleMap[config.triggerMode] ?? ruleMap.completed}${planNote}`;
+
+  const guides = {
+    smtp: {
+      hint: "请在数据仓库 GitHub → Settings → Secrets and variables → Actions 中添加以下 Secrets（QQ 邮箱示例：smtp.qq.com，端口 465，密码填邮箱授权码）：",
+      items: [
+        "SMTP_HOST（必填，如 smtp.qq.com / smtp.163.com / smtp.gmail.com）",
+        "SMTP_PORT（可选，默认 465 SSL；587 自动启用 STARTTLS）",
+        "SMTP_USER（必填，发件邮箱账号）",
+        "SMTP_PASS（必填，邮箱授权码或应用专用密码）",
+        "NOTIFY_EMAIL_TO（必填，收件邮箱，多个用英文逗号分隔）",
+        "NOTIFY_EMAIL_FROM（可选，自定义发件人名称与地址，留空则用 SMTP_USER）",
+      ],
+    },
+    resend: {
+      hint: "请在数据仓库 GitHub → Settings → Secrets and variables → Actions 中添加以下 Secrets：",
+      items: [
+        "RESEND_API_KEY（必填，Resend 后台生成的 API Key）",
+        "NOTIFY_EMAIL_TO（必填，收件邮箱，多个用英文逗号分隔）",
+        "NOTIFY_EMAIL_FROM（可选，已验证域名的发件人地址；留空默认使用 Resend 测试发件人，仅支持发往注册邮箱）",
+      ],
+    },
+    issue: {
+      hint: "无需配置任何邮箱或 API Secret，工作流会以 github-actions[bot] 在当前仓库创建提醒 Issue 并自动 @仓库所有者。",
+      items: [
+        "请确认仓库已开启 Issues，且右上角 Watch 不是 Ignore（建议 Participating and @mentions 或 All Activity）",
+        "请确认 GitHub Settings → Notifications → Email 已勾选 @mentions / Watching 邮件通知",
+        "若数据仓库为公开仓库，提醒 Issue 也会公开可见（仅含在追番剧进度，不包含邮箱）",
+      ],
+    },
+  };
+  const activeGuide = guides[config.channel] ?? guides.smtp;
+  elements.watchingNotifySecretHint.textContent = activeGuide.hint;
+  elements.watchingNotifySecretList.replaceChildren(
+    ...activeGuide.items.map((text) => {
+      const li = document.createElement("li");
+      li.textContent = text;
+      return li;
+    }),
+  );
+}
+
+function syncWatchingNotifyControls() {
+  if (!elements.watchingNotifyEnabled) {
+    return;
+  }
+  const locked = state.settingsBusy || !getRuntime().writable;
+  const active = elements.watchingNotifyEnabled.checked && !locked;
+  const frequency = elements.watchingNotifyFrequency.value || "weekly";
+  const mode = elements.watchingNotifyTriggerMode.value || "completed";
+  const usesBacklog = mode === "backlog" || mode === "completed-or-backlog";
+  const usesAired = mode === "aired" || mode === "completed-or-aired";
+  const usesThreshold = usesBacklog || usesAired;
+
+  elements.watchingNotifyChannel.disabled = !active;
+  elements.watchingNotifyFrequency.disabled = !active;
+  elements.watchingNotifyWeekday.disabled = !active || frequency !== "weekly";
+  elements.watchingNotifyWeekdayField.hidden = frequency !== "weekly";
+  elements.watchingNotifyHour.disabled = !active;
+  elements.watchingNotifyTimezone.disabled = !active;
+  elements.watchingNotifyTriggerMode.disabled = !active;
+  elements.watchingNotifyBacklogThreshold.disabled = !active || !usesBacklog;
+  elements.watchingNotifyBacklogField.hidden = !usesBacklog;
+  elements.watchingNotifyAiredThreshold.disabled = !active || !usesAired;
+  elements.watchingNotifyAiredField.hidden = !usesAired;
+  elements.watchingNotifySiteUrl.disabled = !active;
+  elements.watchingNotifyIncludeCover.disabled = !active;
+  elements.watchingNotifyIncludePlanToWatch.disabled = !active || !usesThreshold;
+  elements.watchingNotifyPlanToWatchWrap.hidden = !usesThreshold;
+
+  renderWatchingNotifyGuide(normalizeWatchingNotificationsConfig(readWatchingNotifyForm()));
+}
+
 function settingsSectionByName(sectionName) {
   return elements.settingsSections.find(
     (candidate) => candidate.dataset.settingsSection === sectionName,
@@ -1080,6 +1258,7 @@ function renderSettingsAccess() {
       ? "可修改"
       : "只读";
   syncTagRadarControls();
+  syncWatchingNotifyControls();
 }
 
 function selectRadio(inputs, value) {
@@ -1107,6 +1286,7 @@ function renderSiteSettings(settings) {
   );
   selectRadio(elements.shareAccentInputs, settings.share?.accent ?? "coral");
   renderTagRadarSettings(settings.insights?.tagRadar);
+  renderWatchingNotifySettings(settings.notifications?.watching);
   const local = readLocalAppearance();
   if (local?.share) {
     selectRadio(
@@ -1280,6 +1460,9 @@ async function saveSiteSettings(event) {
     },
     insights: {
       tagRadar: readTagRadarForm(),
+    },
+    notifications: {
+      watching: readWatchingNotifyForm(),
     },
   };
   state.settingsBusy = true;
@@ -3431,7 +3614,21 @@ elements.siteSettingsForm.addEventListener("change", (event) => {
         void prefillManualTagAxesFromAutomatic();
       }
     }
+    if (event.target.closest("#setting-notifications")) {
+      syncWatchingNotifyControls();
+      return;
+    }
     applyAppearanceFromForm();
+  }
+});
+elements.siteSettingsForm.addEventListener("input", (event) => {
+  if (
+    event.target === elements.watchingNotifyBacklogThreshold ||
+    event.target === elements.watchingNotifyAiredThreshold
+  ) {
+    renderWatchingNotifyGuide(
+      normalizeWatchingNotificationsConfig(readWatchingNotifyForm()),
+    );
   }
 });
 for (const link of elements.settingsNav) {

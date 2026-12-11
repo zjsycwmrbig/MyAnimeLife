@@ -1,6 +1,6 @@
 # 项目版本规则
 
-当前版本：`1.6.1`
+当前版本：`1.7.0`
 
 状态：可用版本（production）
 
@@ -23,6 +23,7 @@
 - `1.5.2`：将相似推荐分片 `dist/data/similar/*.json` 的静态构建改为逐条流式生成并立即落盘，移除全量分片驻留内存与并发缩进序列化，同时改为紧凑 JSON 输出以降低内存峰值与产物体积。
 - `1.6.0`：油猴脚本追番进度升级为可展开的点选分页选集网格（优先读取索引总集数，默认按需查询并缓存 Bangumi 条目接口 `api.bgm.tv/v0/subjects/{id}`，无总集数时仍支持翻页点选与直达输入）；管理页「我的记录」纳入 `data/watching.jsonl`（支持范围切换、筛选、集数编辑、批量删除与一键「追完归档」）；三套展示页模板统一「正在追」区块与 `/watching/` 页面为首页原生卡片与筛选体系并移除导航栏数量角标；统一将集数 `0` 的界面语义优化为「待看」（仍归入正在追统计与列表）。
 - `1.6.1`：将详情页相似推荐改为浏览器端按需计算（通过 ES 模块 Web Worker 复用 `scripts/recommendations.mjs` 与 `dist/admin/` 中已有的 Bangumi 公共快照，搭配轻量级 `dist/data/similar-personal-cache.json`，并在不支持 Worker 时自动回退主线程），彻底移除构建期全量生成的 `dist/data/similar/*.json` 与未使用的 `dist/data/similar-catalog.json`；同时将 `assetVersion` 改为基于静态资源内容的稳定哈希、页脚与数据时间戳改为基于记录/缓存最新时间、静态 JSON 改为紧凑输出，显著降低 GitHub Pages 产物大小与 `syncing_files` 部署耗时。
+- `1.7.0`：新增追番定时提醒能力。管理页「站点设置」新增「追番提醒」分区（支持开关、通知方式 `SMTP` / `Resend` / `GitHub Issue`、每周或每天的触发时间与时区、默认仅完结提醒及未看积压/已播集数阈值、待看第 0 集阈值开关、封面开关与动态 Secrets 配置指引，所有邮箱与密钥均不落库）；新增零依赖通知脚本与 `.github/workflows/watching-reminders.yml` 定时工作流，自动查询 Bangumi 播映进度、发送带封面与进度条的暖纸卡片 HTML 邮件（或 `@owner` 的 GitHub Issue），并将去重状态写入 `data/watching-notify-state.json`（已在 Pages 工作流中忽略）。
 - 新增用户可感知的功能、模块或重要能力：升级次版本号，例如 `1.0.0` → `1.1.0`。
 - Bug 修复、视觉调整、文案调整、性能优化和兼容性修复：升级补丁版本号，例如 `1.0.0` → `1.0.1`。
 - 主版本号只在明确要求进行大版本更新时升级。没有单独说明时，不升级主版本号。

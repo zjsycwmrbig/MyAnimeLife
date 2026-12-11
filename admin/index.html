@@ -967,11 +967,22 @@
                 </span>
               </a>
               <a
+                id="settingsTabNotifications"
+                href="#setting-notifications"
+                data-settings-nav="notifications"
+              >
+                <span>05</span>
+                <span class="settings-nav-copy">
+                  <strong>追番提醒</strong>
+                  <small>完结与集数定时通知</small>
+                </span>
+              </a>
+              <a
                 id="settingsTabLocalCache"
                 href="#setting-local-cache"
                 data-settings-nav="local-cache"
               >
-                <span>05</span>
+                <span>06</span>
                 <span class="settings-nav-copy">
                   <strong>本机缓存</strong>
                   <small>只保存在当前浏览器</small>
@@ -1244,6 +1255,143 @@
                     </label>
                   </div>
                 </details>
+              </section>
+
+              <section
+                id="setting-notifications"
+                class="settings-section settings-notifications-section"
+                data-settings-section="notifications"
+                role="region"
+                aria-labelledby="settingsTabNotifications"
+                tabindex="-1"
+              >
+                <div class="settings-section-heading">
+                  <div>
+                    <p class="eyebrow">REMINDERS</p>
+                    <h2>追番提醒</h2>
+                  </div>
+                  <label class="setting-toggle">
+                    <input id="watchingNotifyEnabled" type="checkbox" />
+                    <span>启用定时提醒</span>
+                  </label>
+                </div>
+                <p class="settings-section-intro">
+                  由 GitHub Actions 工作流 <code>watching-reminders.yml</code> 按时查询 <code>data/watching.jsonl</code> 在 Bangumi 的播映进度，并在满足条件时发送带封面的汇总提醒（默认仅在全集更新完成时触发）。为避免公开仓库泄露隐私，收件邮箱与发信密钥不会写入 <code>config/site.json</code>，请保存在仓库 Secrets 中。
+                </p>
+                <div class="settings-fields notify-settings-fields">
+                  <label class="field settings-field-wide">
+                    <span>提醒方式</span>
+                    <select id="watchingNotifyChannel">
+                      <option value="smtp">SMTP 邮箱（QQ / 163 / Gmail 等，发送 HTML 卡片邮件）</option>
+                      <option value="resend">Resend 邮件 API（HTTP 发信，发送 HTML 卡片邮件）</option>
+                      <option value="issue">GitHub Issue（免配邮箱密钥，通过仓库 Issue 触发账号邮件）</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>检查频率</span>
+                    <select id="watchingNotifyFrequency">
+                      <option value="weekly">每周检查</option>
+                      <option value="daily">每天检查</option>
+                    </select>
+                  </label>
+                  <label id="watchingNotifyWeekdayField" class="field">
+                    <span>触发星期</span>
+                    <select id="watchingNotifyWeekday">
+                      <option value="0">周日</option>
+                      <option value="1">周一</option>
+                      <option value="2">周二</option>
+                      <option value="3">周三</option>
+                      <option value="4">周四</option>
+                      <option value="5">周五</option>
+                      <option value="6">周六</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>触发时间（整点）</span>
+                    <select id="watchingNotifyHour">
+                      <option value="0">00:00</option>
+                      <option value="1">01:00</option>
+                      <option value="2">02:00</option>
+                      <option value="3">03:00</option>
+                      <option value="4">04:00</option>
+                      <option value="5">05:00</option>
+                      <option value="6">06:00</option>
+                      <option value="7">07:00</option>
+                      <option value="8">08:00</option>
+                      <option value="9">09:00</option>
+                      <option value="10">10:00</option>
+                      <option value="11">11:00</option>
+                      <option value="12">12:00</option>
+                      <option value="13">13:00</option>
+                      <option value="14">14:00</option>
+                      <option value="15">15:00</option>
+                      <option value="16">16:00</option>
+                      <option value="17">17:00</option>
+                      <option value="18">18:00</option>
+                      <option value="19">19:00</option>
+                      <option value="20">20:00</option>
+                      <option value="21">21:00</option>
+                      <option value="22">22:00</option>
+                      <option value="23">23:00</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>时区</span>
+                    <select id="watchingNotifyTimezone">
+                      <option value="Asia/Shanghai">北京时间（Asia/Shanghai）</option>
+                      <option value="Asia/Hong_Kong">香港时间（Asia/Hong_Kong）</option>
+                      <option value="Asia/Taipei">台北时间（Asia/Taipei）</option>
+                      <option value="Asia/Tokyo">东京时间（Asia/Tokyo）</option>
+                      <option value="Asia/Singapore">新加坡时间（Asia/Singapore）</option>
+                      <option value="UTC">世界协调时（UTC）</option>
+                      <option value="America/Los_Angeles">美西时间（America/Los_Angeles）</option>
+                      <option value="America/New_York">美东时间（America/New_York）</option>
+                      <option value="Europe/London">伦敦时间（Europe/London）</option>
+                    </select>
+                  </label>
+                  <label class="field settings-field-wide">
+                    <span>触发条件</span>
+                    <select id="watchingNotifyTriggerMode">
+                      <option value="completed">仅更新完成时提醒（默认）</option>
+                      <option value="completed-or-backlog">更新完成，或未看积压达到阈值</option>
+                      <option value="backlog">仅未看积压达到阈值时提醒</option>
+                      <option value="completed-or-aired">更新完成，或已播集数达到阈值</option>
+                      <option value="aired">仅已播总集数达到阈值时提醒</option>
+                    </select>
+                  </label>
+                  <label id="watchingNotifyBacklogField" class="field" hidden>
+                    <span>未看积压阈值（集）</span>
+                    <input id="watchingNotifyBacklogThreshold" type="number" min="1" max="200" step="1" inputmode="numeric" />
+                  </label>
+                  <label id="watchingNotifyAiredField" class="field" hidden>
+                    <span>已播总集数阈值（集）</span>
+                    <input id="watchingNotifyAiredThreshold" type="number" min="1" max="500" step="1" inputmode="numeric" />
+                  </label>
+                  <label class="field settings-field-wide">
+                    <span>站点访问地址（可选）</span>
+                    <input id="watchingNotifySiteUrl" type="url" maxlength="240" placeholder="留空则自动推断为 https://用户名.github.io/仓库名/" />
+                  </label>
+                </div>
+
+                <div class="notify-options-row">
+                  <label class="notify-checkbox">
+                    <input id="watchingNotifyIncludeCover" type="checkbox" />
+                    <span>在提醒中附带番剧封面图</span>
+                  </label>
+                  <label id="watchingNotifyPlanToWatchWrap" class="notify-checkbox">
+                    <input id="watchingNotifyIncludePlanToWatch" type="checkbox" />
+                    <span>待看（第 0 集）也参与集数阈值提醒</span>
+                  </label>
+                </div>
+
+                <div id="watchingNotifyGuide" class="notify-setup-guide" aria-live="polite">
+                  <p id="watchingNotifySummary" class="notify-setup-summary"></p>
+                  <p id="watchingNotifySecretHint" class="notify-setup-copy"></p>
+                  <ul id="watchingNotifySecretList" class="notify-secret-list"></ul>
+                  <p class="notify-setup-footnote">
+                    可在仓库 Actions → <strong>Watching anime reminders</strong> → <strong>Run workflow</strong> 手动试跑（支持勾选演练或忽略去重）。去重状态自动保存在 <code>data/watching-notify-state.json</code>，不会触发 Pages 重新构建；GitHub Actions 定时任务在高峰期可能延迟数分钟至数十分钟。
+                  </p>
+                </div>
               </section>
 
               <section

@@ -55,7 +55,7 @@ test("settings page uses a scroll-spy outline for one continuous form", async ()
   assert.doesNotMatch(html, /role="tab"/u);
   assert.doesNotMatch(html, /role="tabpanel"/u);
   assert.match(html, /id="settingsTabTags"/u);
-  for (const section of ["site", "display", "share", "tags", "local-cache"]) {
+  for (const section of ["site", "display", "share", "tags", "notifications", "local-cache"]) {
     assert.match(html, new RegExp(`data-settings-nav="${section}"`, "u"));
     assert.match(html, new RegExp(`data-settings-section="${section}"`, "u"));
     const sectionTag = html.match(
@@ -186,4 +186,30 @@ test("catalog discovery keeps source status collapsed and merges advanced filter
   assert.match(html, /<details class="catalog-filter-advanced">/u);
   assert.match(styles, /\.catalog-filter-grid \{[\s\S]*?grid-template-columns: repeat\(3,/u);
   assert.match(styles, /\.catalog-fetch-mode \{/u);
+});
+
+test("watching reminder settings expose schedule, trigger mode, channel, and secrets guide", async () => {
+  const [html, source] = await Promise.all([
+    readAdminFile("index.html"),
+    readAdminFile("catalog.js"),
+  ]);
+  for (const id of [
+    "watchingNotifyEnabled",
+    "watchingNotifyChannel",
+    "watchingNotifyFrequency",
+    "watchingNotifyWeekday",
+    "watchingNotifyHour",
+    "watchingNotifyTimezone",
+    "watchingNotifyTriggerMode",
+    "watchingNotifyBacklogThreshold",
+    "watchingNotifyAiredThreshold",
+    "watchingNotifyIncludeCover",
+    "watchingNotifyIncludePlanToWatch",
+    "watchingNotifyGuide",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`, "u"));
+  }
+  assert.match(source, /function renderWatchingNotifySettings\(/u);
+  assert.match(source, /function readWatchingNotifyForm\(/u);
+  assert.match(source, /function syncWatchingNotifyControls\(/u);
 });
