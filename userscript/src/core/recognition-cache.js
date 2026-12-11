@@ -1,4 +1,15 @@
+import {
+  normalizeWatchMode,
+  sanitizeWatchedEpisode,
+} from "./watching.js";
+
 const CACHE_KEY = "bangumi-scout.recognition-drafts.v1";
+
+function sanitizeModeSource(value) {
+  return value === "auto" || value === "manual" || value === "remote"
+    ? value
+    : null;
+}
 const MAX_DRAFTS = 20;
 
 function rawGet(key, fallback) {
@@ -89,16 +100,26 @@ function sanitizeDraft(draft) {
   if (!item?.id && !selectedResult?.item?.id) {
     return null;
   }
-  const rating = Number(draft?.rating);
+  const rawRating = draft?.rating;
+  const rating =
+    rawRating === null ||
+    rawRating === undefined ||
+    String(rawRating).trim() === ""
+      ? NaN
+      : Number(rawRating);
   return {
     item: item?.id ? item : selectedResult.item,
     selectedResult: selectedResult?.item?.id ? selectedResult : null,
     recognitionResult: sanitizeRecognitionResult(draft?.recognitionResult),
     rating:
-      Number.isFinite(rating) && rating >= 1 && rating <= 10
-        ? Math.round(rating)
+      Number.isFinite(rating) && rating >= 0 && rating <= 10
+        ? Math.round(rating * 10) / 10
         : null,
     review: String(draft?.review ?? "").slice(0, 20000),
+    mode: normalizeWatchMode(draft?.mode, null),
+    modeSource: sanitizeModeSource(draft?.modeSource),
+    watchedEpisode: sanitizeWatchedEpisode(draft?.watchedEpisode, null),
+    remoteSource: normalizeWatchMode(draft?.remoteSource, null),
     updatedAt: String(draft?.updatedAt ?? new Date().toISOString()),
   };
 }

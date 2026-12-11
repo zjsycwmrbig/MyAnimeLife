@@ -12,7 +12,7 @@
         <p>{{ site.description }}</p>
       </div>
 
-      <dl class="archive-stats" aria-label="档案统计">
+      <dl class="archive-stats{% if watchingRecords.length %} has-watching{% endif %}" aria-label="档案统计">
         <div>
           <dt>收录</dt>
           <dd>{{ stats.total }}<span>部</span></dd>
@@ -25,13 +25,104 @@
           <dt>平均分</dt>
           <dd>{{ stats.averageRating }}<span>/ 10</span></dd>
         </div>
+        {% if watchingRecords.length %}
+          <div>
+            <a class="archive-stat-link" href="#watching-section">
+              <dt>正在追</dt>
+              <dd>{{ watchingStats.total }}<span>部</span></dd>
+            </a>
+          </div>
+        {% endif %}
       </dl>
     </section>
+
+    {% if watchingRecords.length %}
+      <section id="watching-section" class="watching-shelf" aria-labelledby="watching-title">
+        <div class="watching-shelf-heading">
+          <div>
+            <p class="section-index">01 / WATCHING</p>
+            <h2 id="watching-title">正在追</h2>
+          </div>
+          <div class="watching-shelf-actions">
+            <span>共 {{ watchingStats.total }} 部在追</span>
+            <a class="watching-all-link" href="./watching/">
+              <span>查看全部</span>
+              {{ icon("chevron-right") }}
+            </a>
+          </div>
+        </div>
+
+        <div class="watching-grid" data-watching-grid>
+          {% for record in watchingRecords %}
+            <article class="watching-card" data-watching-id="{{ record.id }}">
+              <a
+                class="watching-card-cover-link"
+                href="./{{ record.detailPath }}"
+                aria-label="查看《{{ record.title }}》追番进度"
+              >
+                <span
+                  class="watching-card-cover record-cover"
+                  data-bangumi-id="{{ record.externalIds.bangumi or '' }}"
+                >
+                  <span class="cover-fallback" aria-hidden="true"></span>
+                  {% if record.coverUrl %}
+                    <img
+                      src="{{ record.coverUrl }}"
+                      alt=""
+                      loading="{{ 'eager' if loop.index <= 4 else 'lazy' }}"
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                    />
+                  {% endif %}
+                </span>
+              </a>
+
+              <div class="watching-card-body">
+                <div class="watching-card-topline">
+                  <span class="watching-episode-pill">
+                    <span class="watching-episode-dot" aria-hidden="true"></span>
+                    <span>{{ record.watchedEpisodeLabel }}</span>
+                  </span>
+                  <p class="record-rating{% if not record.hasRating %} is-empty{% endif %}">
+                    {{ icon("star") }}
+                    <span>{{ record.ratingDisplay }}</span>
+                  </p>
+                </div>
+
+                <h3 class="watching-card-title">
+                  <a href="./{{ record.detailPath }}">{{ record.title }}</a>
+                </h3>
+                <p class="watching-card-meta">
+                  <span>{{ record.yearLabel or "年份未知" }}</span>
+                  {% if record.seasonLabel %}<span>{{ record.seasonLabel }}</span>{% endif %}
+                </p>
+                <p class="watching-card-excerpt">{{ record.reviewExcerpt }}</p>
+
+                <div class="watching-card-footer">
+                  <span>更新 {{ record.updatedLabel }}</span>
+                  {% if record.externalIds.bangumi %}
+                    <a
+                      href="https://bgm.tv/subject/{{ record.externalIds.bangumi }}"
+                      target="_blank"
+                      rel="noreferrer noopener"
+                    >
+                      Bangumi
+                    </a>
+                  {% else %}
+                    <a href="./{{ record.detailPath }}">详情</a>
+                  {% endif %}
+                </div>
+              </div>
+            </article>
+          {% endfor %}
+        </div>
+      </section>
+    {% endif %}
 
     <section class="collection" aria-labelledby="collection-title">
       <div class="collection-heading">
         <div>
-          <p class="section-index">01 / COLLECTION</p>
+          <p class="section-index">{{ "02" if watchingRecords.length else "01" }} / COLLECTION</p>
           <h2 id="collection-title">作品清单</h2>
         </div>
         <p id="results-summary" class="results-summary" aria-live="polite">

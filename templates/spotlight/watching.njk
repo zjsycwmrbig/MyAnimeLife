@@ -1,0 +1,112 @@
+{% extends "base.njk" %}
+{% from "icons.njk" import icon %}
+
+{% block bodyClass %}watching-page{% endblock %}
+
+{% block content %}
+  <div class="page-shell watching-page-shell">
+    <section class="archive-intro" aria-labelledby="watching-page-title">
+      <div class="archive-heading">
+        <p class="eyebrow">ONGOING / 正在追</p>
+        <h1 id="watching-page-title">正在追番</h1>
+        <p>与已归档评分分开存放，记录当前连载或补番的观看集数、暂评分与实时想法；追完后可在油猴脚本中一键归档。</p>
+      </div>
+
+      <dl class="archive-stats has-watching" aria-label="在追统计">
+        <div>
+          <dt>正在追</dt>
+          <dd>{{ watchingStats.total }}<span>部</span></dd>
+        </div>
+        <div>
+          <dt>已记进度</dt>
+          <dd>{{ watchingStats.withEpisode }}<span>部</span></dd>
+        </div>
+        <div>
+          <dt>已有暂评</dt>
+          <dd>{{ watchingStats.rated }}<span>部</span></dd>
+        </div>
+        <div>
+          <dt>暂评均分</dt>
+          <dd>{{ watchingStats.averageRating }}<span>/ 10</span></dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="collection" aria-labelledby="watching-list-title">
+      <div class="collection-heading">
+        <div>
+          <p class="section-index">01 / WATCHING LIST</p>
+          <h2 id="watching-list-title">追番进度</h2>
+        </div>
+        <p class="results-summary">
+          共 {{ watchingStats.total }} 部正在追
+        </p>
+      </div>
+
+      {% if watchingRecords.length %}
+        <div class="watching-grid" data-watching-grid>
+          {% for record in watchingRecords %}
+            <article class="watching-card" data-watching-id="{{ record.id }}">
+              <a
+                class="watching-card-cover-link"
+                href="{{ homeUrl }}{{ record.detailPath }}"
+                aria-label="查看《{{ record.title }}》追番进度"
+              >
+                <span
+                  class="watching-card-cover record-cover"
+                  data-bangumi-id="{{ record.externalIds.bangumi or '' }}"
+                >
+                  <span class="cover-fallback" aria-hidden="true"></span>
+                  {% if record.coverUrl %}
+                    <img
+                      src="{{ record.coverUrl }}"
+                      alt=""
+                      loading="{{ 'eager' if loop.index <= 4 else 'lazy' }}"
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                    />
+                  {% endif %}
+                </span>
+              </a>
+
+              <div class="watching-card-body">
+                <div class="watching-card-topline">
+                  <span class="watching-episode-pill">
+                    <span class="watching-episode-dot" aria-hidden="true"></span>
+                    <span>{{ record.watchedEpisodeLabel }}</span>
+                  </span>
+                  <p class="record-rating{% if not record.hasRating %} is-empty{% endif %}">
+                    {{ icon("star") }}
+                    <span>{{ record.ratingDisplay }}</span>
+                  </p>
+                </div>
+
+                <h3 class="watching-card-title">
+                  <a href="{{ homeUrl }}{{ record.detailPath }}">{{ record.title }}</a>
+                </h3>
+                <p class="watching-card-meta">
+                  <span>{{ record.yearLabel or "年份未知" }}</span>
+                  {% if record.seasonLabel %}<span>{{ record.seasonLabel }}</span>{% endif %}
+                  <span>{{ record.sourceCount }} 个索引</span>
+                </p>
+                <p class="watching-card-excerpt">{{ record.reviewExcerpt }}</p>
+
+                <div class="watching-card-footer">
+                  <span>更新 {{ record.updatedLabel }}</span>
+                  <a href="{{ homeUrl }}{{ record.detailPath }}">查看详情</a>
+                </div>
+              </div>
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state empty-state--initial">
+          {{ icon("sparkle") }}
+          <h3>当前没有正在追的番剧</h3>
+          <p>在油猴脚本中识别近期新番，或手动切换到“正在追”并填写集数同步后，会显示在这里。</p>
+          <a class="empty-state-action" href="{{ homeUrl }}">返回全部档案</a>
+        </div>
+      {% endif %}
+    </section>
+  </div>
+{% endblock %}

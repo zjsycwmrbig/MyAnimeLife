@@ -29,9 +29,10 @@ async function request(path, { allowNotFound = false } = {}) {
 }
 
 const metadata = await request("");
-const [animeFile, indexFile, bangumiCacheFile, publicCatalogFile, publicSnapshotFile, backups] = await Promise.all([
+const [animeFile, indexFile, watchingFile, bangumiCacheFile, publicCatalogFile, publicSnapshotFile, backups] = await Promise.all([
   request("/contents/data/anime.jsonl", { allowNotFound: true }),
   request("/contents/data/anime-index.jsonl", { allowNotFound: true }),
+  request("/contents/data/watching.jsonl", { allowNotFound: true }),
   request("/contents/data/bangumi-cache.jsonl", { allowNotFound: true }),
   request("/contents/admin/bangumi-public-catalog.json", { allowNotFound: true }),
   request("/contents/admin/bangumi-public.json", { allowNotFound: true }),
@@ -57,6 +58,11 @@ if (!indexFile) {
   issues.push("data/anime-index.jsonl 尚未创建");
 } else if (Number(indexFile.size) !== 0) {
   issues.push(`data/anime-index.jsonl 应为空，当前 ${indexFile.size} 字节`);
+}
+if (!watchingFile) {
+  issues.push("data/watching.jsonl 尚未创建");
+} else if (Number(watchingFile.size) !== 0) {
+  issues.push(`data/watching.jsonl 应为空，当前 ${watchingFile.size} 字节`);
 }
 if (!bangumiCacheFile) {
   issues.push("data/bangumi-cache.jsonl 尚未创建");

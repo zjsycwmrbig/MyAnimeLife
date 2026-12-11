@@ -14,6 +14,7 @@
     <title>{{ pageTitle }}</title>
     <link rel="icon" href="{{ assetRoot }}favicon.svg?v={{ assetVersion }}" type="image/svg+xml" />
     <link rel="stylesheet" href="{{ assetRoot }}styles.css?v={{ assetVersion }}" />
+    <link rel="stylesheet" href="{{ assetRoot }}watching.css?v={{ assetVersion }}" />
     {% block head %}{% endblock %}
   </head>
   <body class="{% block bodyClass %}{% endblock %}">
@@ -31,6 +32,7 @@
         </a>
         <nav class="header-nav" aria-label="站点">
           <a href="{{ homeUrl }}">档案</a>
+          <a class="watching-nav-link" href="{{ homeUrl }}watching/">正在追{% if watchingStats and watchingStats.total %}<span class="nav-count">{{ watchingStats.total }}</span>{% endif %}</a>
           <a class="recommendations-nav-link" href="{{ homeUrl }}recommendations/">作品推荐</a>
           <a class="insights-nav-link" href="{{ homeUrl }}insights/">数据洞察</a>
           <a class="compare-nav-link" href="{{ homeUrl }}compare/">同好对比</a>

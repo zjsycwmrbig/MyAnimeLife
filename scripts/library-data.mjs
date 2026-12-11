@@ -1,5 +1,6 @@
 export const ANIME_JSONL_PATH = "data/anime.jsonl";
 export const ANIME_INDEX_JSONL_PATH = "data/anime-index.jsonl";
+export const WATCHING_JSONL_PATH = "data/watching.jsonl";
 export const BACKUP_DIRECTORY = "data/backups";
 export const MAX_BACKUP_SNAPSHOTS = 5;
 
@@ -148,13 +149,18 @@ export function buildAnimeIndex(records) {
 export function createBackupSnapshot({
   animeText = "",
   indexText = "",
+  watchingText,
   createdAt = new Date().toISOString(),
 } = {}) {
-  return {
+  const snapshot = {
     schemaVersion: 1,
     kind: "anime-library-backup",
     createdAt,
     animeText,
     indexText,
   };
+  if (watchingText !== undefined) {
+    snapshot.watchingText = String(watchingText ?? "");
+  }
+  return snapshot;
 }

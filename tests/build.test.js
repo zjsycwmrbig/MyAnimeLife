@@ -264,9 +264,9 @@ test("ships three independently buildable templates", async () => {
     assert.doesNotMatch(indexHtml, /recommendations\.js\?v=/u);
     assert.match(
       indexHtml,
-      /name="myanimelife-project-version" content="1\.4\.0"/u,
+      /name="myanimelife-project-version" content="1\.5\.0"/u,
     );
-    assert.match(indexHtml, /项目 v1\.4\.0/u);
+    assert.match(indexHtml, /项目 v1\.5\.0/u);
     assert.match(indexHtml, /id="records-pagination"/u);
     assert.match(indexHtml, /aria-label="记录分页"/u);
     assert.match(indexHtml, /id="pagination-size"/u);
@@ -681,6 +681,172 @@ test("shows the season label on every detail template", async () => {
     assert.match(indexHtml, /data-share-release="2026 · 第2季"/u);
     assert.match(indexHtml, /data-year="2026"/u);
     assert.doesNotMatch(indexHtml, /data-share-updated/u);
+    await fs.rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("renders watching records across all built-in templates without altering library.json", async () => {
+  const watchingRecord = {
+    ...validRecord,
+    $schema: "../../schemas/watching.schema.json",
+    id: "bgm-88001",
+    title: "十月新番示例",
+    rating: 8.5,
+    review: "作画很稳",
+    watchedEpisode: 6,
+    externalIds: { bangumi: "88001" },
+  };
+  for (const template of ["default", "compact", "spotlight"]) {
+    const fixtureRoot = await createBuildFixture(template);
+    try {
+      await writeLibrary(fixtureRoot, [
+        { ...validRecord, id: "bgm-10001", title: "已归档作品", rating: 9 },
+      ]);
+      await fs.writeFile(
+        path.join(fixtureRoot, "data", "watching.jsonl"),
+        serializeJsonl([watchingRecord]),
+      );
+
+      const summary = await buildSite({ root: fixtureRoot });
+      assert.equal(summary.entryCount, 1);
+      assert.equal(summary.watchingCount, 1);
+
+      const indexHtml = await fs.readFile(
+        path.join(fixtureRoot, "dist", "index.html"),
+        "utf8",
+      );
+      assert.match(indexHtml, /id="watching-section"/u);
+      assert.match(indexHtml, /十月新番示例/u);
+      assert.match(indexHtml, /第 6 集/u);
+
+      const watchingHtml = await fs.readFile(
+        path.join(fixtureRoot, "dist", "watching", "index.html"),
+        "utf8",
+      );
+      assert.match(watchingHtml, /十月新番示例/u);
+      assert.match(watchingHtml, /8\.5/u);
+
+      const detailHtml = await fs.readFile(
+        path.join(fixtureRoot, "dist", "watching", "bgm-88001", "index.html"),
+        "utf8",
+      );
+      assert.match(detailHtml, /返回正在追/u);
+      assert.match(detailHtml, /追番进度/u);
+      assert.match(detailHtml, /第 6 集/u);
+
+      const libraryJson = JSON.parse(
+        await fs.readFile(
+          path.join(fixtureRoot, "dist", "data", "library.json"),
+          "utf8",
+        ),
+      );
+      assert.equal(libraryJson.items.length, 1);
+      assert.equal(libraryJson.items[0].id, "bgm-10001");
+
+      const watchingJson = JSON.parse(
+        await fs.readFile(
+          path.join(fixtureRoot, "dist", "data", "watching.json"),
+          "utf8",
+        ),
+      );
+      assert.equal(watchingJson.items.length, 1);
+      assert.equal(watchingJson.items[0].watchedEpisode, 6);
+    } finally {
+      await fs.rm(fixtureRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test("builds cleanly for legacy repos lacking watching.jsonl, watchingFile config, and watching template entrypoint", async () => {
+  const fixtureRoot = await createBuildFixture("default");
+  try {
+    await fs.rm(path.join(fixtureRoot, "data", "watching.jsonl"), { force: true });
+    const configPath = path.join(fixtureRoot, "config", "site.json");
+    const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+    delete config.watchingFile;
+    await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
+
+    const manifestPath = path.join(
+      fixtureRoot,
+      "templates",
+      "default",
+      "template.json",
+    );
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    delete manifest.entrypoints.watching;
+    await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const summary = await buildSite({ root: fixtureRoot });
+    assert.equal(summary.watchingCount, 0);
+    const indexHtml = await fs.readFile(
+      path.join(fixtureRoot, "dist", "index.html"),
+      "utf8",
+    );
+    assert.doesNotMatch(indexHtml, /id="watching-section"/u);
+  } finally {
+    await fs.rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("filters active cross-file watching overlaps with a warning and rejects invalid watchedEpisode", async () => {
+  const fixtureRoot = await createBuildFixture("default");
+  try {
+    await writeLibrary(fixtureRoot, [
+      {
+        ...validRecord,
+        id: "bgm-555",
+        title: "已完结番",
+        rating: 9,
+        externalIds: { bangumi: "555" },
+      },
+    ]);
+    await fs.writeFile(
+      path.join(fixtureRoot, "data", "watching.jsonl"),
+      serializeJsonl([
+        {
+          ...validRecord,
+          $schema: "../../schemas/watching.schema.json",
+          id: "bili-555",
+          title: "已完结番（重复在追）",
+          watchedEpisode: 12,
+          externalIds: { bangumi: "555" },
+        },
+        {
+          ...validRecord,
+          $schema: "../../schemas/watching.schema.json",
+          id: "bgm-666",
+          title: "仍在追的番",
+          watchedEpisode: 4,
+          externalIds: { bangumi: "666" },
+        },
+      ]),
+    );
+    const summary = await buildSite({ root: fixtureRoot });
+    assert.equal(summary.watchingCount, 1);
+    const watchingJson = JSON.parse(
+      await fs.readFile(
+        path.join(fixtureRoot, "dist", "data", "watching.json"),
+        "utf8",
+      ),
+    );
+    assert.deepEqual(
+      watchingJson.items.map((entry) => entry.id),
+      ["bgm-666"],
+    );
+
+    await fs.writeFile(
+      path.join(fixtureRoot, "data", "watching.jsonl"),
+      serializeJsonl([
+        {
+          ...validRecord,
+          $schema: "../../schemas/watching.schema.json",
+          id: "bgm-bad",
+          watchedEpisode: -1,
+        },
+      ]),
+    );
+    await assert.rejects(() => buildSite({ root: fixtureRoot }));
+  } finally {
     await fs.rm(fixtureRoot, { recursive: true, force: true });
   }
 });

@@ -6,12 +6,20 @@ import {
   ANIME_JSONL_PATH,
   BACKUP_DIRECTORY,
   MAX_BACKUP_SNAPSHOTS,
+  WATCHING_JSONL_PATH,
   buildAnimeIndex,
   createBackupSnapshot,
   parseJsonl,
   serializeJsonl,
   upsertRecord,
 } from "./record-jsonl.js";
+import {
+  WATCH_MODES,
+  hasNumericRating,
+  isActiveRecord,
+  parseWatchedEpisodeInput,
+  sanitizeWatchedEpisode,
+} from "./watching.js";
 import {
   requestJson,
   toErrorMessage,
@@ -43,12 +51,31 @@ const RETRYABLE_GITHUB_STATUS_CODES = new Set([
 ]);
 
 export class DuplicateRecordError extends Error {
-  constructor(duplicates, scannedCount = 0) {
+  constructor(duplicates, scannedCount = 0, options = {}) {
     super(`发现 ${duplicates.length} 条疑似重复记录，请确认如何处理`);
     this.name = "DuplicateRecordError";
     this.code = "DUPLICATE_RECORDS";
     this.duplicates = duplicates;
     this.scannedCount = scannedCount;
+    if (options.archiveFromWatching) {
+      this.archiveFromWatching = true;
+    }
+    if (options.watchingRecordId) {
+      this.watchingRecordId = cleanString(options.watchingRecordId) || null;
+    }
+  }
+}
+
+export class AlreadyArchivedError extends Error {
+  constructor(existingRecord) {
+    const title = cleanString(existingRecord?.title) || "该番剧";
+    const scoreHint = hasNumericRating(existingRecord)
+      ? `（当前评分 ${existingRecord.rating}/10）`
+      : "（已归档）";
+    super(`《${title}》已在已评分档案库中${scoreHint}，无法重复加入正在追`);
+    this.name = "AlreadyArchivedError";
+    this.code = "ALREADY_ARCHIVED";
+    this.existingRecord = existingRecord ?? null;
   }
 }
 
@@ -280,6 +307,48 @@ function recordIdentityTokens(record) {
   ].filter(Boolean);
 }
 
+function findActiveRecordMatches(records, ids, preferredId = null) {
+  const active = (records ?? []).filter(isActiveRecord);
+  const preferred = cleanString(preferredId);
+  const idSet = new Set((ids ?? []).map(cleanString).filter(Boolean));
+  const matches = [];
+  const seen = new Set();
+
+  const pushMatch = (entry) => {
+    const key = cleanString(entry?.id);
+    if (!entry || (key && seen.has(key))) {
+      return;
+    }
+    if (key) {
+      seen.add(key);
+    }
+    matches.push(entry);
+  };
+
+  if (preferred) {
+    for (const entry of active) {
+      if (cleanString(entry.id) === preferred) {
+        pushMatch(entry);
+      }
+    }
+  }
+  for (const entry of active) {
+    if (idSet.has(cleanString(entry.id))) {
+      pushMatch(entry);
+    }
+  }
+  for (const entry of active) {
+    if (recordIdentityTokens(entry).some((token) => idSet.has(token))) {
+      pushMatch(entry);
+    }
+  }
+  return matches;
+}
+
+function findActiveRecordMatch(records, ids, preferredId = null) {
+  return findActiveRecordMatches(records, ids, preferredId)[0] ?? null;
+}
+
 function seasonKeyFromExternalIds(externalIds = {}) {
   for (const [source, id] of Object.entries(externalIds)) {
     if (cleanString(id)) {
@@ -446,11 +515,90 @@ export function mergeAnimeRecord(
 
   const updated = {
     ...existingRecord,
+    $schema: "../../schemas/anime.schema.json",
     id: cleanString(existingRecord.id) || id,
     rating: sanitizeRating(rating),
     review: cleanString(review).slice(0, MAX_REVIEW_LENGTH),
     updatedAt: nextRecordTimestamp(existingRecord.updatedAt, now),
   };
+  delete updated.watchedEpisode;
+  const season = seasonForItem(item, selectedResult);
+  if (season) {
+    updated.season = season;
+  }
+  return updated;
+}
+
+export function createWatchingRecord({
+  item,
+  selectedResult = null,
+  aiResult = null,
+  id,
+  rating,
+  review,
+  watchedEpisode = null,
+  now = new Date().toISOString(),
+}) {
+  const base = createAnimeRecord({
+    item,
+    selectedResult,
+    aiResult,
+    id,
+    rating,
+    review,
+    now,
+  });
+  return {
+    ...base,
+    $schema: "../../schemas/watching.schema.json",
+    watchedEpisode: sanitizeWatchedEpisode(watchedEpisode, null),
+  };
+}
+
+export function mergeWatchingRecord(
+  existingRecord,
+  {
+    item,
+    selectedResult = null,
+    aiResult = null,
+    id,
+    rating,
+    review,
+    watchedEpisode = null,
+    now = new Date().toISOString(),
+  },
+) {
+  if (!existingRecord) {
+    return createWatchingRecord({
+      item,
+      selectedResult,
+      aiResult,
+      id,
+      rating,
+      review,
+      watchedEpisode,
+      now,
+    });
+  }
+  const incomingExternalIds = externalIdsForItem(item, selectedResult);
+  const mergedExternalIds = {
+    ...(existingRecord.externalIds ?? {}),
+    ...incomingExternalIds,
+  };
+  const updated = {
+    ...existingRecord,
+    $schema: "../../schemas/watching.schema.json",
+    id: cleanString(existingRecord.id) || id,
+    rating: sanitizeRating(rating),
+    review: cleanString(review).slice(0, MAX_REVIEW_LENGTH),
+    watchedEpisode: sanitizeWatchedEpisode(watchedEpisode, null),
+    coverUrl:
+      normalizeCoverUrl(existingRecord.coverUrl) ||
+      normalizeCoverUrl(item?.coverUrl),
+    externalIds: mergedExternalIds,
+    updatedAt: nextRecordTimestamp(existingRecord.updatedAt, now),
+  };
+  delete updated.deletedAt;
   const season = seasonForItem(item, selectedResult);
   if (season) {
     updated.season = season;
@@ -892,6 +1040,21 @@ export class GitHubRecordsService {
     };
   }
 
+  async loadWatching(config, options = {}) {
+    const watchingFile = await this.getContentFile(
+      config,
+      WATCHING_JSONL_PATH,
+      options,
+    );
+    const records = watchingFile.exists
+      ? parseJsonl(watchingFile.text, WATCHING_JSONL_PATH)
+      : [];
+    return {
+      records,
+      watchingFile,
+    };
+  }
+
   async listDirectoryFiles(config, directory, options = {}) {
     const ref = cleanString(options.ref) || config.branch;
     const url = `${this.contentUrl(config, directory)}?ref=${encodeURIComponent(
@@ -984,19 +1147,33 @@ export class GitHubRecordsService {
   async findRecord(item, selectedResult = null) {
     const config = this.assertConfigured();
     const ids = recordIdsForItem(item, selectedResult);
-    const library = await this.loadLibrary(config);
-    const idSet = new Set(ids);
-    const record = library.records.find((entry) => idSet.has(cleanString(entry.id)));
-    if (!record) {
-      return null;
+    const [library, watching] = await Promise.all([
+      this.loadLibrary(config),
+      this.loadWatching(config),
+    ]);
+    const archivedRecord = findActiveRecordMatch(library.records, ids);
+    if (archivedRecord) {
+      return {
+        id: cleanString(archivedRecord.id),
+        record: archivedRecord,
+        sha: library.animeFile.sha,
+        htmlUrl: library.animeFile.htmlUrl,
+        path: library.animeFile.path || ANIME_JSONL_PATH,
+        source: WATCH_MODES.ARCHIVED,
+      };
     }
-    return {
-      id: cleanString(record.id),
-      record,
-      sha: library.animeFile.sha,
-      htmlUrl: library.animeFile.htmlUrl,
-      path: library.animeFile.path,
-    };
+    const watchingRecord = findActiveRecordMatch(watching.records, ids);
+    if (watchingRecord) {
+      return {
+        id: cleanString(watchingRecord.id),
+        record: watchingRecord,
+        sha: watching.watchingFile.sha,
+        htmlUrl: watching.watchingFile.htmlUrl,
+        path: watching.watchingFile.path || WATCHING_JSONL_PATH,
+        source: WATCH_MODES.WATCHING,
+      };
+    }
+    return null;
   }
 
   async loadForItem(item, selectedResult = null) {
@@ -1078,11 +1255,18 @@ export class GitHubRecordsService {
     if (!baseTreeSha) {
       throw new Error("无法读取远端分支的 Git Tree");
     }
-    const library = await this.loadLibrary(config, {
-      force: true,
-      ref: headSha,
-      onProgress: options.onProgress,
-    });
+    const [library, watching] = await Promise.all([
+      this.loadLibrary(config, {
+        force: true,
+        ref: headSha,
+        onProgress: options.onProgress,
+      }),
+      this.loadWatching(config, {
+        force: true,
+        ref: headSha,
+        onProgress: options.onProgress,
+      }),
+    ]);
     reportProgress(
       options,
       "loaded",
@@ -1092,10 +1276,13 @@ export class GitHubRecordsService {
         maxAttempts: MAX_PUBLISH_ATTEMPTS,
         percent: 18,
         recordCount: library.records.length,
+        watchingCount: watching.records.length,
       },
     );
     return {
       ...library,
+      watchingRecords: watching.records,
+      watchingFile: watching.watchingFile,
       headSha,
       baseTreeSha,
     };
@@ -1124,17 +1311,30 @@ export class GitHubRecordsService {
     config,
     {
       library,
-      records,
-      index,
+      records = undefined,
+      index = undefined,
+      watchingRecords = undefined,
       message,
       onProgress = null,
     },
   ) {
-    const animeText = serializeJsonl(records);
-    const indexText = serializeJsonl(index);
+    const includeAnime = records !== undefined;
+    const animeText = includeAnime ? serializeJsonl(records) : null;
+    const indexText = includeAnime
+      ? serializeJsonl(index ?? buildAnimeIndex(records))
+      : null;
+    const prevWatchingText = library.watchingFile?.text ?? "";
+    const candidateWatchingText =
+      watchingRecords !== undefined ? serializeJsonl(watchingRecords) : null;
+    const includeWatching =
+      candidateWatchingText !== null &&
+      candidateWatchingText !== prevWatchingText;
+    const watchingText = includeWatching ? candidateWatchingText : null;
+    const prevAnimeText = library.animeFile?.text ?? "";
+    const prevIndexText = library.indexFile?.text ?? "";
+    const includeWatchingInBackup = Boolean(prevWatchingText) || includeWatching;
     const hasPreviousData = Boolean(
-      (library.animeFile.text ?? "") ||
-        (library.indexFile.text ?? ""),
+      prevAnimeText || prevIndexText || prevWatchingText,
     );
     let backupPath = null;
     let backupText = null;
@@ -1145,14 +1345,16 @@ export class GitHubRecordsService {
       const safeTime = cleanString(createdAt)
         .replace(/[:.]/gu, "-")
         .replace(/[^0-9A-Za-z_-]/gu, "");
-      const suffix = fnv1a(
-        `${library.animeFile.text ?? ""}\n${library.indexFile.text ?? ""}`,
-      );
+      const hashInput = includeWatchingInBackup
+        ? `${prevAnimeText}\n${prevIndexText}\n${prevWatchingText}`
+        : `${prevAnimeText}\n${prevIndexText}`;
+      const suffix = fnv1a(hashInput);
       backupPath = `${BACKUP_DIRECTORY}/library-${safeTime}-${suffix}.json`;
       backupText = `${JSON.stringify(
         createBackupSnapshot({
-          animeText: library.animeFile.text ?? "",
-          indexText: library.indexFile.text ?? "",
+          animeText: prevAnimeText,
+          indexText: prevIndexText,
+          watchingText: includeWatchingInBackup ? prevWatchingText : undefined,
           createdAt,
         }),
         null,
@@ -1187,28 +1389,70 @@ export class GitHubRecordsService {
         .map((name) => `${BACKUP_DIRECTORY}/${name}`);
     }
 
-    reportProgress(
-      { onProgress },
-      "data",
-      "正在生成并上传完整数据文件",
-      { percent: 32 },
-    );
-    const animeBlob = await this.createGitBlob(config, animeText, {
-      onProgress,
-      phase: "data",
-      progressLabel: "上传 anime.jsonl",
-    });
-    reportProgress(
-      { onProgress },
-      "index",
-      "正在生成并上传轻量索引",
-      { percent: 46 },
-    );
-    const indexBlob = await this.createGitBlob(config, indexText, {
-      onProgress,
-      phase: "index",
-      progressLabel: "上传 anime-index.jsonl",
-    });
+    let animeBlob = null;
+    let indexBlob = null;
+    let watchingBlob = null;
+    const treeEntries = [];
+
+    if (includeAnime) {
+      reportProgress(
+        { onProgress },
+        "data",
+        "正在生成并上传完整数据文件",
+        { percent: 32 },
+      );
+      animeBlob = await this.createGitBlob(config, animeText, {
+        onProgress,
+        phase: "data",
+        progressLabel: "上传 anime.jsonl",
+      });
+      reportProgress(
+        { onProgress },
+        "index",
+        "正在生成并上传轻量索引",
+        { percent: 46 },
+      );
+      indexBlob = await this.createGitBlob(config, indexText, {
+        onProgress,
+        phase: "index",
+        progressLabel: "上传 anime-index.jsonl",
+      });
+      treeEntries.push(
+        {
+          path: ANIME_JSONL_PATH,
+          mode: "100644",
+          type: "blob",
+          sha: animeBlob,
+        },
+        {
+          path: ANIME_INDEX_JSONL_PATH,
+          mode: "100644",
+          type: "blob",
+          sha: indexBlob,
+        },
+      );
+    }
+
+    if (includeWatching) {
+      reportProgress(
+        { onProgress },
+        "watching",
+        "正在生成并上传正在追数据文件",
+        { percent: includeAnime ? 54 : 40 },
+      );
+      watchingBlob = await this.createGitBlob(config, watchingText, {
+        onProgress,
+        phase: "watching",
+        progressLabel: "上传 watching.jsonl",
+      });
+      treeEntries.push({
+        path: WATCHING_JSONL_PATH,
+        mode: "100644",
+        type: "blob",
+        sha: watchingBlob,
+      });
+    }
+
     const backupBlob = backupText
       ? await this.createGitBlob(config, backupText, {
           onProgress,
@@ -1216,21 +1460,6 @@ export class GitHubRecordsService {
           progressLabel: "上传备份快照",
         })
       : null;
-
-    const treeEntries = [
-      {
-        path: ANIME_JSONL_PATH,
-        mode: "100644",
-        type: "blob",
-        sha: animeBlob,
-      },
-      {
-        path: ANIME_INDEX_JSONL_PATH,
-        mode: "100644",
-        type: "blob",
-        sha: indexBlob,
-      },
-    ];
     if (backupPath && backupBlob) {
       treeEntries.push({
         path: backupPath,
@@ -1334,8 +1563,10 @@ export class GitHubRecordsService {
               commitSha,
               animeText,
               indexText,
+              watchingText,
               animeBlob,
               indexBlob,
+              watchingBlob,
               backupPath,
               backupBlob,
             };
@@ -1351,8 +1582,10 @@ export class GitHubRecordsService {
       commitSha,
       animeText,
       indexText,
+      watchingText,
       animeBlob,
       indexBlob,
+      watchingBlob,
       backupPath,
       backupBlob,
     };
@@ -1360,30 +1593,48 @@ export class GitHubRecordsService {
 
   cachePublishedLibrary(config, published) {
     const htmlBase = `${config.urls.webUrl}/blob/${config.branch}`;
-    this.cacheWrittenFile(
-      config,
-      ANIME_JSONL_PATH,
-      published.animeText,
-      {
-        content: {
-          sha: published.animeBlob,
-          path: ANIME_JSONL_PATH,
-          html_url: `${htmlBase}/${ANIME_JSONL_PATH}`,
+    if (published.animeBlob) {
+      this.cacheWrittenFile(
+        config,
+        ANIME_JSONL_PATH,
+        published.animeText,
+        {
+          content: {
+            sha: published.animeBlob,
+            path: ANIME_JSONL_PATH,
+            html_url: `${htmlBase}/${ANIME_JSONL_PATH}`,
+          },
         },
-      },
-    );
-    this.cacheWrittenFile(
-      config,
-      ANIME_INDEX_JSONL_PATH,
-      published.indexText,
-      {
-        content: {
-          sha: published.indexBlob,
-          path: ANIME_INDEX_JSONL_PATH,
-          html_url: `${htmlBase}/${ANIME_INDEX_JSONL_PATH}`,
+      );
+    }
+    if (published.indexBlob) {
+      this.cacheWrittenFile(
+        config,
+        ANIME_INDEX_JSONL_PATH,
+        published.indexText,
+        {
+          content: {
+            sha: published.indexBlob,
+            path: ANIME_INDEX_JSONL_PATH,
+            html_url: `${htmlBase}/${ANIME_INDEX_JSONL_PATH}`,
+          },
         },
-      },
-    );
+      );
+    }
+    if (published.watchingBlob) {
+      this.cacheWrittenFile(
+        config,
+        WATCHING_JSONL_PATH,
+        published.watchingText,
+        {
+          content: {
+            sha: published.watchingBlob,
+            path: WATCHING_JSONL_PATH,
+            html_url: `${htmlBase}/${WATCHING_JSONL_PATH}`,
+          },
+        },
+      );
+    }
   }
 
   async waitBeforePublishRetry(options, attempt, error) {
@@ -1418,6 +1669,8 @@ export class GitHubRecordsService {
     review,
     allowDuplicates = false,
     replaceExisting = false,
+    archiveFromWatching = false,
+    watchingRecordId = null,
     onProgress = null,
   }) {
     const config = this.assertConfigured();
@@ -1437,6 +1690,21 @@ export class GitHubRecordsService {
             idSet.has(cleanString(record.id)),
           ) ?? null;
         let existingId = cleanString(existing?.id) || null;
+        const matchedWatching = findActiveRecordMatches(
+          library.watchingRecords,
+          ids,
+          watchingRecordId,
+        );
+        const primaryWatching = matchedWatching[0] ?? null;
+        const removedWatchingIds = matchedWatching
+          .map((entry) => cleanString(entry.id))
+          .filter(Boolean);
+        const removedWatchingSet = new Set(removedWatchingIds);
+        const nextWatchingRecords = removedWatchingIds.length
+          ? (library.watchingRecords ?? []).filter(
+              (entry) => !removedWatchingSet.has(cleanString(entry.id)),
+            )
+          : undefined;
 
         if (!allowDuplicates || replaceExisting) {
           reportProgress(
@@ -1473,6 +1741,13 @@ export class GitHubRecordsService {
             throw new DuplicateRecordError(
               inspection.duplicates,
               inspection.scannedCount,
+              {
+                archiveFromWatching: Boolean(
+                  archiveFromWatching || primaryWatching,
+                ),
+                watchingRecordId:
+                  cleanString(watchingRecordId || primaryWatching?.id) || null,
+              },
             );
           }
         }
@@ -1507,23 +1782,50 @@ export class GitHubRecordsService {
               review,
               now: requestedAt,
             });
+        if (archiveFromWatching && primaryWatching && !existing) {
+          if (cleanString(primaryWatching.createdAt)) {
+            merged.createdAt = primaryWatching.createdAt;
+          }
+          if (cleanString(primaryWatching.note) && !cleanString(merged.note)) {
+            merged.note = primaryWatching.note;
+          }
+          if (!merged.coverUrl && primaryWatching.coverUrl) {
+            merged.coverUrl = normalizeCoverUrl(primaryWatching.coverUrl);
+          }
+          merged.externalIds = {
+            ...(primaryWatching.externalIds ?? {}),
+            ...(merged.externalIds ?? {}),
+          };
+          merged.updatedAt = nextRecordTimestamp(
+            primaryWatching.updatedAt,
+            requestedAt,
+          );
+        }
+        delete merged.watchedEpisode;
+        const archivedFromWatching = Boolean(removedWatchingIds.length);
         const nextRecords = upsertRecord(library.records, merged);
         const nextIndex = buildAnimeIndex(nextRecords);
         const published = await this.publishLibrary(config, {
           library,
           records: nextRecords,
           index: nextIndex,
+          watchingRecords: nextWatchingRecords,
           message:
             `chore(data): ${
               replacedExisting
                 ? "replace review"
                 : appendedDuplicate
                   ? "append duplicate"
-                  : "save"
+                  : archivedFromWatching
+                    ? "archive"
+                    : "save"
             } ${commitTitle(merged.title)} (${id})\n\n` +
             `Anime: ${commitTitle(merged.title)}\n` +
             `Record-Id: ${id}\n` +
             `Rating: ${merged.rating ?? "unrated"}\n` +
+            (archivedFromWatching
+              ? `Archived-From: ${WATCHING_JSONL_PATH}\n`
+              : "") +
             `Source: Tampermonkey userscript`,
           onProgress,
         });
@@ -1540,8 +1842,11 @@ export class GitHubRecordsService {
         return {
           id,
           record: merged,
+          source: WATCH_MODES.ARCHIVED,
           appendedDuplicate,
           replacedExisting,
+          archivedFromWatching,
+          removedWatchingIds,
           commit: published.commitSha,
           sha: published.animeBlob,
           htmlUrl: `${config.urls.webUrl}/blob/${config.branch}/${ANIME_JSONL_PATH}`,
@@ -1562,6 +1867,109 @@ export class GitHubRecordsService {
       }
     }
     throw new Error("GitHub 记录写入失败，请稍后重试");
+  }
+
+  async saveWatchingRecord({
+    item,
+    selectedResult = null,
+    aiResult = null,
+    rating = null,
+    review = "",
+    watchedEpisode = null,
+    onProgress = null,
+  }) {
+    const config = this.assertConfigured();
+    const normalizedEpisode = parseWatchedEpisodeInput(watchedEpisode);
+    const ids = recordIdsForItem(item, selectedResult);
+    const requestedAt = this.now();
+    const progressOptions = { onProgress };
+
+    for (let attempt = 1; attempt <= MAX_PUBLISH_ATTEMPTS; attempt += 1) {
+      try {
+        const library = await this.loadPublishSnapshot(config, {
+          ...progressOptions,
+          attempt,
+        });
+        const archivedConflict = findActiveRecordMatch(library.records, ids);
+        if (archivedConflict) {
+          throw new AlreadyArchivedError(archivedConflict);
+        }
+        const existingWatching = findActiveRecordMatch(
+          library.watchingRecords,
+          ids,
+        );
+        const id = cleanString(existingWatching?.id) || ids[0];
+        const merged = mergeWatchingRecord(existingWatching, {
+          item,
+          selectedResult,
+          aiResult,
+          id,
+          rating,
+          review,
+          watchedEpisode: normalizedEpisode,
+          now: requestedAt,
+        });
+        const updatedExisting = Boolean(existingWatching);
+        const nextWatchingRecords = upsertRecord(
+          library.watchingRecords,
+          merged,
+        );
+        const published = await this.publishLibrary(config, {
+          library,
+          watchingRecords: nextWatchingRecords,
+          message:
+            `chore(data): ${
+              updatedExisting ? "update watching" : "add watching"
+            } ${commitTitle(merged.title)} (${id})\n\n` +
+            `Anime: ${commitTitle(merged.title)}\n` +
+            `Record-Id: ${id}\n` +
+            `Rating: ${merged.rating ?? "unrated"}\n` +
+            `Watched-Episode: ${merged.watchedEpisode ?? "unset"}\n` +
+            `Source: Tampermonkey userscript`,
+          onProgress,
+        });
+        this.cachePublishedLibrary(config, published);
+        reportProgress(
+          progressOptions,
+          "complete",
+          `同步完成：提交 ${published.commitSha.slice(0, 7)} 已发布`,
+          {
+            percent: 100,
+            commit: published.commitSha,
+          },
+        );
+        return {
+          id,
+          record: merged,
+          source: WATCH_MODES.WATCHING,
+          updatedExisting,
+          commit: published.commitSha,
+          sha: published.watchingBlob,
+          htmlUrl: `${config.urls.webUrl}/blob/${config.branch}/${WATCHING_JSONL_PATH}`,
+          path: WATCHING_JSONL_PATH,
+        };
+      } catch (error) {
+        if (
+          attempt >= MAX_PUBLISH_ATTEMPTS ||
+          (!isConflict(error) && !isRetryableGithubError(error))
+        ) {
+          throw error;
+        }
+        await this.waitBeforePublishRetry(
+          progressOptions,
+          attempt,
+          error,
+        );
+      }
+    }
+    throw new Error("GitHub 在追记录写入失败，请稍后重试");
+  }
+
+  async archiveWatchingRecord(params) {
+    return this.saveRecord({
+      ...params,
+      archiveFromWatching: true,
+    });
   }
 
   async saveRecordsBatch({
@@ -1610,9 +2018,12 @@ export class GitHubRecordsService {
           ...progressOptions,
           attempt,
         });
-        const existingTokens = new Set(
-          library.records.flatMap((record) => recordIdentityTokens(record)),
-        );
+        const existingTokens = new Set([
+          ...library.records.flatMap((record) => recordIdentityTokens(record)),
+          ...(library.watchingRecords ?? [])
+            .filter(isActiveRecord)
+            .flatMap((record) => recordIdentityTokens(record)),
+        ]);
         const added = [];
         let nextRecords = library.records;
         for (const entry of queued) {

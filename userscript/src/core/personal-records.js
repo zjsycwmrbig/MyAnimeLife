@@ -1,4 +1,15 @@
+import {
+  normalizeWatchMode,
+  sanitizeWatchedEpisode,
+} from "./watching.js";
+
 const RECORDS_KEY = "bangumi-scout.personal-records.v1";
+
+function sanitizeModeSource(value) {
+  return value === "auto" || value === "manual" || value === "remote"
+    ? value
+    : null;
+}
 
 function rawGet(key, fallback) {
   if (typeof GM_getValue === "function") {
@@ -37,13 +48,23 @@ function loadRecords() {
 }
 
 function sanitizeRecord(record) {
-  const rating = Number(record?.rating);
+  const rawRating = record?.rating;
+  const rating =
+    rawRating === null ||
+    rawRating === undefined ||
+    String(rawRating).trim() === ""
+      ? NaN
+      : Number(rawRating);
   return {
     rating:
-      Number.isFinite(rating) && rating >= 1 && rating <= 10
-        ? Math.round(rating)
+      Number.isFinite(rating) && rating >= 0 && rating <= 10
+        ? Math.round(rating * 10) / 10
         : null,
     review: String(record?.review ?? "").slice(0, 20000),
+    mode: normalizeWatchMode(record?.mode, null),
+    modeSource: sanitizeModeSource(record?.modeSource),
+    watchedEpisode: sanitizeWatchedEpisode(record?.watchedEpisode, null),
+    remoteSource: normalizeWatchMode(record?.remoteSource, null),
     updatedAt: String(record?.updatedAt ?? ""),
   };
 }

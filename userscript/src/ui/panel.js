@@ -1,4 +1,5 @@
 import {
+  Archive,
   Bot,
   Check,
   CircleAlert,
@@ -14,7 +15,9 @@ import {
   KeyRound,
   List,
   MessageSquareText,
+  Minus,
   PanelRightClose,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -26,6 +29,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Tv,
   LoaderCircle,
   Info,
   X,
@@ -39,6 +43,7 @@ import {
 import { normalizeCoverUrl } from "../core/cover-url.js";
 import { seasonLabelFromItem } from "../core/season.js";
 import {
+  AlreadyArchivedError,
   DuplicateRecordError,
   FINE_GRAINED_TOKEN_URL,
   GITHUB_PAGES_DOCS_URL,
@@ -46,6 +51,20 @@ import {
   TEMPLATE_GENERATE_URL,
   parseGithubRepository,
 } from "../core/github-records.js";
+import {
+  ANIME_JSONL_PATH,
+  WATCHING_JSONL_PATH,
+} from "../core/record-jsonl.js";
+import {
+  MAX_WATCHED_EPISODE,
+  WATCH_MODES,
+  formatWatchedEpisode,
+  hasNumericRating,
+  inferWatchMode,
+  normalizeWatchMode,
+  parseWatchedEpisodeInput,
+  sanitizeWatchedEpisode,
+} from "../core/watching.js";
 import { toErrorMessage } from "../core/network.js";
 import { INDEX_STATES } from "../index/index-service.js";
 import { detectPageKind } from "../recognizers/page-context.js";
@@ -196,10 +215,12 @@ function hasRecordContent(record) {
   const rating = record?.rating;
   return (
     (rating !== null &&
+      rating !== undefined &&
       rating !== "" &&
       Number.isFinite(Number(rating)) &&
       Number(rating) >= 0) ||
-    Boolean(String(record?.review ?? "").trim())
+    Boolean(String(record?.review ?? "").trim()) ||
+    sanitizeWatchedEpisode(record?.watchedEpisode, null) !== null
   );
 }
 
@@ -290,6 +311,12 @@ export class ScoutPanel {
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
     this.recordRating = null;
+    this.recordMode = WATCH_MODES.ARCHIVED;
+    this.recordModeSource = "auto";
+    this.recordInferredMode = WATCH_MODES.ARCHIVED;
+    this.recordInferredReason = "";
+    this.recordWatchedEpisode = null;
+    this.recordRemoteSource = null;
     this.recordDirty = false;
     this.recordRemoteRecord = null;
     this.pendingGithubSave = null;
@@ -997,6 +1024,138 @@ export class ScoutPanel {
       },
       [icon(Search), "重新选择"],
     );
+    this.modeArchivedButton = element(
+      "button",
+      {
+        className: "scout-mode-option is-selected",
+        dataset: { mode: WATCH_MODES.ARCHIVED },
+        attrs: {
+          type: "button",
+          role: "radio",
+          "aria-checked": "true",
+        },
+        on: { click: () => this.selectWatchMode(WATCH_MODES.ARCHIVED) },
+      },
+      ["追完归档"],
+    );
+    this.modeWatchingButton = element(
+      "button",
+      {
+        className: "scout-mode-option",
+        dataset: { mode: WATCH_MODES.WATCHING },
+        attrs: {
+          type: "button",
+          role: "radio",
+          "aria-checked": "false",
+        },
+        on: { click: () => this.selectWatchMode(WATCH_MODES.WATCHING) },
+      },
+      ["正在追"],
+    );
+    this.recordModeHint = element("span", {
+      className: "scout-mode-hint",
+      text: "",
+    });
+    this.recordModeBar = element("div", { className: "scout-mode-bar" }, [
+      element(
+        "div",
+        {
+          className: "scout-mode-switch",
+          attrs: {
+            role: "radiogroup",
+            "aria-label": "记录状态",
+          },
+        },
+        [this.modeArchivedButton, this.modeWatchingButton],
+      ),
+      this.recordModeHint,
+    ]);
+    this.watchingBannerText = element("span", {
+      className: "scout-watching-banner-text",
+      text: "当前正在追",
+    });
+    this.quickArchiveButton = button(
+      "追完归档",
+      Archive,
+      () => this.quickArchiveWatchingRecord(),
+    );
+    this.quickArchiveButton.classList.add("scout-quick-archive");
+    this.watchingBanner = element(
+      "div",
+      {
+        className: "scout-watching-banner",
+        attrs: { hidden: "" },
+      },
+      [
+        element("div", { className: "scout-watching-banner-copy" }, [
+          icon(Tv),
+          this.watchingBannerText,
+        ]),
+        this.quickArchiveButton,
+      ],
+    );
+    this.episodeValue = element("span", {
+      className: "scout-record-value",
+      text: "未记录",
+    });
+    this.episodeDecButton = element(
+      "button",
+      {
+        className: "scout-episode-step",
+        attrs: {
+          type: "button",
+          "aria-label": "减少一集",
+        },
+        on: { click: () => this.stepWatchedEpisode(-1) },
+      },
+      [icon(Minus)],
+    );
+    this.episodeIncButton = element(
+      "button",
+      {
+        className: "scout-episode-step",
+        attrs: {
+          type: "button",
+          "aria-label": "增加一集",
+        },
+        on: { click: () => this.stepWatchedEpisode(1) },
+      },
+      [icon(Plus)],
+    );
+    this.episodeInput = element("input", {
+      className: "scout-episode-input",
+      name: "personal.watchedEpisode",
+      attrs: {
+        type: "number",
+        inputmode: "numeric",
+        min: "0",
+        max: String(MAX_WATCHED_EPISODE),
+        step: "1",
+        placeholder: "集数",
+        "aria-label": "追到集数",
+      },
+      on: {
+        input: () => this.handleEpisodeInput(),
+      },
+    });
+    this.episodeRow = element(
+      "div",
+      {
+        className: "scout-episode-row",
+        attrs: { hidden: "" },
+      },
+      [
+        element("div", { className: "scout-episode-meta" }, [
+          element("span", { className: "scout-range-label", text: "追到集数" }),
+          this.episodeValue,
+        ]),
+        element("div", { className: "scout-episode-stepper" }, [
+          this.episodeDecButton,
+          this.episodeInput,
+          this.episodeIncButton,
+        ]),
+      ],
+    );
     this.recordRatingValue = element("span", {
       className: "scout-record-value",
       text: "未评分",
@@ -1179,6 +1338,9 @@ export class ScoutPanel {
             this.reselectButton,
           ]),
         ]),
+        this.recordModeBar,
+        this.watchingBanner,
+        this.episodeRow,
         element("div", { className: "scout-record-rating-head" }, [
           element("span", { className: "scout-range-label", text: "我的评分" }),
           this.recordRatingValue,
@@ -1957,7 +2119,13 @@ export class ScoutPanel {
     this.onSettingsSaved?.(settings, previous);
     this.recordLoadRequestId += 1;
     this.recordRemoteRecord = null;
+    this.recordRemoteSource = null;
+    if (this.recordModeSource === "remote") {
+      this.recordMode = this.recordInferredMode;
+      this.recordModeSource = "auto";
+    }
     this.setRecordRemoteLink(null);
+    this.syncRecordWatchState();
     this.syncRecordGithubState();
     if (
       this.currentResult?.context?.pageKind === "bilibili-follow" &&
@@ -2589,6 +2757,214 @@ export class ScoutPanel {
     return this.recognitionDraftPageUrl || location.href;
   }
 
+  effectiveRemoteSource() {
+    if (this.recordRemoteRecord?.source) {
+      return normalizeWatchMode(
+        this.recordRemoteRecord.source,
+        WATCH_MODES.ARCHIVED,
+      );
+    }
+    if (this.recordRemoteRecord?.id) {
+      return this.recordRemoteRecord.path === WATCHING_JSONL_PATH
+        ? WATCH_MODES.WATCHING
+        : WATCH_MODES.ARCHIVED;
+    }
+    return this.recordRemoteSource;
+  }
+
+  isLockedArchived() {
+    return this.effectiveRemoteSource() === WATCH_MODES.ARCHIVED;
+  }
+
+  isKnownWatching() {
+    return this.effectiveRemoteSource() === WATCH_MODES.WATCHING;
+  }
+
+  currentWatchingRecordId() {
+    if (this.recordRemoteRecord?.id && this.isKnownWatching()) {
+      return String(this.recordRemoteRecord.id);
+    }
+    return null;
+  }
+
+  inferRecordWatchMode(item) {
+    const inferred = inferWatchMode(item);
+    this.recordInferredMode = inferred.mode;
+    this.recordInferredReason = inferred.reason;
+    return inferred;
+  }
+
+  selectWatchMode(nextMode) {
+    const normalized = normalizeWatchMode(nextMode, null);
+    if (!this.recordItem || this.busy || this.recordSaving || !normalized) {
+      return;
+    }
+    if (normalized === WATCH_MODES.WATCHING && this.isLockedArchived()) {
+      this.syncRecordWatchState();
+      this.syncRecordGithubState();
+      this.showToast("这部番剧已在已评分档案库中，无法切换为正在追。", {
+        tone: "warning",
+      });
+      return;
+    }
+    if (this.recordMode === normalized && this.recordModeSource === "manual") {
+      return;
+    }
+    this.recordMode = normalized;
+    this.recordModeSource = "manual";
+    this.enterRecordFocusMode();
+    this.recordDirty = true;
+    this.clearDuplicateWarning();
+    this.setRecordStatus("正在缓存本机草稿", "progress");
+    this.syncRecordWatchState();
+    this.syncRecordGithubState();
+    this.scheduleRecognitionDraftSave();
+  }
+
+  stepWatchedEpisode(delta) {
+    if (!this.recordItem || this.busy || this.recordSaving) {
+      return;
+    }
+    let current = this.recordWatchedEpisode;
+    const raw = this.episodeInput?.value?.trim() ?? "";
+    if (raw) {
+      try {
+        current = parseWatchedEpisodeInput(raw);
+      } catch {
+        // Keep the last valid episode count when stepping from invalid text.
+      }
+    }
+    const next =
+      current === null
+        ? delta > 0
+          ? 1
+          : 0
+        : clampNumber(current + delta, 0, MAX_WATCHED_EPISODE);
+    this.recordWatchedEpisode = next;
+    this.episodeInput.value = String(next);
+    this.enterRecordFocusMode();
+    this.recordDirty = true;
+    this.clearDuplicateWarning();
+    this.setRecordStatus("正在缓存本机草稿", "progress");
+    this.syncRecordWatchState();
+    this.syncRecordGithubState();
+    this.scheduleRecognitionDraftSave();
+  }
+
+  handleEpisodeInput() {
+    if (!this.recordItem || this.recordSaving) {
+      return;
+    }
+    const raw = this.episodeInput.value.trim();
+    if (!raw) {
+      this.recordWatchedEpisode = null;
+    } else {
+      try {
+        this.recordWatchedEpisode = parseWatchedEpisodeInput(raw);
+      } catch {
+        // Keep previous sanitized episode for draft persistence; validate on save.
+      }
+    }
+    this.enterRecordFocusMode();
+    this.recordDirty = true;
+    this.clearDuplicateWarning();
+    this.setRecordStatus("正在缓存本机草稿", "progress");
+    this.syncRecordWatchState({ preserveInput: true });
+    this.syncRecordGithubState();
+    this.scheduleRecognitionDraftSave();
+  }
+
+  async quickArchiveWatchingRecord() {
+    if (!this.recordItem?.id || this.busy || this.recordSaving) {
+      return;
+    }
+    this.recordMode = WATCH_MODES.ARCHIVED;
+    this.recordModeSource = "manual";
+    this.clearDuplicateWarning();
+    this.syncRecordWatchState();
+    this.syncRecordGithubState();
+    await this.savePersonalRecord({ forceArchive: true });
+  }
+
+  syncRecordWatchState(options = {}) {
+    if (!this.modeArchivedButton || !this.modeWatchingButton) {
+      return;
+    }
+    const lockedArchived = this.isLockedArchived();
+    const knownWatching = this.isKnownWatching();
+    if (lockedArchived) {
+      this.recordMode = WATCH_MODES.ARCHIVED;
+    }
+    const isWatching = this.recordMode === WATCH_MODES.WATCHING;
+    this.modeArchivedButton.classList.toggle("is-selected", !isWatching);
+    this.modeArchivedButton.setAttribute(
+      "aria-checked",
+      !isWatching ? "true" : "false",
+    );
+    this.modeWatchingButton.classList.toggle("is-selected", isWatching);
+    this.modeWatchingButton.setAttribute(
+      "aria-checked",
+      isWatching ? "true" : "false",
+    );
+
+    if (lockedArchived) {
+      const existing = this.recordRemoteRecord?.record;
+      this.recordModeHint.textContent = hasNumericRating(existing)
+        ? `已在档案库（${existing.rating}/10），已锁定`
+        : "已在档案库中，已锁定归档";
+      this.recordModeHint.dataset.tone = "locked";
+    } else if (knownWatching) {
+      this.recordModeHint.textContent = isWatching
+        ? this.recordRemoteRecord
+          ? "仓库中 · 正在追"
+          : "缓存记录 · 正在追"
+        : "保存后将移出正在追并归档";
+      this.recordModeHint.dataset.tone = "watching";
+    } else if (this.recordModeSource === "manual") {
+      this.recordModeHint.textContent = "已手动切换";
+      this.recordModeHint.dataset.tone = "manual";
+    } else {
+      this.recordModeHint.textContent = this.recordInferredReason
+        ? `自动判定 · ${this.recordInferredReason}`
+        : "自动判定";
+      this.recordModeHint.dataset.tone = "auto";
+    }
+
+    const showBanner = Boolean(this.recordItem?.id && knownWatching);
+    this.watchingBanner.hidden = !showBanner;
+    if (showBanner) {
+      const episode =
+        this.recordRemoteRecord?.record?.watchedEpisode ??
+        this.recordWatchedEpisode;
+      const prefix = this.recordRemoteRecord ? "当前正在追" : "缓存显示正在追";
+      this.watchingBannerText.textContent =
+        sanitizeWatchedEpisode(episode, null) !== null
+          ? `${prefix} · ${formatWatchedEpisode(episode)}`
+          : prefix;
+    }
+
+    this.episodeRow.hidden = !isWatching;
+    if (!options.preserveInput) {
+      this.episodeInput.value =
+        this.recordWatchedEpisode === null
+          ? ""
+          : String(this.recordWatchedEpisode);
+      this.episodeValue.textContent = formatWatchedEpisode(
+        this.recordWatchedEpisode,
+      );
+      this.episodeInput.removeAttribute("aria-invalid");
+    } else {
+      try {
+        const parsed = parseWatchedEpisodeInput(this.episodeInput.value);
+        this.episodeValue.textContent = formatWatchedEpisode(parsed);
+        this.episodeInput.removeAttribute("aria-invalid");
+      } catch {
+        this.episodeValue.textContent = `请输入 0-${MAX_WATCHED_EPISODE} 整数`;
+        this.episodeInput.setAttribute("aria-invalid", "true");
+      }
+    }
+  }
+
   persistRecognitionDraft(options = {}) {
     const item = this.recordItem;
     if (!item?.id) {
@@ -2597,6 +2973,10 @@ export class ScoutPanel {
     const record = {
       rating: this.recordRating,
       review: this.reviewInput.value,
+      mode: this.recordMode,
+      modeSource: this.recordModeSource,
+      watchedEpisode: this.recordWatchedEpisode,
+      remoteSource: this.effectiveRemoteSource(),
     };
     const saved = this.personalRecordStore?.save(item.id, record);
     const draft = this.recognitionCache?.save(
@@ -2634,11 +3014,29 @@ export class ScoutPanel {
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
     this.recordRating = null;
+    this.recordWatchedEpisode = null;
     this.reviewInput.value = "";
     this.renderRecordReview();
     this.recordDirty = false;
+    if (this.recordRemoteRecord) {
+      const source = normalizeWatchMode(
+        this.recordRemoteRecord.source,
+        this.recordRemoteRecord.path === WATCHING_JSONL_PATH
+          ? WATCH_MODES.WATCHING
+          : WATCH_MODES.ARCHIVED,
+      );
+      this.recordRemoteSource = source;
+      this.recordMode = source;
+      this.recordModeSource = "remote";
+    } else {
+      this.recordRemoteSource = null;
+      this.recordMode = this.recordInferredMode;
+      this.recordModeSource = "auto";
+    }
     this.clearDuplicateWarning();
     this.syncRecordRating();
+    this.syncRecordWatchState();
+    this.syncRecordGithubState();
     this.setRecordStatus("本机草稿已清除");
     this.showToast("已清除当前番剧的本机草稿");
   }
@@ -2743,6 +3141,26 @@ export class ScoutPanel {
       const record =
         matchingDraft ??
         (item?.id ? this.personalRecordStore?.get(item.id) : null);
+      const inferred = this.inferRecordWatchMode(item);
+      this.recordRemoteSource = normalizeWatchMode(record?.remoteSource, null);
+      if (this.recordRemoteSource === WATCH_MODES.ARCHIVED) {
+        this.recordMode = WATCH_MODES.ARCHIVED;
+        this.recordModeSource = "remote";
+      } else if (normalizeWatchMode(record?.mode, null)) {
+        this.recordMode = record.mode;
+        this.recordModeSource =
+          record.modeSource || (this.recordRemoteSource ? "remote" : "manual");
+      } else if (this.recordRemoteSource === WATCH_MODES.WATCHING) {
+        this.recordMode = WATCH_MODES.WATCHING;
+        this.recordModeSource = "remote";
+      } else {
+        this.recordMode = inferred.mode;
+        this.recordModeSource = "auto";
+      }
+      this.recordWatchedEpisode = sanitizeWatchedEpisode(
+        record?.watchedEpisode,
+        null,
+      );
       this.recordRating = record?.rating ?? null;
       this.recordDirty = false;
       this.reviewInput.value = record?.review ?? "";
@@ -2752,8 +3170,11 @@ export class ScoutPanel {
           ? this.recognitionDraftCrossPage
             ? "已载入最近未提交草稿"
             : "已恢复本机未同步草稿"
-          : record?.rating || record?.review
-            ? "已载入本地草稿"
+          : hasRecordContent(record) ||
+              this.recordRemoteSource === WATCH_MODES.WATCHING
+            ? this.recordRemoteSource === WATCH_MODES.WATCHING
+              ? "已载入缓存的在追记录"
+              : "已载入本地草稿"
             : "尚未填写",
         matchingDraft ? "warning" : "",
       );
@@ -2769,6 +3190,10 @@ export class ScoutPanel {
             recognitionResult: this.currentResult,
             rating: record?.rating ?? null,
             review: record?.review ?? "",
+            mode: this.recordMode,
+            modeSource: this.recordModeSource,
+            watchedEpisode: this.recordWatchedEpisode,
+            remoteSource: this.recordRemoteSource,
           },
         );
       }
@@ -2787,6 +3212,7 @@ export class ScoutPanel {
       );
     }
     this.syncRecordRating();
+    this.syncRecordWatchState();
     this.syncRecordGithubState();
     if (
       itemChanged &&
@@ -2813,7 +3239,12 @@ export class ScoutPanel {
           .split("/")
           .map(encodeURIComponent)
           .join("/");
-        href = `${repository.webUrl}/blob/${branch}/data/anime.jsonl`;
+        const fallbackPath =
+          remoteRecord?.source === WATCH_MODES.WATCHING ||
+          remoteRecord?.path === WATCHING_JSONL_PATH
+            ? WATCHING_JSONL_PATH
+            : ANIME_JSONL_PATH;
+        href = `${repository.webUrl}/blob/${branch}/${fallbackPath}`;
       } catch {
         href = "";
       }
@@ -2839,13 +3270,50 @@ export class ScoutPanel {
     const writable =
       configured && Boolean(String(settings.github.token ?? "").trim());
     const enabled = Boolean(this.recordItem?.id && this.personalRecordStore);
-    this.saveRecordButtonTextNode.textContent = writable
-      ? "同步到 GitHub"
-      : "保存草稿";
+    const lockedArchived = this.isLockedArchived();
+    const knownWatching = this.isKnownWatching();
+    const isWatching = !lockedArchived && this.recordMode === WATCH_MODES.WATCHING;
+    if (!writable) {
+      this.saveRecordButtonTextNode.textContent = "保存草稿";
+    } else if (isWatching) {
+      this.saveRecordButtonTextNode.textContent = knownWatching
+        ? "更新追番进度"
+        : "加入正在追";
+    } else if (knownWatching) {
+      this.saveRecordButtonTextNode.textContent = "归档到已评分";
+    } else {
+      this.saveRecordButtonTextNode.textContent = "同步到 GitHub";
+    }
     this.reviewInput.disabled = !enabled || this.recordSaving;
     this.saveRecordButton.disabled = !enabled || this.recordSaving;
     if (this.clearRecordButton) {
       this.clearRecordButton.disabled = !enabled || this.recordSaving;
+    }
+    if (this.modeArchivedButton) {
+      this.modeArchivedButton.disabled = !enabled || this.recordSaving;
+    }
+    if (this.modeWatchingButton) {
+      this.modeWatchingButton.disabled =
+        !enabled || this.recordSaving || lockedArchived;
+      this.modeWatchingButton.title = lockedArchived
+        ? "该番剧已在已评分档案库中，无法加入正在追"
+        : "";
+    }
+    if (this.episodeInput) {
+      this.episodeInput.disabled = !enabled || this.recordSaving;
+      this.episodeDecButton.disabled =
+        !enabled ||
+        this.recordSaving ||
+        (this.recordWatchedEpisode !== null && this.recordWatchedEpisode <= 0);
+      this.episodeIncButton.disabled =
+        !enabled ||
+        this.recordSaving ||
+        (this.recordWatchedEpisode !== null &&
+          this.recordWatchedEpisode >= MAX_WATCHED_EPISODE);
+    }
+    if (this.quickArchiveButton) {
+      this.quickArchiveButton.disabled =
+        !enabled || this.recordSaving || !knownWatching;
     }
     for (const ratingButton of this.ratingButtons) {
       ratingButton.disabled = !enabled || this.recordSaving;
@@ -2856,7 +3324,13 @@ export class ScoutPanel {
     if (this.confirmDuplicateButton) {
       this.confirmDuplicateButton.disabled = this.recordSaving;
     }
-    if (writable) {
+    if (writable && isWatching) {
+      this.recordNote.textContent =
+        "在追记录（含评分与追到集数）会写入 data/watching.jsonl，不影响已评分档案。";
+    } else if (writable && knownWatching) {
+      this.recordNote.textContent =
+        "点击归档会把当前评分与短评写入 data/anime.jsonl，并自动移出正在追列表。";
+    } else if (writable) {
       this.recordNote.textContent =
         "评分和短评会自动缓存到本机；点击同步后才会写入 GitHub，失败时缓存保留。";
     } else if (configured) {
@@ -2868,15 +3342,24 @@ export class ScoutPanel {
     }
   }
 
-  applyRemoteRecord(record) {
+  applyRemoteRecord(record, source = WATCH_MODES.ARCHIVED) {
+    const normalizedSource = normalizeWatchMode(source, WATCH_MODES.ARCHIVED);
     const rating = Number(record?.rating);
     this.recordRating =
       record?.rating !== null &&
+      record?.rating !== undefined &&
       record?.rating !== "" &&
       Number.isFinite(rating) &&
       rating >= 0 &&
       rating <= 10
         ? Math.round(rating * 10) / 10
+        : null;
+    this.recordRemoteSource = normalizedSource;
+    this.recordMode = normalizedSource;
+    this.recordModeSource = "remote";
+    this.recordWatchedEpisode =
+      normalizedSource === WATCH_MODES.WATCHING
+        ? sanitizeWatchedEpisode(record?.watchedEpisode, null)
         : null;
     this.reviewInput.value = String(record?.review ?? "");
     this.renderRecordReview();
@@ -2887,11 +3370,16 @@ export class ScoutPanel {
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
     this.syncRecordRating();
+    this.syncRecordWatchState();
     this.personalRecordStore?.save(
       this.recordItem.id,
       {
         rating: this.recordRating,
         review: this.reviewInput.value,
+        mode: normalizedSource,
+        modeSource: "remote",
+        watchedEpisode: this.recordWatchedEpisode,
+        remoteSource: normalizedSource,
         updatedAt: record?.updatedAt,
       },
       { preserveUpdatedAt: true },
@@ -2927,6 +3415,11 @@ export class ScoutPanel {
       this.recordRemoteRecord = remote;
       this.setRecordRemoteLink(remote);
       if (!remote) {
+        this.recordRemoteSource = null;
+        if (this.recordModeSource === "remote") {
+          this.recordMode = this.recordInferredMode;
+          this.recordModeSource = "auto";
+        }
         this.setRecordStatus(
           hasRecordContent(this.personalRecordStore?.get(item.id))
             ? "已载入本地草稿 · GitHub 尚无记录"
@@ -2936,10 +3429,24 @@ export class ScoutPanel {
         return;
       }
 
+      const remoteSource = normalizeWatchMode(
+        remote.source,
+        remote.path === WATCHING_JSONL_PATH
+          ? WATCH_MODES.WATCHING
+          : WATCH_MODES.ARCHIVED,
+      );
+      this.recordRemoteSource = remoteSource;
+      if (remoteSource === WATCH_MODES.ARCHIVED) {
+        this.recordMode = WATCH_MODES.ARCHIVED;
+        this.recordModeSource = "remote";
+      }
+
       const local = this.personalRecordStore?.get(item.id);
       if (this.recordDirty) {
         this.setRecordStatus(
-          "GitHub 记录已载入，当前编辑尚未覆盖",
+          remoteSource === WATCH_MODES.WATCHING
+            ? "仓库中正在追 · 当前编辑尚未覆盖"
+            : "GitHub 记录已载入，当前编辑尚未覆盖",
           "warning",
         );
         return;
@@ -2948,15 +3455,23 @@ export class ScoutPanel {
         !hasRecordContent(local) ||
         recordTimestamp(remote.record) >= recordTimestamp(local)
       ) {
-        this.applyRemoteRecord(remote.record);
+        this.applyRemoteRecord(remote.record, remoteSource);
         const updatedAt = formatRecordTime(remote.record?.updatedAt);
         this.setRecordStatus(
-          updatedAt ? `已从 GitHub 载入 · ${updatedAt}` : "已从 GitHub 载入",
+          remoteSource === WATCH_MODES.WATCHING
+            ? updatedAt
+              ? `已载入在追记录 · ${updatedAt}`
+              : "已载入在追记录"
+            : updatedAt
+              ? `已从 GitHub 载入 · ${updatedAt}`
+              : "已从 GitHub 载入",
           "success",
         );
       } else {
         this.setRecordStatus(
-          "本地草稿较新 · 保存时将同步到 GitHub",
+          remoteSource === WATCH_MODES.WATCHING
+            ? "本地草稿较新 · 可更新追番或直接归档"
+            : "本地草稿较新 · 保存时将同步到 GitHub",
           "warning",
         );
       }
@@ -2981,11 +3496,12 @@ export class ScoutPanel {
         },
       );
     } finally {
+      this.syncRecordWatchState();
       this.syncRecordGithubState();
     }
   }
 
-  async savePersonalRecord() {
+  async savePersonalRecord(options = {}) {
     if (!this.recordItem?.id || !this.personalRecordStore) {
       return;
     }
@@ -2994,14 +3510,50 @@ export class ScoutPanel {
     const item = this.recordItem;
     const selectedResult =
       this.selectedResult?.item?.id === item.id ? this.selectedResult : null;
+    const lockedArchived = this.isLockedArchived();
+    const targetMode =
+      options.forceArchive || lockedArchived
+        ? WATCH_MODES.ARCHIVED
+        : this.recordMode;
+    let watchedEpisode = this.recordWatchedEpisode;
+    if (targetMode === WATCH_MODES.WATCHING) {
+      try {
+        watchedEpisode = parseWatchedEpisodeInput(this.episodeInput?.value);
+      } catch (error) {
+        this.setRecordStatus(toErrorMessage(error), "error");
+        this.episodeInput?.setAttribute("aria-invalid", "true");
+        this.episodeInput?.focus();
+        this.showToast(toErrorMessage(error), {
+          tone: "error",
+          title: "集数格式有误",
+        });
+        return;
+      }
+      this.recordWatchedEpisode = watchedEpisode;
+    }
+    const archiveFromWatching = Boolean(
+      targetMode === WATCH_MODES.ARCHIVED &&
+        (options.forceArchive || this.isKnownWatching()),
+    );
+    const watchingRecordId = archiveFromWatching
+      ? this.currentWatchingRecordId()
+      : null;
     const rating = this.recordRating;
     const review = this.reviewInput.value;
     await this.resolveItemCover(item);
     this.recordLoadRequestId += 1;
-    const saved = this.personalRecordStore.save(item.id, {
-      rating: this.recordRating,
-      review: this.reviewInput.value,
-    });
+    const draftPayload = {
+      rating,
+      review,
+      mode: targetMode,
+      modeSource: this.recordModeSource,
+      watchedEpisode:
+        targetMode === WATCH_MODES.WATCHING
+          ? watchedEpisode
+          : this.recordWatchedEpisode,
+      remoteSource: this.effectiveRemoteSource(),
+    };
+    const saved = this.personalRecordStore.save(item.id, draftPayload);
     if (!saved) {
       this.setRecordStatus("本机草稿保存失败", "error");
       this.showToast("无法写入浏览器本机存储，请检查脚本存储权限。", {
@@ -3015,8 +3567,7 @@ export class ScoutPanel {
       item,
       selectedResult,
       recognitionResult: this.currentResult,
-      rating,
-      review,
+      ...draftPayload,
       updatedAt: saved.updatedAt,
     });
     const savedAt = new Date(
@@ -3037,11 +3588,19 @@ export class ScoutPanel {
       this.githubRecordConfig(settings) &&
       Boolean(String(settings.github.token ?? "").trim());
     if (!writable || !this.githubRecords) {
+      this.syncRecordWatchState();
       this.syncRecordGithubState();
-      this.showToast("评分与短评已保存为本地草稿，刷新页面后仍可恢复。", {
-        tone: "success",
-        title: "草稿已保存",
-      });
+      this.showToast(
+        targetMode === WATCH_MODES.WATCHING
+          ? "追番进度与评分已保存为本地草稿，刷新页面后仍可恢复。"
+          : archiveFromWatching
+            ? "已切换为归档草稿，配置 GitHub Token 后即可完成归档。"
+            : "评分与短评已保存为本地草稿，刷新页面后仍可恢复。",
+        {
+          tone: "success",
+          title: "草稿已保存",
+        },
+      );
       return;
     }
 
@@ -3051,6 +3610,11 @@ export class ScoutPanel {
       aiResult: this.currentResult?.aiResult ?? null,
       rating,
       review,
+      mode: targetMode,
+      watchedEpisode:
+        targetMode === WATCH_MODES.WATCHING ? watchedEpisode : null,
+      archiveFromWatching,
+      watchingRecordId,
     };
     this.pendingGithubSave = saveRequest;
     await this.syncGithubRecord(saveRequest);
@@ -3095,15 +3659,59 @@ export class ScoutPanel {
           : "本地草稿已保存 · 正在同步到 GitHub",
       "progress",
     );
+    const isWatchingSave = saveRequest.mode === WATCH_MODES.WATCHING;
+    const isArchiveSave = Boolean(
+      !isWatchingSave && saveRequest.archiveFromWatching,
+    );
     try {
-      const remote = await this.githubRecords.saveRecord({
-        ...saveRequest,
-        allowDuplicates: Boolean(options.allowDuplicates),
-        replaceExisting: Boolean(options.replaceExisting),
-        onProgress: reportProgress,
-      });
-      this.recordRemoteRecord = remote;
-      this.setRecordRemoteLink(remote);
+      const remote = isWatchingSave
+        ? await this.githubRecords.saveWatchingRecord({
+            item: saveRequest.item,
+            selectedResult: saveRequest.selectedResult,
+            aiResult: saveRequest.aiResult,
+            rating: saveRequest.rating,
+            review: saveRequest.review,
+            watchedEpisode: saveRequest.watchedEpisode,
+            onProgress: reportProgress,
+          })
+        : isArchiveSave && typeof this.githubRecords.archiveWatchingRecord === "function"
+          ? await this.githubRecords.archiveWatchingRecord({
+              item: saveRequest.item,
+              selectedResult: saveRequest.selectedResult,
+              aiResult: saveRequest.aiResult,
+              rating: saveRequest.rating,
+              review: saveRequest.review,
+              watchingRecordId: saveRequest.watchingRecordId,
+              allowDuplicates: Boolean(options.allowDuplicates),
+              replaceExisting: Boolean(options.replaceExisting),
+              onProgress: reportProgress,
+            })
+          : await this.githubRecords.saveRecord({
+              item: saveRequest.item,
+              selectedResult: saveRequest.selectedResult,
+              aiResult: saveRequest.aiResult,
+              rating: saveRequest.rating,
+              review: saveRequest.review,
+              archiveFromWatching: isArchiveSave,
+              watchingRecordId: saveRequest.watchingRecordId,
+              allowDuplicates: Boolean(options.allowDuplicates),
+              replaceExisting: Boolean(options.replaceExisting),
+              onProgress: reportProgress,
+            });
+      const resolvedSource = isWatchingSave
+        ? WATCH_MODES.WATCHING
+        : WATCH_MODES.ARCHIVED;
+      this.recordRemoteRecord = {
+        ...remote,
+        source: resolvedSource,
+      };
+      this.recordRemoteSource = resolvedSource;
+      this.recordMode = resolvedSource;
+      this.recordModeSource = "remote";
+      this.recordWatchedEpisode = isWatchingSave
+        ? sanitizeWatchedEpisode(remote.record?.watchedEpisode, null)
+        : null;
+      this.setRecordRemoteLink(this.recordRemoteRecord);
       this.pendingGithubSave = null;
       this.clearDuplicateWarning();
       clearTimeout(this.draftSaveTimer);
@@ -3112,7 +3720,23 @@ export class ScoutPanel {
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       if (saveRequest.item?.id) {
-        this.personalRecordStore?.remove(saveRequest.item.id);
+        if (isWatchingSave) {
+          this.personalRecordStore?.save(
+            saveRequest.item.id,
+            {
+              rating: remote.record?.rating ?? saveRequest.rating,
+              review: remote.record?.review ?? saveRequest.review,
+              mode: WATCH_MODES.WATCHING,
+              modeSource: "remote",
+              watchedEpisode: this.recordWatchedEpisode,
+              remoteSource: WATCH_MODES.WATCHING,
+              updatedAt: remote.record?.updatedAt,
+            },
+            { preserveUpdatedAt: true },
+          );
+        } else {
+          this.personalRecordStore?.remove(saveRequest.item.id);
+        }
       }
       const syncedAt =
         remote.record?.updatedAt || this.settingsStore.get().github.lastSyncedAt;
@@ -3124,30 +3748,89 @@ export class ScoutPanel {
       });
       this.githubLastSyncedAt = updatedSettings.github.lastSyncedAt;
       const syncedAtLabel = formatRecordTime(this.githubLastSyncedAt);
-      this.setRecordStatus(
-        `已保存到 GitHub · ${syncedAtLabel}`,
-        "success",
-      );
-      this.showToast(
-        `《${itemDisplayTitle(saveRequest.item)}》的评分与短评${
-          remote.replacedExisting
-            ? "已替换原记录"
-            : remote.appendedDuplicate
-              ? "已作为新记录追加"
-              : "已写入"
-        }到个人数据仓库。` +
-          (syncedAtLabel ? `\n同步时间：${syncedAtLabel}` : ""),
-        {
-          tone: "success",
-          title: "同步成功",
-        },
-      );
+      const title = itemDisplayTitle(saveRequest.item);
+      if (isWatchingSave) {
+        const epLabel = formatWatchedEpisode(remote.record?.watchedEpisode);
+        this.setRecordStatus(
+          `正在追 · ${epLabel} · ${syncedAtLabel}`,
+          "success",
+        );
+        this.showToast(
+          `《${title}》${
+            remote.updatedExisting ? "追番进度已更新" : "已加入正在追列表"
+          }（${epLabel}）。` +
+            (syncedAtLabel ? `\n同步时间：${syncedAtLabel}` : ""),
+          {
+            tone: "success",
+            title: remote.updatedExisting ? "进度已更新" : "已加入正在追",
+          },
+        );
+      } else {
+        this.setRecordStatus(
+          remote.archivedFromWatching
+            ? `已归档到已评分 · ${syncedAtLabel}`
+            : `已保存到 GitHub · ${syncedAtLabel}`,
+          "success",
+        );
+        const archivedSuffix = remote.archivedFromWatching
+          ? "，并已移出正在追列表"
+          : "";
+        this.showToast(
+          `《${title}》的评分与短评${
+            remote.replacedExisting
+              ? "已替换原记录"
+              : remote.appendedDuplicate
+                ? "已作为新记录追加"
+                : "已写入"
+          }到个人数据仓库${archivedSuffix}。` +
+            (syncedAtLabel ? `\n同步时间：${syncedAtLabel}` : ""),
+          {
+            tone: "success",
+            title: remote.archivedFromWatching ? "归档成功" : "同步成功",
+          },
+        );
+      }
     } catch (error) {
+      if (error instanceof AlreadyArchivedError) {
+        const existing = error.existingRecord;
+        const lockedRemote = {
+          id: String(existing?.id ?? ""),
+          record: existing,
+          path: ANIME_JSONL_PATH,
+          htmlUrl: "",
+          source: WATCH_MODES.ARCHIVED,
+        };
+        this.recordRemoteRecord = lockedRemote;
+        this.recordRemoteSource = WATCH_MODES.ARCHIVED;
+        this.recordMode = WATCH_MODES.ARCHIVED;
+        this.recordModeSource = "remote";
+        this.setRecordRemoteLink(lockedRemote);
+        this.pendingGithubSave = null;
+        this.clearDuplicateWarning();
+        this.persistRecognitionDraft({ silent: true });
+        this.setRecordStatus("已在档案库中 · 已锁定为追完归档", "warning");
+        this.showToast(
+          `评分与短评仍保留在本机，已切换为追完归档模式。\n${error.message}`,
+          {
+            tone: "warning",
+            title: "无法重复加入正在追",
+            duration: 10000,
+          },
+        );
+        return;
+      }
       if (error instanceof DuplicateRecordError) {
         const hasExistingRecord = error.duplicates.some(
           (duplicate) => duplicate.kind === "existing",
         );
-        this.pendingGithubSave = saveRequest;
+        this.pendingGithubSave = {
+          ...saveRequest,
+          archiveFromWatching: Boolean(
+            saveRequest.archiveFromWatching || error.archiveFromWatching,
+          ),
+          watchingRecordId:
+            saveRequest.watchingRecordId || error.watchingRecordId || null,
+        };
         this.renderDuplicateWarning(error);
         this.setRecordStatus(
           hasExistingRecord
@@ -3188,6 +3871,7 @@ export class ScoutPanel {
     } finally {
       this.recordSaving = false;
       this.saveRecordButton.classList.remove("is-loading");
+      this.syncRecordWatchState();
       this.syncRecordGithubState();
       if (!this.duplicateWarning.hidden) {
         const hasExistingRecord =
@@ -3212,11 +3896,14 @@ export class ScoutPanel {
     this.duplicateWarning.dataset.kind = hasExistingRecord
       ? "existing"
       : "similar";
+    const archiveNote = this.pendingGithubSave?.archiveFromWatching
+      ? " 确认后也会自动移出正在追列表。"
+      : "";
     this.duplicateWarningSummary.textContent =
-      hasExistingRecord
+      (hasExistingRecord
         ? `扫描 ${error.scannedCount} 条记录后发现已有记录。“替换评价”会更新原记录的评分与短评，并保留备注等资料；“仍然添加”会新增一条独立记录。`
         : `扫描 ${error.scannedCount} 条记录后发现 ${error.duplicates.length} 条可能重复。` +
-          "不同季度属于不同番剧，继续会新增一条独立记录。";
+          "不同季度属于不同番剧，继续会新增一条独立记录。") + archiveNote;
     this.confirmDuplicateButton.lastChild.textContent = "仍然添加";
     this.replaceDuplicateButton.lastChild.textContent = "替换评价";
     this.replaceDuplicateButton.hidden = !hasExistingRecord;

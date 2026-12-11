@@ -30,3 +30,50 @@ test("preserves a remote timestamp when caching a GitHub record locally", () => 
   assert.equal(store.remove("bangumi:525565"), true);
   assert.equal(store.get("bangumi:525565").rating, null);
 });
+
+test("stores optional watching mode fields and stays compatible with legacy payloads", () => {
+  const memory = new Map();
+  memory.set(
+    "bangumi-scout.personal-records.v1",
+    JSON.stringify({
+      "bangumi:legacy": {
+        rating: 7,
+        review: "旧格式",
+        updatedAt: "2026-09-01T00:00:00.000Z",
+      },
+    }),
+  );
+  globalThis.GM_getValue = (key, fallback) =>
+    memory.has(key) ? memory.get(key) : fallback;
+  globalThis.GM_setValue = (key, value) => memory.set(key, value);
+
+  const store = createPersonalRecordStore();
+  const legacy = store.get("bangumi:legacy");
+  assert.equal(legacy.rating, 7);
+  assert.equal(legacy.mode, null);
+  assert.equal(legacy.watchedEpisode, null);
+  assert.equal(legacy.remoteSource, null);
+
+  const watching = store.save("bangumi:new", {
+    rating: 0,
+    review: "刚开看",
+    mode: "watching",
+    modeSource: "manual",
+    watchedEpisode: 4,
+    remoteSource: "watching",
+  });
+  assert.equal(watching.rating, 0);
+  assert.equal(watching.mode, "watching");
+  assert.equal(watching.modeSource, "manual");
+  assert.equal(watching.watchedEpisode, 4);
+  assert.equal(watching.remoteSource, "watching");
+
+  const emptyRating = store.save("bangumi:empty", {
+    rating: null,
+    watchedEpisode: -5,
+    mode: "invalid",
+  });
+  assert.equal(emptyRating.rating, null);
+  assert.equal(emptyRating.watchedEpisode, null);
+  assert.equal(emptyRating.mode, null);
+});

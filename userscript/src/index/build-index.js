@@ -127,6 +127,8 @@ export function buildSlimIndex(raw, metadata = {}) {
 
       const sites = collectSites(item.sites);
       const begin = String(item.begin ?? "") || null;
+      const end = String(item.end ?? "") || null;
+      const broadcast = String(item.broadcast ?? "") || null;
       const year = coerceYear(begin);
       const id = stableItemId(title, names, sites, year);
       return {
@@ -138,6 +140,8 @@ export function buildSlimIndex(raw, metadata = {}) {
         searchText: names.join(" "),
         type: String(item.type ?? "unknown"),
         begin,
+        end,
+        broadcast,
         year,
         sites,
         season: createSeasonDescriptor({

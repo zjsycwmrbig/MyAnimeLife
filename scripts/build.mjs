@@ -17,6 +17,15 @@ import {
   BANGUMI_CACHE_JSONL_PATH,
   parseBangumiCacheJsonl,
 } from "./bangumi-cache-data.mjs";
+import {
+  WATCHING_JSONL_PATH,
+  calculateWatchingStats,
+  formatWatchedEpisode,
+  formatWatchedEpisodeShort,
+  normalizeWatchedEpisode,
+  recordIdentityTokens,
+  sortWatchingRecords,
+} from "./watching-data.mjs";
 import { calculateInsights } from "./insights-data.mjs";
 import {
   buildSimilarRecommendations,
@@ -193,6 +202,25 @@ export async function compileIndexValidator(root = defaultRoot) {
   };
 }
 
+export async function compileWatchingValidator(root = defaultRoot) {
+  const schemaPath = resolveInside(root, "schemas/watching.schema.json");
+  const schema = await readJson(schemaPath);
+  const ajv = new Ajv({
+    allErrors: true,
+    strict: true,
+    messages: true,
+  });
+  addFormats(ajv);
+  const validate = ajv.compile(schema);
+
+  return (record, label = "在追番剧记录") => {
+    if (!validate(record)) {
+      throw new Error(`${label} 未通过 Schema 校验: ${formatAjvErrors(validate.errors)}`);
+    }
+    return record;
+  };
+}
+
 export async function loadSiteConfig(root = defaultRoot) {
   const config = await readJson(resolveInside(root, "config/site.json"));
   if (!config || typeof config !== "object") {
@@ -214,6 +242,10 @@ export async function loadSiteConfig(root = defaultRoot) {
   assertRelativeDirectory(
     config.indexFile ?? ANIME_INDEX_JSONL_PATH,
     "indexFile",
+  );
+  assertRelativeDirectory(
+    config.watchingFile ?? WATCHING_JSONL_PATH,
+    "watchingFile",
   );
   assertRelativeDirectory(
     config.bangumiCacheFile ?? BANGUMI_CACHE_JSONL_PATH,
@@ -259,6 +291,14 @@ export async function loadTemplate(root, templateName) {
       throw new Error(`模板 ${templateName} 缺少 entrypoints.${entrypoint}`);
     }
     await fs.access(path.join(templateDirectory, value));
+  }
+
+  if (manifest.entrypoints?.watching !== undefined) {
+    const watchingEntry = manifest.entrypoints.watching;
+    if (typeof watchingEntry !== "string" || !watchingEntry.trim()) {
+      throw new Error(`模板 ${templateName} 的 entrypoints.watching 不合法`);
+    }
+    await fs.access(path.join(templateDirectory, watchingEntry));
   }
 
   assertRelativeDirectory(manifest.assets, `模板 ${templateName} 的 assets`);
@@ -370,6 +410,71 @@ export async function loadLibrary(root = defaultRoot, options = {}) {
 export async function loadEntries(root = defaultRoot, options = {}) {
   const library = await loadLibrary(root, options);
   return library.records;
+}
+
+export async function loadWatchingLibrary(root = defaultRoot, options = {}) {
+  const config = options.config ?? (await loadSiteConfig(root));
+  const relativePath = config.watchingFile ?? WATCHING_JSONL_PATH;
+  const filePath = resolveInside(root, relativePath);
+  let text = "";
+  try {
+    text = await fs.readFile(filePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return {
+        records: [],
+        text: "",
+        warnings: [],
+        exists: false,
+      };
+    }
+    throw new Error(`无法读取 ${relativePath}: ${error.message}`);
+  }
+
+  const records = parseJsonl(text, relativePath);
+  if (!records.length) {
+    return {
+      records: [],
+      text,
+      warnings: [],
+      exists: true,
+    };
+  }
+
+  const validateWatching =
+    options.watchingValidator ?? (await compileWatchingValidator(root));
+  for (const [position, record] of records.entries()) {
+    validateWatching(record, `${relativePath} 第 ${position + 1} 条`);
+  }
+  const warnings = validateRecordCollection(records, relativePath);
+  return {
+    records,
+    text,
+    warnings,
+    exists: true,
+  };
+}
+
+function createWatchingViewModel(record, bangumiMetadata = null) {
+  const base = createRecordViewModel(record, bangumiMetadata);
+  const watchedEpisode = normalizeWatchedEpisode(record.watchedEpisode);
+  const watchedEpisodeLabel = formatWatchedEpisode(watchedEpisode);
+  const watchedEpisodeShort = formatWatchedEpisodeShort(watchedEpisode);
+  const reviewText = markdownToText(record.review);
+  return {
+    ...base,
+    isWatching: true,
+    watchedEpisode,
+    watchedEpisodeLabel,
+    watchedEpisodeShort,
+    detailPath: `watching/${record.id}/`,
+    reviewExcerpt: reviewText ? truncateText(reviewText, 92) : "正在追番中。",
+    searchText: [base.searchText, watchedEpisodeLabel, watchedEpisodeShort, "正在追"]
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/gu, " ")
+      .trim(),
+  };
 }
 
 async function loadBangumiCache(root, config) {
@@ -678,6 +783,7 @@ export async function buildSite(options = {}) {
     validator,
     indexValidator,
   });
+  const watchingLibrary = await loadWatchingLibrary(root, { config });
   const bangumiCache = await loadBangumiCache(root, config);
   const publicBangumiData = await loadPublicBangumiData(root);
   const bangumiMetadataBySubject = new Map(
@@ -685,6 +791,39 @@ export async function buildSite(options = {}) {
   );
   const allEntries = libraryData.records;
   const publicEntries = allEntries.filter((record) => !record.deletedAt);
+  const archivedTokens = new Set(
+    publicEntries.flatMap((record) => recordIdentityTokens(record)),
+  );
+  const buildWarnings = [
+    ...(libraryData.warnings ?? []),
+    ...(watchingLibrary.warnings ?? []),
+  ];
+  const publicWatchingEntries = [];
+  for (const entry of watchingLibrary.records) {
+    if (entry.deletedAt) {
+      continue;
+    }
+    const overlapToken = recordIdentityTokens(entry).find((token) =>
+      archivedTokens.has(token),
+    );
+    if (overlapToken) {
+      buildWarnings.push(
+        `在追记录与已归档记录重叠，已在展示列表中隐藏: ${overlapToken} (${entry.id})`,
+      );
+      continue;
+    }
+    publicWatchingEntries.push(entry);
+  }
+  const watchingRecords = sortWatchingRecords(publicWatchingEntries).map(
+    (record) =>
+      createWatchingViewModel(
+        record,
+        bangumiMetadataBySubject.get(
+          String(record.externalIds?.bangumi ?? "").trim(),
+        ) ?? null,
+      ),
+  );
+  const watchingStats = calculateWatchingStats(watchingRecords);
 
   const template = await loadTemplate(root, config.template);
   const repository = createRepositoryContext(config);
@@ -729,6 +868,7 @@ export async function buildSite(options = {}) {
   const libraryDataVersion = dataVersion(
     libraryData.dataText,
     libraryData.indexText,
+    watchingLibrary.text,
     bangumiCache.text,
     publicBangumiData.snapshotText,
     publicBangumiData.catalogText,
@@ -767,6 +907,10 @@ export async function buildSite(options = {}) {
       path.join(root, "scripts", "recommendations.css"),
       path.join(outputDirectory, "assets", "recommendations.css"),
     ),
+    fs.copyFile(
+      path.join(root, "scripts", "watching.css"),
+      path.join(outputDirectory, "assets", "watching.css"),
+    ),
   ]);
 
   const common = {
@@ -779,6 +923,9 @@ export async function buildSite(options = {}) {
     assetVersion: generatedAt.replace(/[^0-9A-Za-z]/gu, ""),
     share: normalizeShareConfig(config.share, config.template),
     dataEndpoint: "data/library.json",
+    watchingEndpoint: "data/watching.json",
+    watchingRecords,
+    watchingStats,
   };
 
   const indexContext = {
@@ -873,6 +1020,49 @@ export async function buildSite(options = {}) {
     );
   }
 
+  const watchingRelativePath = config.watchingFile ?? WATCHING_JSONL_PATH;
+  if (template.manifest.entrypoints?.watching) {
+    const watchingHtml = environment.render(
+      template.manifest.entrypoints.watching,
+      {
+        ...common,
+        pageTitle: `正在追 | ${config.site.title}`,
+        pageDescription: `${config.site.title}正在追看的番剧进度与暂评分。`,
+        homeUrl: "../",
+        assetRoot: "../assets/",
+      },
+    );
+    await writeFile(
+      path.join(outputDirectory, "watching", "index.html"),
+      watchingHtml,
+    );
+  }
+
+  for (const record of watchingRecords) {
+    const watchingDetailHtml = environment.render(
+      template.manifest.entrypoints.detail,
+      {
+        ...common,
+        pageTitle: `${record.title}（${record.watchedEpisodeShort}） | ${config.site.title}`,
+        pageDescription:
+          markdownToText(record.review) ||
+          `${record.title} · ${record.watchedEpisodeLabel}`,
+        homeUrl: "../../",
+        assetRoot: "../../assets/",
+        record,
+        similarEndpoint: "",
+        similarCatalogEndpoint: "",
+        repositoryEditUrl: repository.url
+          ? `${repository.url}/edit/${repository.branch}/${watchingRelativePath}`
+          : "",
+      },
+    );
+    await writeFile(
+      path.join(outputDirectory, "watching", record.id, "index.html"),
+      watchingDetailHtml,
+    );
+  }
+
   const notFoundHtml = environment.render(
     template.manifest.entrypoints.notFound,
     {
@@ -908,6 +1098,33 @@ export async function buildSite(options = {}) {
     path.join(outputDirectory, "data/library.json"),
     `${JSON.stringify(library, null, 2)}\n`,
   );
+  const watchingPayload = {
+    schemaVersion: 1,
+    generatedAt,
+    dataVersion: libraryDataVersion,
+    itemCount: watchingRecords.length,
+    stats: watchingStats,
+    items: watchingRecords.map((record) => ({
+      schemaVersion: 1,
+      id: record.id,
+      title: record.title,
+      rating: record.rating,
+      watchedEpisode: record.watchedEpisode,
+      watchedEpisodeLabel: record.watchedEpisodeLabel,
+      reviewExcerpt: record.reviewExcerpt,
+      coverUrl: record.coverUrl,
+      externalIds: record.externalIds ?? {},
+      season: record.season ?? null,
+      detailPath: record.detailPath,
+      sourceLinks: record.sourceLinks,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    })),
+  };
+  await writeFile(
+    path.join(outputDirectory, "data/watching.json"),
+    `${JSON.stringify(watchingPayload, null, 2)}\n`,
+  );
   await writeFile(path.join(outputDirectory, ".nojekyll"), "");
   await fs.cp(
     path.join(root, "admin"),
@@ -922,6 +1139,7 @@ export async function buildSite(options = {}) {
     "site-settings.mjs",
     "insights-data.mjs",
     "bangumi-cache-data.mjs",
+    "watching-data.mjs",
   ];
   await fs.mkdir(path.join(outputDirectory, "scripts"), { recursive: true });
   await Promise.all(
@@ -954,9 +1172,10 @@ export async function buildSite(options = {}) {
   return {
     outputDirectory,
     entryCount: records.length,
+    watchingCount: watchingRecords.length,
     generatedAt,
     template: config.template,
-    warnings: libraryData.warnings,
+    warnings: buildWarnings,
   };
 }
 
@@ -971,7 +1190,7 @@ if (isDirectRun) {
       console.warn(`构建警告: ${warning}`);
     }
     console.log(
-      `已构建 ${result.entryCount} 条记录，模板 ${result.template}，输出 ${result.outputDirectory}`,
+      `已构建 ${result.entryCount} 条记录、${result.watchingCount} 条在追，模板 ${result.template}，输出 ${result.outputDirectory}`,
     );
   } catch (error) {
     console.error(`构建失败: ${error.message}`);

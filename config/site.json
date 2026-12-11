@@ -27,6 +27,7 @@
   },
   "dataFile": "data/anime.jsonl",
   "indexFile": "data/anime-index.jsonl",
+  "watchingFile": "data/watching.jsonl",
   "bangumiCacheFile": "data/bangumi-cache.jsonl",
   "backupDirectory": "data/backups",
   "backupLimit": 5,

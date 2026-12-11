@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  AlreadyArchivedError,
   createAnimeRecord,
+  createWatchingRecord,
   deriveGithubUrls,
+  DuplicateRecordError,
   externalIdsForItem,
   GitHubRecordsService,
   mergeAnimeRecord,
@@ -13,6 +16,7 @@ import {
   ANIME_INDEX_JSONL_PATH,
   ANIME_JSONL_PATH,
   BACKUP_DIRECTORY,
+  WATCHING_JSONL_PATH,
   buildAnimeIndex,
   parseJsonl,
   serializeJsonl,
@@ -1086,4 +1090,256 @@ test("marks a repository without template mode as not ready", async () => {
 
   assert.equal(result.ready, false);
   assert.equal(result.isTemplate, false);
+});
+
+test("creates data/watching.jsonl from 404 and updates progress in place", async () => {
+  const mock = createGithubMock({ records: [] });
+  const service = createService(mock.requestJson, "2026-10-25T10:00:00.000Z");
+
+  const created = await service.saveWatchingRecord({
+    item,
+    selectedResult,
+    rating: 8,
+    review: "开局节奏很好",
+    watchedEpisode: 3,
+  });
+  assert.equal(created.source, "watching");
+  assert.equal(created.updatedExisting, false);
+  assert.equal(created.path, WATCHING_JSONL_PATH);
+  assert.equal(created.record.watchedEpisode, 3);
+  assert.equal(mock.latestTreeEntry(WATCHING_JSONL_PATH) !== null, true);
+  assert.equal(mock.latestTreeEntry(ANIME_JSONL_PATH), null);
+
+  const loaded = await service.loadForItem(item, selectedResult);
+  assert.equal(loaded.source, "watching");
+  assert.equal(loaded.record.watchedEpisode, 3);
+  assert.equal(loaded.record.rating, 8);
+
+  const updated = await service.saveWatchingRecord({
+    item,
+    selectedResult,
+    rating: 9,
+    review: "第六集封神",
+    watchedEpisode: 6,
+  });
+  assert.equal(updated.updatedExisting, true);
+  assert.equal(updated.id, created.id);
+  const stored = parseJsonl(mock.state.get(WATCHING_JSONL_PATH).text);
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].watchedEpisode, 6);
+  assert.equal(stored[0].rating, 9);
+  assert.equal(stored[0].createdAt, "2026-10-25T10:00:00.000Z");
+});
+
+test("rejects saving to watching when an active archived record matches by id or externalIds", async () => {
+  const ratedArchived = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "bgm-525565",
+    rating: 9,
+    review: "已看完",
+    now: "2026-10-20T00:00:00.000Z",
+  });
+  const mockRated = createGithubMock({ records: [ratedArchived] });
+  const serviceRated = createService(mockRated.requestJson);
+
+  await assert.rejects(
+    () =>
+      serviceRated.saveWatchingRecord({
+        item,
+        selectedResult,
+        rating: 8,
+        review: "想再加在追",
+        watchedEpisode: 2,
+      }),
+    (error) => {
+      assert.ok(error instanceof AlreadyArchivedError);
+      assert.equal(error.code, "ALREADY_ARCHIVED");
+      assert.equal(error.existingRecord.id, "bgm-525565");
+      assert.match(error.message, /9\/10/u);
+      return true;
+    },
+  );
+  assert.equal(mockRated.state.has(WATCHING_JSONL_PATH), false);
+
+  const unratedArchived = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "mal-60371",
+    rating: null,
+    review: "",
+    now: "2026-10-20T00:00:00.000Z",
+  });
+  const mockUnrated = createGithubMock({ records: [unratedArchived] });
+  const serviceUnrated = createService(mockUnrated.requestJson);
+  await assert.rejects(
+    () =>
+      serviceUnrated.saveWatchingRecord({
+        item,
+        selectedResult,
+        watchedEpisode: 1,
+      }),
+    AlreadyArchivedError,
+  );
+});
+
+test("allows saving to watching when the archived record is soft-deleted", async () => {
+  const deletedArchived = {
+    ...createAnimeRecord({
+      item,
+      selectedResult,
+      id: "bili-292073015",
+      rating: 7,
+      review: "旧记录",
+      now: "2026-10-01T00:00:00.000Z",
+    }),
+    deletedAt: "2026-10-05T00:00:00.000Z",
+  };
+  const mock = createGithubMock({ records: [deletedArchived] });
+  const service = createService(mock.requestJson);
+  const result = await service.saveWatchingRecord({
+    item,
+    selectedResult,
+    rating: 8,
+    watchedEpisode: 4,
+  });
+  assert.equal(result.source, "watching");
+  assert.equal(result.record.watchedEpisode, 4);
+  const loaded = await service.loadForItem(item, selectedResult);
+  assert.equal(loaded.source, "watching");
+});
+
+test("archives a watching record atomically into anime.jsonl and strips watchedEpisode", async () => {
+  const watchingRecord = {
+    ...createWatchingRecord({
+      item,
+      selectedResult,
+      id: "bili-292073015",
+      rating: 8,
+      review: "追到一半",
+      watchedEpisode: 11,
+      now: "2026-10-01T12:00:00.000Z",
+    }),
+    note: "周日更新",
+  };
+  const mock = createGithubMock({
+    records: [],
+    files: {
+      [WATCHING_JSONL_PATH]: serializeJsonl([watchingRecord]),
+    },
+  });
+  const commitsBefore = mock.commits.size;
+  const service = createService(mock.requestJson, "2026-10-28T12:00:00.000Z");
+
+  const archived = await service.archiveWatchingRecord({
+    item,
+    selectedResult,
+    rating: 9,
+    review: "完美收官",
+    watchingRecordId: watchingRecord.id,
+  });
+  assert.equal(mock.commits.size, commitsBefore + 1);
+  assert.equal(archived.source, "archived");
+  assert.equal(archived.archivedFromWatching, true);
+  assert.deepEqual(archived.removedWatchingIds, ["bili-292073015"]);
+  assert.equal(archived.record.createdAt, "2026-10-01T12:00:00.000Z");
+  assert.equal(archived.record.note, "周日更新");
+  assert.equal("watchedEpisode" in archived.record, false);
+  assert.equal(archived.record.$schema, "../../schemas/anime.schema.json");
+  assert.equal(mock.state.get(WATCHING_JSONL_PATH).text, "");
+  const storedAnime = parseJsonl(mock.state.get(ANIME_JSONL_PATH).text);
+  assert.equal(storedAnime.length, 1);
+  assert.equal(storedAnime[0].rating, 9);
+  assert.equal("watchedEpisode" in storedAnime[0], false);
+  const loaded = await service.loadForItem(item, selectedResult);
+  assert.equal(loaded.source, "archived");
+});
+
+test("archiveWatchingRecord carries watching metadata across duplicate conflicts and replaceExisting removes watching entry", async () => {
+  const existingAnime = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 7,
+    review: "旧评分",
+    now: "2026-10-01T00:00:00.000Z",
+  });
+  const watchingRecord = createWatchingRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 9,
+    review: "重看追番",
+    watchedEpisode: 12,
+    now: "2026-10-15T00:00:00.000Z",
+  });
+  const mock = createGithubMock({
+    records: [existingAnime],
+    files: {
+      [WATCHING_JSONL_PATH]: serializeJsonl([watchingRecord]),
+    },
+  });
+  const service = createService(mock.requestJson, "2026-10-28T12:00:00.000Z");
+
+  let caught = null;
+  await assert.rejects(
+    () =>
+      service.archiveWatchingRecord({
+        item,
+        selectedResult,
+        rating: 9,
+        review: "更新后的总评",
+        watchingRecordId: watchingRecord.id,
+      }),
+    (error) => {
+      caught = error;
+      return error instanceof DuplicateRecordError;
+    },
+  );
+  assert.equal(caught.archiveFromWatching, true);
+  assert.equal(caught.watchingRecordId, "bili-292073015");
+
+  const replaced = await service.archiveWatchingRecord({
+    item,
+    selectedResult,
+    rating: 9,
+    review: "更新后的总评",
+    watchingRecordId: caught.watchingRecordId,
+    replaceExisting: true,
+  });
+  assert.equal(replaced.replacedExisting, true);
+  assert.equal(replaced.archivedFromWatching, true);
+  assert.equal(mock.state.get(WATCHING_JSONL_PATH).text, "");
+});
+
+test("saveRecordsBatch skips anime already present in active watching records", async () => {
+  const watchingRecord = createWatchingRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 8,
+    review: "正在追",
+    watchedEpisode: 5,
+    now: "2026-10-15T00:00:00.000Z",
+  });
+  const secondItem = {
+    id: "bangumi:400602",
+    title: "葬送のフリーレン",
+    displayTitle: "葬送的芙莉莲",
+    names: ["葬送的芙莉莲"],
+    sites: { bangumi: "400602", bilibili: "4317671" },
+  };
+  const mock = createGithubMock({
+    records: [],
+    files: {
+      [WATCHING_JSONL_PATH]: serializeJsonl([watchingRecord]),
+    },
+  });
+  const service = createService(mock.requestJson);
+  const result = await service.saveRecordsBatch({
+    entries: [{ item, selectedResult }, { item: secondItem }],
+  });
+  assert.equal(result.imported.length, 1);
+  assert.equal(result.imported[0].id, "bili-4317671");
+  assert.equal(result.skippedCount, 1);
 });

@@ -4,14 +4,16 @@
 {% block bodyClass %}detail-page{% endblock %}
 
 {% block head %}
-  <link rel="stylesheet" href="{{ assetRoot }}similar.css?v={{ assetVersion }}" />
+  {% if not record.isWatching %}
+    <link rel="stylesheet" href="{{ assetRoot }}similar.css?v={{ assetVersion }}" />
+  {% endif %}
 {% endblock %}
 
 {% block content %}
   <div class="page-shell detail-shell">
-    <a class="back-link" href="{{ homeUrl }}">
+    <a class="back-link" href="{{ homeUrl }}{{ 'watching/' if record.isWatching else '' }}">
       {{ icon("arrow-left") }}
-      <span>返回全部档案</span>
+      <span>{{ "返回正在追" if record.isWatching else "返回全部档案" }}</span>
     </a>
 
     <article
@@ -49,6 +51,9 @@
 
         <div class="detail-summary">
           <div class="detail-kicker">
+            {% if record.isWatching %}
+              <span class="watching-detail-badge">正在追</span>
+            {% endif %}
             {% if record.seasonLabel %}
               <span>{{ record.seasonLabel }}</span>
             {% endif %}
@@ -64,6 +69,12 @@
               <strong>{{ record.ratingDisplay }}</strong>
               {% if record.hasRating %}<span>/ 10</span>{% endif %}
             </p>
+            {% if record.isWatching %}
+              <p class="detail-progress">
+                追番进度
+                <span>{{ record.watchedEpisodeLabel }}</span>
+              </p>
+            {% endif %}
             <p class="detail-updated">
               作品年代
               <span>{{ record.releaseLabel or "未标注" }}</span>
@@ -275,7 +286,9 @@
           </div>
         </section>
 
-        {% include "similar.njk" %}
+        {% if not record.isWatching %}
+          {% include "similar.njk" %}
+        {% endif %}
       </div>
     </article>
   </div>
@@ -284,5 +297,7 @@
 {% block scripts %}
   <script src="{{ assetRoot }}share.js?v={{ assetVersion }}" defer></script>
   <script src="{{ assetRoot }}app.js?v={{ assetVersion }}" defer></script>
-  <script src="{{ assetRoot }}similar.js?v={{ assetVersion }}" defer></script>
+  {% if not record.isWatching %}
+    <script src="{{ assetRoot }}similar.js?v={{ assetVersion }}" defer></script>
+  {% endif %}
 {% endblock %}

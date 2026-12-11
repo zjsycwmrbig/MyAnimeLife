@@ -2,7 +2,7 @@
 // @name         Bangumi Scout - 番剧识别助手
 // @name:zh-CN   Bangumi Scout - 番剧识别助手
 // @namespace    local.anime-index-userscript
-// @version      0.1.7
+// @version      0.2.0
 // @description  使用本地番剧索引、正则候选、模糊搜索与 DeepSeek 辅助识别当前番剧
 // @author       local
 // @match        *://*/*
@@ -294,8 +294,174 @@
     return isEnabledSite(input) ? SITE_MODES.FLOATING : SITE_MODES.PASSIVE;
   }
 
+  // src/core/watching.js
+  var WATCH_MODES = {
+    ARCHIVED: "archived",
+    WATCHING: "watching"
+  };
+  var MAX_WATCHED_EPISODE = 9999;
+  var DAY_MS = 24 * 60 * 60 * 1e3;
+  var RECENT_AIRING_WINDOW_DAYS = 140;
+  var ACTIVE_BROADCAST_WINDOW_DAYS = 400;
+  var UPCOMING_WINDOW_DAYS = 60;
+  function cleanString(value) {
+    return String(value ?? "").trim();
+  }
+  function parseDateMs(value) {
+    const text = cleanString(value);
+    if (!text) {
+      return null;
+    }
+    const timestamp2 = Date.parse(text);
+    return Number.isFinite(timestamp2) ? timestamp2 : null;
+  }
+  function normalizeWatchMode(value, fallback = null) {
+    return value === WATCH_MODES.WATCHING || value === WATCH_MODES.ARCHIVED ? value : fallback;
+  }
+  function isActiveRecord(record) {
+    return Boolean(record && !cleanString(record.deletedAt));
+  }
+  function hasNumericRating(record) {
+    const rating = record?.rating;
+    if (rating === null || rating === void 0 || cleanString(rating) === "") {
+      return false;
+    }
+    const numeric = Number(rating);
+    return Number.isFinite(numeric) && numeric >= 0 && numeric <= 10;
+  }
+  function sanitizeWatchedEpisode(value, fallback = null) {
+    if (value === null || value === void 0 || cleanString(value) === "") {
+      return fallback;
+    }
+    const numeric = Number(value);
+    if (!Number.isInteger(numeric) || numeric < 0 || numeric > MAX_WATCHED_EPISODE) {
+      return fallback;
+    }
+    return numeric;
+  }
+  function parseWatchedEpisodeInput(value) {
+    if (value === null || value === void 0 || cleanString(value) === "") {
+      return null;
+    }
+    const raw = cleanString(value);
+    if (!/^\d+$/u.test(raw)) {
+      throw new Error(`追番集数必须是 0 到 ${MAX_WATCHED_EPISODE} 的整数`);
+    }
+    const numeric = Number.parseInt(raw, 10);
+    if (!Number.isInteger(numeric) || numeric < 0 || numeric > MAX_WATCHED_EPISODE) {
+      throw new Error(`追番集数必须是 0 到 ${MAX_WATCHED_EPISODE} 的整数`);
+    }
+    return numeric;
+  }
+  function formatWatchedEpisode(value) {
+    const episode = sanitizeWatchedEpisode(value);
+    if (episode === null) {
+      return "未记录";
+    }
+    if (episode === 0) {
+      return "尚未开看";
+    }
+    return `第 ${episode} 集`;
+  }
+  function inferWatchMode(item, options = {}) {
+    if (!item || typeof item !== "object") {
+      return {
+        mode: WATCH_MODES.ARCHIVED,
+        reason: "默认按追完归档处理"
+      };
+    }
+    const nowDate = options.now instanceof Date ? options.now : new Date(options.now ?? Date.now());
+    const nowMs = Number.isFinite(nowDate.getTime()) ? nowDate.getTime() : Date.now();
+    const type = cleanString(item.type).toLocaleLowerCase();
+    const beginMs = parseDateMs(item.begin ?? item.season?.begin);
+    const endMs = parseDateMs(item.end ?? item.season?.end);
+    const hasBroadcast = Boolean(cleanString(item.broadcast));
+    if (type === "movie") {
+      if (beginMs !== null && beginMs > nowMs && (beginMs - nowMs) / DAY_MS <= UPCOMING_WINDOW_DAYS) {
+        return {
+          mode: WATCH_MODES.WATCHING,
+          reason: "即将上映新片"
+        };
+      }
+      return {
+        mode: WATCH_MODES.ARCHIVED,
+        reason: "剧场版默认按归档处理"
+      };
+    }
+    if (endMs !== null) {
+      if (endMs < nowMs) {
+        return {
+          mode: WATCH_MODES.ARCHIVED,
+          reason: "索引显示已完结"
+        };
+      }
+      if (beginMs === null || beginMs <= nowMs) {
+        return {
+          mode: WATCH_MODES.WATCHING,
+          reason: "索引显示正在连载"
+        };
+      }
+      if ((beginMs - nowMs) / DAY_MS <= UPCOMING_WINDOW_DAYS) {
+        return {
+          mode: WATCH_MODES.WATCHING,
+          reason: "即将开播新番"
+        };
+      }
+      return {
+        mode: WATCH_MODES.ARCHIVED,
+        reason: "尚未进入当季开播窗口"
+      };
+    }
+    if (beginMs !== null) {
+      const ageDays = (nowMs - beginMs) / DAY_MS;
+      if (ageDays < 0 && Math.abs(ageDays) <= UPCOMING_WINDOW_DAYS) {
+        return {
+          mode: WATCH_MODES.WATCHING,
+          reason: "即将开播新番"
+        };
+      }
+      if (ageDays >= 0 && ageDays <= RECENT_AIRING_WINDOW_DAYS) {
+        return {
+          mode: WATCH_MODES.WATCHING,
+          reason: "近期开播新番"
+        };
+      }
+      if (hasBroadcast && ageDays > RECENT_AIRING_WINDOW_DAYS && ageDays <= ACTIVE_BROADCAST_WINDOW_DAYS) {
+        return {
+          mode: WATCH_MODES.WATCHING,
+          reason: "索引显示近期连载中"
+        };
+      }
+      return {
+        mode: WATCH_MODES.ARCHIVED,
+        reason: "非近期新番，默认归档"
+      };
+    }
+    const year = Number(item.year ?? item.season?.year);
+    if (Number.isInteger(year) && year >= 1900 && year <= 2200) {
+      const currentYear = new Date(nowMs).getUTCFullYear();
+      if (year >= currentYear) {
+        return {
+          mode: WATCH_MODES.WATCHING,
+          reason: "当年作品，默认在追"
+        };
+      }
+      return {
+        mode: WATCH_MODES.ARCHIVED,
+        reason: "往年作品，默认归档"
+      };
+    }
+    return {
+      mode: WATCH_MODES.ARCHIVED,
+      reason: "缺少开播日期，默认归档"
+    };
+  }
+
   // src/core/personal-records.js
   var RECORDS_KEY = "bangumi-scout.personal-records.v1";
+  function sanitizeModeSource(value) {
+    return value === "auto" || value === "manual" || value === "remote" ? value : null;
+  }
   function rawGet2(key, fallback) {
     if (typeof GM_getValue === "function") {
       return GM_getValue(key, fallback);
@@ -329,10 +495,15 @@
     }
   }
   function sanitizeRecord(record) {
-    const rating = Number(record?.rating);
+    const rawRating = record?.rating;
+    const rating = rawRating === null || rawRating === void 0 || String(rawRating).trim() === "" ? NaN : Number(rawRating);
     return {
-      rating: Number.isFinite(rating) && rating >= 1 && rating <= 10 ? Math.round(rating) : null,
+      rating: Number.isFinite(rating) && rating >= 0 && rating <= 10 ? Math.round(rating * 10) / 10 : null,
       review: String(record?.review ?? "").slice(0, 2e4),
+      mode: normalizeWatchMode(record?.mode, null),
+      modeSource: sanitizeModeSource(record?.modeSource),
+      watchedEpisode: sanitizeWatchedEpisode(record?.watchedEpisode, null),
+      remoteSource: normalizeWatchMode(record?.remoteSource, null),
       updatedAt: String(record?.updatedAt ?? "")
     };
   }
@@ -381,6 +552,9 @@
 
   // src/core/recognition-cache.js
   var CACHE_KEY = "bangumi-scout.recognition-drafts.v1";
+  function sanitizeModeSource2(value) {
+    return value === "auto" || value === "manual" || value === "remote" ? value : null;
+  }
   var MAX_DRAFTS = 20;
   function rawGet3(key, fallback) {
     if (typeof GM_getValue === "function") {
@@ -453,13 +627,18 @@
     if (!item?.id && !selectedResult?.item?.id) {
       return null;
     }
-    const rating = Number(draft?.rating);
+    const rawRating = draft?.rating;
+    const rating = rawRating === null || rawRating === void 0 || String(rawRating).trim() === "" ? NaN : Number(rawRating);
     return {
       item: item?.id ? item : selectedResult.item,
       selectedResult: selectedResult?.item?.id ? selectedResult : null,
       recognitionResult: sanitizeRecognitionResult(draft?.recognitionResult),
-      rating: Number.isFinite(rating) && rating >= 1 && rating <= 10 ? Math.round(rating) : null,
+      rating: Number.isFinite(rating) && rating >= 0 && rating <= 10 ? Math.round(rating * 10) / 10 : null,
       review: String(draft?.review ?? "").slice(0, 2e4),
+      mode: normalizeWatchMode(draft?.mode, null),
+      modeSource: sanitizeModeSource2(draft?.modeSource),
+      watchedEpisode: sanitizeWatchedEpisode(draft?.watchedEpisode, null),
+      remoteSource: normalizeWatchMode(draft?.remoteSource, null),
       updatedAt: String(draft?.updatedAt ?? (/* @__PURE__ */ new Date()).toISOString())
     };
   }
@@ -1170,9 +1349,10 @@
   // src/core/record-jsonl.js
   var ANIME_JSONL_PATH = "data/anime.jsonl";
   var ANIME_INDEX_JSONL_PATH = "data/anime-index.jsonl";
+  var WATCHING_JSONL_PATH = "data/watching.jsonl";
   var BACKUP_DIRECTORY = "data/backups";
   var MAX_BACKUP_SNAPSHOTS = 5;
-  function cleanString(value) {
+  function cleanString2(value) {
     return String(value ?? "").trim();
   }
   function timestamp(value) {
@@ -1183,7 +1363,7 @@
     const seen = /* @__PURE__ */ new Set();
     const result = [];
     for (const value of values) {
-      const cleaned = cleanString(value);
+      const cleaned = cleanString2(value);
       const key = cleaned.toLocaleLowerCase();
       if (!cleaned || seen.has(key)) {
         continue;
@@ -1221,7 +1401,7 @@
   }
   function sortRecordsById(records) {
     return [...records ?? []].sort(
-      (left, right) => cleanString(left?.id).localeCompare(cleanString(right?.id), "zh-CN")
+      (left, right) => cleanString2(left?.id).localeCompare(cleanString2(right?.id), "zh-CN")
     );
   }
   function chooseLatestRecord(existing, incoming) {
@@ -1237,7 +1417,7 @@
     const next = [];
     let replaced = false;
     for (const record of records ?? []) {
-      if (cleanString(record?.id) !== cleanString(incoming?.id)) {
+      if (cleanString2(record?.id) !== cleanString2(incoming?.id)) {
         next.push(record);
         continue;
       }
@@ -1250,13 +1430,13 @@
     return sortRecordsById(next);
   }
   function reviewExcerpt(review) {
-    return cleanString(review).replace(/[`*_>#~\[\]()]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 180);
+    return cleanString2(review).replace(/[`*_>#~\[\]()]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 180);
   }
   function indexRecordFromRecord(record) {
     return {
       schemaVersion: 1,
-      id: cleanString(record.id),
-      title: cleanString(record.title),
+      id: cleanString2(record.id),
+      title: cleanString2(record.title),
       aliases: uniqueStrings([
         record.match?.matchedTitle,
         ...Array.isArray(record.names) ? record.names : []
@@ -1283,15 +1463,20 @@
   function createBackupSnapshot({
     animeText = "",
     indexText = "",
+    watchingText = void 0,
     createdAt = (/* @__PURE__ */ new Date()).toISOString()
   } = {}) {
-    return {
+    const snapshot = {
       schemaVersion: 1,
       kind: "anime-library-backup",
       createdAt,
       animeText,
       indexText
     };
+    if (watchingText !== void 0) {
+      snapshot.watchingText = String(watchingText ?? "");
+    }
+    return snapshot;
   }
 
   // src/core/github-records.js
@@ -1315,19 +1500,35 @@
     504
   ]);
   var DuplicateRecordError = class extends Error {
-    constructor(duplicates, scannedCount = 0) {
+    constructor(duplicates, scannedCount = 0, options = {}) {
       super(`发现 ${duplicates.length} 条疑似重复记录，请确认如何处理`);
       this.name = "DuplicateRecordError";
       this.code = "DUPLICATE_RECORDS";
       this.duplicates = duplicates;
       this.scannedCount = scannedCount;
+      if (options.archiveFromWatching) {
+        this.archiveFromWatching = true;
+      }
+      if (options.watchingRecordId) {
+        this.watchingRecordId = cleanString3(options.watchingRecordId) || null;
+      }
     }
   };
-  function cleanString2(value) {
+  var AlreadyArchivedError = class extends Error {
+    constructor(existingRecord) {
+      const title = cleanString3(existingRecord?.title) || "该番剧";
+      const scoreHint = hasNumericRating(existingRecord) ? `（当前评分 ${existingRecord.rating}/10）` : "（已归档）";
+      super(`《${title}》已在已评分档案库中${scoreHint}，无法重复加入正在追`);
+      this.name = "AlreadyArchivedError";
+      this.code = "ALREADY_ARCHIVED";
+      this.existingRecord = existingRecord ?? null;
+    }
+  };
+  function cleanString3(value) {
     return String(value ?? "").trim();
   }
   function commitTitle(value) {
-    return cleanString2(value).replace(/\s+/gu, " ").slice(0, 48);
+    return cleanString3(value).replace(/\s+/gu, " ").slice(0, 48);
   }
   function commitTitleSummary(records, limit = 5) {
     const titles = [...new Set(
@@ -1350,13 +1551,13 @@
   }
   function createDuplicateRecordId(baseId, records, now) {
     const occupiedIds = new Set(
-      (records ?? []).map((record) => cleanString2(record?.id)).filter(Boolean)
+      (records ?? []).map((record) => cleanString3(record?.id)).filter(Boolean)
     );
-    const compactTimestamp = cleanString2(now).replace(/[^0-9a-z]/giu, "").toLocaleLowerCase().slice(0, 20) || fnv1a(now);
+    const compactTimestamp = cleanString3(now).replace(/[^0-9a-z]/giu, "").toLocaleLowerCase().slice(0, 20) || fnv1a(now);
     let counter = 1;
     while (counter < 1e3) {
       const suffix = `-copy-${compactTimestamp}${counter > 1 ? `-${counter}` : ""}`;
-      const prefix = (cleanString2(baseId) || "anime").slice(
+      const prefix = (cleanString3(baseId) || "anime").slice(
         0,
         Math.max(3, 64 - suffix.length)
       );
@@ -1375,10 +1576,10 @@
     return item?.displayTitle || chineseName || item?.title || "";
   }
   function manuallyNormalizeItemId(text) {
-    return cleanString2(text).normalize("NFKC").toLocaleLowerCase().replace(/[^a-z0-9\u3400-\u9fff]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 46);
+    return cleanString3(text).normalize("NFKC").toLocaleLowerCase().replace(/[^a-z0-9\u3400-\u9fff]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 46);
   }
   function parseGithubRepository(repositoryUrl) {
-    const raw = cleanString2(repositoryUrl);
+    const raw = cleanString3(repositoryUrl);
     if (!raw) {
       throw new Error("请填写 GitHub 仓库地址");
     }
@@ -1417,7 +1618,7 @@
   }
   function deriveGithubUrls(repositoryUrl, branch = "main") {
     const repository = parseGithubRepository(repositoryUrl);
-    const safeBranch = cleanString2(branch) || "main";
+    const safeBranch = cleanString3(branch) || "main";
     const pagesBaseUrl = repository.repo.toLocaleLowerCase() === `${repository.owner.toLocaleLowerCase()}.github.io` ? `https://${repository.owner}.github.io/` : `https://${repository.owner}.github.io/${repository.repo}/`;
     return {
       ...repository,
@@ -1437,15 +1638,15 @@
     const sites = item?.sites ?? {};
     const candidateSites = selectedResult?.item?.sites ?? {};
     const result = {};
-    const bangumi = cleanString2(sites.bangumi ?? candidateSites.bangumi);
-    const bilibiliMedia = cleanString2(
+    const bangumi = cleanString3(sites.bangumi ?? candidateSites.bangumi);
+    const bilibiliMedia = cleanString3(
       sites.bilibili ?? candidateSites.bilibili
     );
-    const anilist = cleanString2(
+    const anilist = cleanString3(
       sites.aniList ?? sites.anilist ?? candidateSites.aniList ?? candidateSites.anilist
     );
-    const mal = cleanString2(sites.mal ?? candidateSites.mal);
-    const bilibiliSeason = cleanString2(
+    const mal = cleanString3(sites.mal ?? candidateSites.mal);
+    const bilibiliSeason = cleanString3(
       selectedResult?.bilibiliMetadata?.seasonId ?? selectedResult?.seasonId ?? item?.season?.bilibiliSeason
     );
     if (bangumi) {
@@ -1484,18 +1685,56 @@
   function recordIdentityTokens(record) {
     const externalIds = record?.externalIds ?? {};
     return [
-      cleanString2(record?.id),
-      cleanString2(externalIds.bilibiliSeason) ? `bili-ss${cleanString2(externalIds.bilibiliSeason)}` : "",
-      cleanString2(externalIds.bilibiliMedia) ? `bili-${cleanString2(externalIds.bilibiliMedia)}` : "",
-      cleanString2(externalIds.bangumi) ? `bgm-${cleanString2(externalIds.bangumi)}` : "",
-      cleanString2(externalIds.anilist) ? `anilist-${cleanString2(externalIds.anilist)}` : "",
-      cleanString2(externalIds.mal) ? `mal-${cleanString2(externalIds.mal)}` : ""
+      cleanString3(record?.id),
+      cleanString3(externalIds.bilibiliSeason) ? `bili-ss${cleanString3(externalIds.bilibiliSeason)}` : "",
+      cleanString3(externalIds.bilibiliMedia) ? `bili-${cleanString3(externalIds.bilibiliMedia)}` : "",
+      cleanString3(externalIds.bangumi) ? `bgm-${cleanString3(externalIds.bangumi)}` : "",
+      cleanString3(externalIds.anilist) ? `anilist-${cleanString3(externalIds.anilist)}` : "",
+      cleanString3(externalIds.mal) ? `mal-${cleanString3(externalIds.mal)}` : ""
     ].filter(Boolean);
+  }
+  function findActiveRecordMatches(records, ids, preferredId = null) {
+    const active = (records ?? []).filter(isActiveRecord);
+    const preferred = cleanString3(preferredId);
+    const idSet = new Set((ids ?? []).map(cleanString3).filter(Boolean));
+    const matches = [];
+    const seen = /* @__PURE__ */ new Set();
+    const pushMatch = (entry) => {
+      const key = cleanString3(entry?.id);
+      if (!entry || key && seen.has(key)) {
+        return;
+      }
+      if (key) {
+        seen.add(key);
+      }
+      matches.push(entry);
+    };
+    if (preferred) {
+      for (const entry of active) {
+        if (cleanString3(entry.id) === preferred) {
+          pushMatch(entry);
+        }
+      }
+    }
+    for (const entry of active) {
+      if (idSet.has(cleanString3(entry.id))) {
+        pushMatch(entry);
+      }
+    }
+    for (const entry of active) {
+      if (recordIdentityTokens(entry).some((token) => idSet.has(token))) {
+        pushMatch(entry);
+      }
+    }
+    return matches;
+  }
+  function findActiveRecordMatch(records, ids, preferredId = null) {
+    return findActiveRecordMatches(records, ids, preferredId)[0] ?? null;
   }
   function seasonKeyFromExternalIds(externalIds = {}) {
     for (const [source, id] of Object.entries(externalIds)) {
-      if (cleanString2(id)) {
-        return `${source}:${cleanString2(id)}`;
+      if (cleanString3(id)) {
+        return `${source}:${cleanString3(id)}`;
       }
     }
     return null;
@@ -1507,7 +1746,7 @@
     const externalIds = externalIdsForItem(item, selectedResult);
     const bilibiliMetadata = selectedResult?.bilibiliMetadata ?? null;
     return createSeasonDescriptor({
-      key: cleanString2(item.season?.key) || cleanString2(item.id) || seasonKeyFromExternalIds(externalIds),
+      key: cleanString3(item.season?.key) || cleanString3(item.id) || seasonKeyFromExternalIds(externalIds),
       title: itemDisplayTitle(item),
       names: [
         item.title,
@@ -1525,7 +1764,7 @@
       return null;
     }
     return createSeasonDescriptor({
-      key: cleanString2(record.season?.key) || cleanString2(record.id) || seasonKeyFromExternalIds(record.externalIds),
+      key: cleanString3(record.season?.key) || cleanString3(record.id) || seasonKeyFromExternalIds(record.externalIds),
       title: record.title,
       names: [record.match?.matchedTitle].filter(Boolean),
       begin: record.season?.begin ?? record.begin,
@@ -1534,7 +1773,7 @@
     });
   }
   function sanitizeRating(value, fallback = null) {
-    if (value === null || value === void 0 || cleanString2(value) === "") {
+    if (value === null || value === void 0 || cleanString3(value) === "") {
       return fallback;
     }
     const rating = Number(value);
@@ -1587,7 +1826,7 @@
       id,
       title,
       rating: sanitizeRating(rating),
-      review: cleanString2(review).slice(0, MAX_REVIEW_LENGTH),
+      review: cleanString3(review).slice(0, MAX_REVIEW_LENGTH),
       coverUrl: normalizeCoverUrl(item?.coverUrl),
       note: "",
       externalIds,
@@ -1600,7 +1839,7 @@
           0,
           Math.min(1, Number(selectedResult?.confidence) || (manual ? 1 : 0))
         ),
-        matchedTitle: cleanString2(item?.title) || null,
+        matchedTitle: cleanString3(item?.title) || null,
         matchedAt: now
       },
       createdAt: now,
@@ -1629,11 +1868,83 @@
     }
     const updated = {
       ...existingRecord,
-      id: cleanString2(existingRecord.id) || id,
+      $schema: "../../schemas/anime.schema.json",
+      id: cleanString3(existingRecord.id) || id,
       rating: sanitizeRating(rating),
-      review: cleanString2(review).slice(0, MAX_REVIEW_LENGTH),
+      review: cleanString3(review).slice(0, MAX_REVIEW_LENGTH),
       updatedAt: nextRecordTimestamp(existingRecord.updatedAt, now)
     };
+    delete updated.watchedEpisode;
+    const season = seasonForItem(item, selectedResult);
+    if (season) {
+      updated.season = season;
+    }
+    return updated;
+  }
+  function createWatchingRecord({
+    item,
+    selectedResult = null,
+    aiResult = null,
+    id,
+    rating,
+    review,
+    watchedEpisode = null,
+    now = (/* @__PURE__ */ new Date()).toISOString()
+  }) {
+    const base = createAnimeRecord({
+      item,
+      selectedResult,
+      aiResult,
+      id,
+      rating,
+      review,
+      now
+    });
+    return {
+      ...base,
+      $schema: "../../schemas/watching.schema.json",
+      watchedEpisode: sanitizeWatchedEpisode(watchedEpisode, null)
+    };
+  }
+  function mergeWatchingRecord(existingRecord, {
+    item,
+    selectedResult = null,
+    aiResult = null,
+    id,
+    rating,
+    review,
+    watchedEpisode = null,
+    now = (/* @__PURE__ */ new Date()).toISOString()
+  }) {
+    if (!existingRecord) {
+      return createWatchingRecord({
+        item,
+        selectedResult,
+        aiResult,
+        id,
+        rating,
+        review,
+        watchedEpisode,
+        now
+      });
+    }
+    const incomingExternalIds = externalIdsForItem(item, selectedResult);
+    const mergedExternalIds = {
+      ...existingRecord.externalIds ?? {},
+      ...incomingExternalIds
+    };
+    const updated = {
+      ...existingRecord,
+      $schema: "../../schemas/watching.schema.json",
+      id: cleanString3(existingRecord.id) || id,
+      rating: sanitizeRating(rating),
+      review: cleanString3(review).slice(0, MAX_REVIEW_LENGTH),
+      watchedEpisode: sanitizeWatchedEpisode(watchedEpisode, null),
+      coverUrl: normalizeCoverUrl(existingRecord.coverUrl) || normalizeCoverUrl(item?.coverUrl),
+      externalIds: mergedExternalIds,
+      updatedAt: nextRecordTimestamp(existingRecord.updatedAt, now)
+    };
+    delete updated.deletedAt;
     const season = seasonForItem(item, selectedResult);
     if (season) {
       updated.season = season;
@@ -1686,13 +1997,13 @@
   function duplicateCandidate(incoming, existing, score, reason, titleScore, kind = "similar") {
     return {
       kind,
-      id: cleanString2(existing.id) || null,
-      title: itemDisplayTitle(existing) || cleanString2(existing.title),
+      id: cleanString3(existing.id) || null,
+      title: itemDisplayTitle(existing) || cleanString3(existing.title),
       season: seasonForRecord(existing),
       score: Math.round(score * 100) / 100,
       reason,
       titleScore: Math.round(titleScore * 100) / 100,
-      updatedAt: cleanString2(existing.updatedAt) || null
+      updatedAt: cleanString3(existing.updatedAt) || null
     };
   }
   function compareRecordDuplicate({
@@ -1704,7 +2015,7 @@
     const incomingIds = recordIdsForItem(item, selectedResult);
     const existingIdentityTokens = new Set(recordIdentityTokens(existing));
     const matchingIds = incomingIds.filter(
-      (id) => existingIdentityTokens.has(cleanString2(id))
+      (id) => existingIdentityTokens.has(cleanString3(id))
     );
     if (matchingIds.length) {
       return duplicateCandidate(
@@ -1727,7 +2038,7 @@
     const incomingExternalIds = externalIdsForItem(item, selectedResult);
     const existingExternalIds = existing?.externalIds ?? {};
     const sharedExternalIds = Object.entries(incomingExternalIds).filter(
-      ([source, id]) => cleanString2(id) && cleanString2(existingExternalIds[source]) === cleanString2(id)
+      ([source, id]) => cleanString3(id) && cleanString3(existingExternalIds[source]) === cleanString3(id)
     );
     if (sharedExternalIds.length) {
       return duplicateCandidate(
@@ -1745,12 +2056,12 @@
       ...item?.names ?? [],
       aiResult?.title,
       ...aiResult?.alternateTitles ?? []
-    ].map(cleanString2).filter(Boolean);
+    ].map(cleanString3).filter(Boolean);
     const existingTitles = [
       existing?.title,
       existing?.match?.matchedTitle,
       ...existing?.aliases ?? []
-    ].map(cleanString2).filter(Boolean);
+    ].map(cleanString3).filter(Boolean);
     const titleScore = bestTitleSimilarity(incomingTitles, existingTitles);
     let score = 0;
     let reason = "";
@@ -1796,8 +2107,8 @@
     if (includeContentType) {
       headers["Content-Type"] = "application/json; charset=utf-8";
     }
-    if (cleanString2(token)) {
-      headers.Authorization = `Bearer ${cleanString2(token)}`;
+    if (cleanString3(token)) {
+      headers.Authorization = `Bearer ${cleanString3(token)}`;
     }
     return headers;
   }
@@ -1861,18 +2172,18 @@
     if (!Object.hasOwn(file, "content")) {
       return {
         text: "",
-        sha: cleanString2(file.sha),
-        htmlUrl: cleanString2(file.html_url),
-        path: cleanString2(file.path) || path,
+        sha: cleanString3(file.sha),
+        htmlUrl: cleanString3(file.html_url),
+        path: cleanString3(file.path) || path,
         exists: false
       };
     }
     const text = file.encoding === "base64" ? decodeBase64Utf8(file.content) : String(file.content ?? "");
     return {
       text,
-      sha: cleanString2(file.sha),
-      htmlUrl: cleanString2(file.html_url),
-      path: cleanString2(file.path) || path,
+      sha: cleanString3(file.sha),
+      htmlUrl: cleanString3(file.html_url),
+      path: cleanString3(file.path) || path,
       exists: true
     };
   }
@@ -1893,11 +2204,11 @@
     }
     getConfig(override = null) {
       const settings = override ?? this.settingsStore?.get?.()?.github ?? {};
-      const repositoryUrl = cleanString2(settings.repositoryUrl);
-      const branch = cleanString2(settings.branch) || "main";
+      const repositoryUrl = cleanString3(settings.repositoryUrl);
+      const branch = cleanString3(settings.branch) || "main";
       return {
         enabled: Boolean(settings.enabled),
-        token: cleanString2(settings.token),
+        token: cleanString3(settings.token),
         branch,
         repositoryUrl,
         urls: repositoryUrl ? deriveGithubUrls(repositoryUrl, branch) : null
@@ -1925,7 +2236,7 @@
       if (!options.force && cached && Date.now() - cached.cachedAt < LIBRARY_CACHE_MS) {
         return cached.file;
       }
-      const ref = cleanString2(options.ref) || config.branch;
+      const ref = cleanString3(options.ref) || config.branch;
       const url = `${this.contentUrl(config, filePath)}?ref=${encodeURIComponent(
         ref
       )}`;
@@ -1983,8 +2294,20 @@
         indexFile
       };
     }
+    async loadWatching(config, options = {}) {
+      const watchingFile = await this.getContentFile(
+        config,
+        WATCHING_JSONL_PATH,
+        options
+      );
+      const records = watchingFile.exists ? parseJsonl(watchingFile.text, WATCHING_JSONL_PATH) : [];
+      return {
+        records,
+        watchingFile
+      };
+    }
     async listDirectoryFiles(config, directory, options = {}) {
-      const ref = cleanString2(options.ref) || config.branch;
+      const ref = cleanString3(options.ref) || config.branch;
       const url = `${this.contentUrl(config, directory)}?ref=${encodeURIComponent(
         ref
       )}`;
@@ -2014,8 +2337,8 @@
         ))
       ).map((entry) => ({
         name: String(entry.name),
-        path: cleanString2(entry.path),
-        sha: cleanString2(entry.sha)
+        path: cleanString3(entry.path),
+        sha: cleanString3(entry.sha)
       })).filter((entry) => entry.name && entry.path);
     }
     async listRecords(config, options = {}) {
@@ -2024,9 +2347,9 @@
     }
     inspectDuplicateRecords(records, { item, selectedResult, aiResult, excludeIds }) {
       const excluded = new Set(
-        (excludeIds ?? []).map((id) => cleanString2(id)).filter(Boolean)
+        (excludeIds ?? []).map((id) => cleanString3(id)).filter(Boolean)
       );
-      const duplicates = (records ?? []).filter(({ id }) => !excluded.has(cleanString2(id))).map(
+      const duplicates = (records ?? []).filter(({ id }) => !excluded.has(cleanString3(id))).map(
         (record) => compareRecordDuplicate({
           item,
           selectedResult,
@@ -2060,19 +2383,33 @@
     async findRecord(item, selectedResult = null) {
       const config = this.assertConfigured();
       const ids = recordIdsForItem(item, selectedResult);
-      const library = await this.loadLibrary(config);
-      const idSet = new Set(ids);
-      const record = library.records.find((entry) => idSet.has(cleanString2(entry.id)));
-      if (!record) {
-        return null;
+      const [library, watching] = await Promise.all([
+        this.loadLibrary(config),
+        this.loadWatching(config)
+      ]);
+      const archivedRecord = findActiveRecordMatch(library.records, ids);
+      if (archivedRecord) {
+        return {
+          id: cleanString3(archivedRecord.id),
+          record: archivedRecord,
+          sha: library.animeFile.sha,
+          htmlUrl: library.animeFile.htmlUrl,
+          path: library.animeFile.path || ANIME_JSONL_PATH,
+          source: WATCH_MODES.ARCHIVED
+        };
       }
-      return {
-        id: cleanString2(record.id),
-        record,
-        sha: library.animeFile.sha,
-        htmlUrl: library.animeFile.htmlUrl,
-        path: library.animeFile.path
-      };
+      const watchingRecord = findActiveRecordMatch(watching.records, ids);
+      if (watchingRecord) {
+        return {
+          id: cleanString3(watchingRecord.id),
+          record: watchingRecord,
+          sha: watching.watchingFile.sha,
+          htmlUrl: watching.watchingFile.htmlUrl,
+          path: watching.watchingFile.path || WATCHING_JSONL_PATH,
+          source: WATCH_MODES.WATCHING
+        };
+      }
+      return null;
     }
     async loadForItem(item, selectedResult = null) {
       if (!item) {
@@ -2120,7 +2457,7 @@
           progressLabel: "读取远端分支"
         }
       );
-      const sha = cleanString2(payload?.object?.sha);
+      const sha = cleanString3(payload?.object?.sha);
       if (!sha) {
         throw new Error(`找不到 GitHub 分支 ${config.branch}`);
       }
@@ -2146,15 +2483,22 @@
           progressLabel: "读取远端提交"
         }
       );
-      const baseTreeSha = cleanString2(commit?.tree?.sha);
+      const baseTreeSha = cleanString3(commit?.tree?.sha);
       if (!baseTreeSha) {
         throw new Error("无法读取远端分支的 Git Tree");
       }
-      const library = await this.loadLibrary(config, {
-        force: true,
-        ref: headSha,
-        onProgress: options.onProgress
-      });
+      const [library, watching] = await Promise.all([
+        this.loadLibrary(config, {
+          force: true,
+          ref: headSha,
+          onProgress: options.onProgress
+        }),
+        this.loadWatching(config, {
+          force: true,
+          ref: headSha,
+          onProgress: options.onProgress
+        })
+      ]);
       reportProgress(
         options,
         "loaded",
@@ -2163,11 +2507,14 @@
           attempt: options.attempt ?? 1,
           maxAttempts: MAX_PUBLISH_ATTEMPTS,
           percent: 18,
-          recordCount: library.records.length
+          recordCount: library.records.length,
+          watchingCount: watching.records.length
         }
       );
       return {
         ...library,
+        watchingRecords: watching.records,
+        watchingFile: watching.watchingFile,
         headSha,
         baseTreeSha
       };
@@ -2184,7 +2531,7 @@
         retryUnsafe: true,
         onProgress: options.onProgress
       });
-      const sha = cleanString2(payload?.sha);
+      const sha = cleanString3(payload?.sha);
       if (!sha) {
         throw new Error("GitHub 没有返回 Git Blob SHA");
       }
@@ -2192,31 +2539,42 @@
     }
     async publishLibrary(config, {
       library,
-      records,
-      index,
+      records = void 0,
+      index = void 0,
+      watchingRecords = void 0,
       message,
       onProgress = null
     }) {
-      const animeText = serializeJsonl(records);
-      const indexText = serializeJsonl(index);
+      const includeAnime = records !== void 0;
+      const animeText = includeAnime ? serializeJsonl(records) : null;
+      const indexText = includeAnime ? serializeJsonl(index ?? buildAnimeIndex(records)) : null;
+      const prevWatchingText = library.watchingFile?.text ?? "";
+      const candidateWatchingText = watchingRecords !== void 0 ? serializeJsonl(watchingRecords) : null;
+      const includeWatching = candidateWatchingText !== null && candidateWatchingText !== prevWatchingText;
+      const watchingText = includeWatching ? candidateWatchingText : null;
+      const prevAnimeText = library.animeFile?.text ?? "";
+      const prevIndexText = library.indexFile?.text ?? "";
+      const includeWatchingInBackup = Boolean(prevWatchingText) || includeWatching;
       const hasPreviousData = Boolean(
-        (library.animeFile.text ?? "") || (library.indexFile.text ?? "")
+        prevAnimeText || prevIndexText || prevWatchingText
       );
       let backupPath = null;
       let backupText = null;
       let staleBackups = [];
       if (hasPreviousData) {
         const createdAt = this.now();
-        const safeTime = cleanString2(createdAt).replace(/[:.]/gu, "-").replace(/[^0-9A-Za-z_-]/gu, "");
-        const suffix = fnv1a(
-          `${library.animeFile.text ?? ""}
-${library.indexFile.text ?? ""}`
-        );
+        const safeTime = cleanString3(createdAt).replace(/[:.]/gu, "-").replace(/[^0-9A-Za-z_-]/gu, "");
+        const hashInput = includeWatchingInBackup ? `${prevAnimeText}
+${prevIndexText}
+${prevWatchingText}` : `${prevAnimeText}
+${prevIndexText}`;
+        const suffix = fnv1a(hashInput);
         backupPath = `${BACKUP_DIRECTORY}/library-${safeTime}-${suffix}.json`;
         backupText = `${JSON.stringify(
           createBackupSnapshot({
-            animeText: library.animeFile.text ?? "",
-            indexText: library.indexFile.text ?? "",
+            animeText: prevAnimeText,
+            indexText: prevIndexText,
+            watchingText: includeWatchingInBackup ? prevWatchingText : void 0,
             createdAt
           }),
           null,
@@ -2243,47 +2601,72 @@ ${library.indexFile.text ?? ""}`
         ].sort((left, right) => right.localeCompare(left, "en")).slice(MAX_BACKUP_SNAPSHOTS);
         staleBackups = staleBackups.filter((name) => name !== backupName).map((name) => `${BACKUP_DIRECTORY}/${name}`);
       }
-      reportProgress(
-        { onProgress },
-        "data",
-        "正在生成并上传完整数据文件",
-        { percent: 32 }
-      );
-      const animeBlob = await this.createGitBlob(config, animeText, {
-        onProgress,
-        phase: "data",
-        progressLabel: "上传 anime.jsonl"
-      });
-      reportProgress(
-        { onProgress },
-        "index",
-        "正在生成并上传轻量索引",
-        { percent: 46 }
-      );
-      const indexBlob = await this.createGitBlob(config, indexText, {
-        onProgress,
-        phase: "index",
-        progressLabel: "上传 anime-index.jsonl"
-      });
+      let animeBlob = null;
+      let indexBlob = null;
+      let watchingBlob = null;
+      const treeEntries = [];
+      if (includeAnime) {
+        reportProgress(
+          { onProgress },
+          "data",
+          "正在生成并上传完整数据文件",
+          { percent: 32 }
+        );
+        animeBlob = await this.createGitBlob(config, animeText, {
+          onProgress,
+          phase: "data",
+          progressLabel: "上传 anime.jsonl"
+        });
+        reportProgress(
+          { onProgress },
+          "index",
+          "正在生成并上传轻量索引",
+          { percent: 46 }
+        );
+        indexBlob = await this.createGitBlob(config, indexText, {
+          onProgress,
+          phase: "index",
+          progressLabel: "上传 anime-index.jsonl"
+        });
+        treeEntries.push(
+          {
+            path: ANIME_JSONL_PATH,
+            mode: "100644",
+            type: "blob",
+            sha: animeBlob
+          },
+          {
+            path: ANIME_INDEX_JSONL_PATH,
+            mode: "100644",
+            type: "blob",
+            sha: indexBlob
+          }
+        );
+      }
+      if (includeWatching) {
+        reportProgress(
+          { onProgress },
+          "watching",
+          "正在生成并上传正在追数据文件",
+          { percent: includeAnime ? 54 : 40 }
+        );
+        watchingBlob = await this.createGitBlob(config, watchingText, {
+          onProgress,
+          phase: "watching",
+          progressLabel: "上传 watching.jsonl"
+        });
+        treeEntries.push({
+          path: WATCHING_JSONL_PATH,
+          mode: "100644",
+          type: "blob",
+          sha: watchingBlob
+        });
+      }
       const backupBlob = backupText ? await this.createGitBlob(config, backupText, {
         onProgress,
         phase: "backup",
         progressLabel: "上传备份快照"
       }) : null;
-      const treeEntries = [
-        {
-          path: ANIME_JSONL_PATH,
-          mode: "100644",
-          type: "blob",
-          sha: animeBlob
-        },
-        {
-          path: ANIME_INDEX_JSONL_PATH,
-          mode: "100644",
-          type: "blob",
-          sha: indexBlob
-        }
-      ];
       if (backupPath && backupBlob) {
         treeEntries.push({
           path: backupPath,
@@ -2317,7 +2700,7 @@ ${library.indexFile.text ?? ""}`
         retryUnsafe: true,
         onProgress
       });
-      const treeSha = cleanString2(tree?.sha);
+      const treeSha = cleanString3(tree?.sha);
       if (!treeSha) {
         throw new Error("GitHub 没有返回新的 Git Tree SHA");
       }
@@ -2339,7 +2722,7 @@ ${library.indexFile.text ?? ""}`
         retryUnsafe: true,
         onProgress
       });
-      const commitSha = cleanString2(commit?.sha);
+      const commitSha = cleanString3(commit?.sha);
       if (!commitSha) {
         throw new Error("GitHub 没有返回新的提交 SHA");
       }
@@ -2384,8 +2767,10 @@ ${library.indexFile.text ?? ""}`
                 commitSha,
                 animeText,
                 indexText,
+                watchingText,
                 animeBlob,
                 indexBlob,
+                watchingBlob,
                 backupPath,
                 backupBlob
               };
@@ -2399,38 +2784,58 @@ ${library.indexFile.text ?? ""}`
         commitSha,
         animeText,
         indexText,
+        watchingText,
         animeBlob,
         indexBlob,
+        watchingBlob,
         backupPath,
         backupBlob
       };
     }
     cachePublishedLibrary(config, published) {
       const htmlBase = `${config.urls.webUrl}/blob/${config.branch}`;
-      this.cacheWrittenFile(
-        config,
-        ANIME_JSONL_PATH,
-        published.animeText,
-        {
-          content: {
-            sha: published.animeBlob,
-            path: ANIME_JSONL_PATH,
-            html_url: `${htmlBase}/${ANIME_JSONL_PATH}`
+      if (published.animeBlob) {
+        this.cacheWrittenFile(
+          config,
+          ANIME_JSONL_PATH,
+          published.animeText,
+          {
+            content: {
+              sha: published.animeBlob,
+              path: ANIME_JSONL_PATH,
+              html_url: `${htmlBase}/${ANIME_JSONL_PATH}`
+            }
           }
-        }
-      );
-      this.cacheWrittenFile(
-        config,
-        ANIME_INDEX_JSONL_PATH,
-        published.indexText,
-        {
-          content: {
-            sha: published.indexBlob,
-            path: ANIME_INDEX_JSONL_PATH,
-            html_url: `${htmlBase}/${ANIME_INDEX_JSONL_PATH}`
+        );
+      }
+      if (published.indexBlob) {
+        this.cacheWrittenFile(
+          config,
+          ANIME_INDEX_JSONL_PATH,
+          published.indexText,
+          {
+            content: {
+              sha: published.indexBlob,
+              path: ANIME_INDEX_JSONL_PATH,
+              html_url: `${htmlBase}/${ANIME_INDEX_JSONL_PATH}`
+            }
           }
-        }
-      );
+        );
+      }
+      if (published.watchingBlob) {
+        this.cacheWrittenFile(
+          config,
+          WATCHING_JSONL_PATH,
+          published.watchingText,
+          {
+            content: {
+              sha: published.watchingBlob,
+              path: WATCHING_JSONL_PATH,
+              html_url: `${htmlBase}/${WATCHING_JSONL_PATH}`
+            }
+          }
+        );
+      }
     }
     async waitBeforePublishRetry(options, attempt, error) {
       const delayMs = Math.min(
@@ -2461,6 +2866,8 @@ ${library.indexFile.text ?? ""}`
       review,
       allowDuplicates = false,
       replaceExisting = false,
+      archiveFromWatching = false,
+      watchingRecordId = null,
       onProgress = null
     }) {
       const config = this.assertConfigured();
@@ -2475,9 +2882,20 @@ ${library.indexFile.text ?? ""}`
           });
           const idSet = new Set(ids);
           let existing = library.records.find(
-            (record) => idSet.has(cleanString2(record.id))
+            (record) => idSet.has(cleanString3(record.id))
           ) ?? null;
-          let existingId = cleanString2(existing?.id) || null;
+          let existingId = cleanString3(existing?.id) || null;
+          const matchedWatching = findActiveRecordMatches(
+            library.watchingRecords,
+            ids,
+            watchingRecordId
+          );
+          const primaryWatching = matchedWatching[0] ?? null;
+          const removedWatchingIds = matchedWatching.map((entry) => cleanString3(entry.id)).filter(Boolean);
+          const removedWatchingSet = new Set(removedWatchingIds);
+          const nextWatchingRecords = removedWatchingIds.length ? (library.watchingRecords ?? []).filter(
+            (entry) => !removedWatchingSet.has(cleanString3(entry.id))
+          ) : void 0;
           if (!allowDuplicates || replaceExisting) {
             reportProgress(
               progressOptions,
@@ -2500,9 +2918,9 @@ ${library.indexFile.text ?? ""}`
                 );
               }
               existing = library.records.find(
-                (record) => cleanString2(record.id) === exactDuplicate.id
+                (record) => cleanString3(record.id) === exactDuplicate.id
               ) ?? null;
-              existingId = cleanString2(existing?.id) || null;
+              existingId = cleanString3(existing?.id) || null;
               if (!existing) {
                 throw new Error(
                   "要替换的番剧记录已发生变化，请重新识别后再试"
@@ -2511,7 +2929,13 @@ ${library.indexFile.text ?? ""}`
             } else if (inspection.duplicates.length) {
               throw new DuplicateRecordError(
                 inspection.duplicates,
-                inspection.scannedCount
+                inspection.scannedCount,
+                {
+                  archiveFromWatching: Boolean(
+                    archiveFromWatching || primaryWatching
+                  ),
+                  watchingRecordId: cleanString3(watchingRecordId || primaryWatching?.id) || null
+                }
               );
             }
           }
@@ -2541,18 +2965,41 @@ ${library.indexFile.text ?? ""}`
             review,
             now: requestedAt
           });
+          if (archiveFromWatching && primaryWatching && !existing) {
+            if (cleanString3(primaryWatching.createdAt)) {
+              merged.createdAt = primaryWatching.createdAt;
+            }
+            if (cleanString3(primaryWatching.note) && !cleanString3(merged.note)) {
+              merged.note = primaryWatching.note;
+            }
+            if (!merged.coverUrl && primaryWatching.coverUrl) {
+              merged.coverUrl = normalizeCoverUrl(primaryWatching.coverUrl);
+            }
+            merged.externalIds = {
+              ...primaryWatching.externalIds ?? {},
+              ...merged.externalIds ?? {}
+            };
+            merged.updatedAt = nextRecordTimestamp(
+              primaryWatching.updatedAt,
+              requestedAt
+            );
+          }
+          delete merged.watchedEpisode;
+          const archivedFromWatching = Boolean(removedWatchingIds.length);
           const nextRecords = upsertRecord(library.records, merged);
           const nextIndex = buildAnimeIndex(nextRecords);
           const published = await this.publishLibrary(config, {
             library,
             records: nextRecords,
             index: nextIndex,
-            message: `chore(data): ${replacedExisting ? "replace review" : appendedDuplicate ? "append duplicate" : "save"} ${commitTitle(merged.title)} (${id})
+            watchingRecords: nextWatchingRecords,
+            message: `chore(data): ${replacedExisting ? "replace review" : appendedDuplicate ? "append duplicate" : archivedFromWatching ? "archive" : "save"} ${commitTitle(merged.title)} (${id})
 
 Anime: ${commitTitle(merged.title)}
 Record-Id: ${id}
 Rating: ${merged.rating ?? "unrated"}
-Source: Tampermonkey userscript`,
+` + (archivedFromWatching ? `Archived-From: ${WATCHING_JSONL_PATH}
+` : "") + `Source: Tampermonkey userscript`,
             onProgress
           });
           this.cachePublishedLibrary(config, published);
@@ -2568,8 +3015,11 @@ Source: Tampermonkey userscript`,
           return {
             id,
             record: merged,
+            source: WATCH_MODES.ARCHIVED,
             appendedDuplicate,
             replacedExisting,
+            archivedFromWatching,
+            removedWatchingIds,
             commit: published.commitSha,
             sha: published.animeBlob,
             htmlUrl: `${config.urls.webUrl}/blob/${config.branch}/${ANIME_JSONL_PATH}`,
@@ -2587,6 +3037,101 @@ Source: Tampermonkey userscript`,
         }
       }
       throw new Error("GitHub 记录写入失败，请稍后重试");
+    }
+    async saveWatchingRecord({
+      item,
+      selectedResult = null,
+      aiResult = null,
+      rating = null,
+      review = "",
+      watchedEpisode = null,
+      onProgress = null
+    }) {
+      const config = this.assertConfigured();
+      const normalizedEpisode = parseWatchedEpisodeInput(watchedEpisode);
+      const ids = recordIdsForItem(item, selectedResult);
+      const requestedAt = this.now();
+      const progressOptions = { onProgress };
+      for (let attempt = 1; attempt <= MAX_PUBLISH_ATTEMPTS; attempt += 1) {
+        try {
+          const library = await this.loadPublishSnapshot(config, {
+            ...progressOptions,
+            attempt
+          });
+          const archivedConflict = findActiveRecordMatch(library.records, ids);
+          if (archivedConflict) {
+            throw new AlreadyArchivedError(archivedConflict);
+          }
+          const existingWatching = findActiveRecordMatch(
+            library.watchingRecords,
+            ids
+          );
+          const id = cleanString3(existingWatching?.id) || ids[0];
+          const merged = mergeWatchingRecord(existingWatching, {
+            item,
+            selectedResult,
+            aiResult,
+            id,
+            rating,
+            review,
+            watchedEpisode: normalizedEpisode,
+            now: requestedAt
+          });
+          const updatedExisting = Boolean(existingWatching);
+          const nextWatchingRecords = upsertRecord(
+            library.watchingRecords,
+            merged
+          );
+          const published = await this.publishLibrary(config, {
+            library,
+            watchingRecords: nextWatchingRecords,
+            message: `chore(data): ${updatedExisting ? "update watching" : "add watching"} ${commitTitle(merged.title)} (${id})
+
+Anime: ${commitTitle(merged.title)}
+Record-Id: ${id}
+Rating: ${merged.rating ?? "unrated"}
+Watched-Episode: ${merged.watchedEpisode ?? "unset"}
+Source: Tampermonkey userscript`,
+            onProgress
+          });
+          this.cachePublishedLibrary(config, published);
+          reportProgress(
+            progressOptions,
+            "complete",
+            `同步完成：提交 ${published.commitSha.slice(0, 7)} 已发布`,
+            {
+              percent: 100,
+              commit: published.commitSha
+            }
+          );
+          return {
+            id,
+            record: merged,
+            source: WATCH_MODES.WATCHING,
+            updatedExisting,
+            commit: published.commitSha,
+            sha: published.watchingBlob,
+            htmlUrl: `${config.urls.webUrl}/blob/${config.branch}/${WATCHING_JSONL_PATH}`,
+            path: WATCHING_JSONL_PATH
+          };
+        } catch (error) {
+          if (attempt >= MAX_PUBLISH_ATTEMPTS || !isConflict(error) && !isRetryableGithubError(error)) {
+            throw error;
+          }
+          await this.waitBeforePublishRetry(
+            progressOptions,
+            attempt,
+            error
+          );
+        }
+      }
+      throw new Error("GitHub 在追记录写入失败，请稍后重试");
+    }
+    async archiveWatchingRecord(params) {
+      return this.saveRecord({
+        ...params,
+        archiveFromWatching: true
+      });
     }
     async saveRecordsBatch({
       entries = [],
@@ -2631,9 +3176,10 @@ Source: Tampermonkey userscript`,
             ...progressOptions,
             attempt
           });
-          const existingTokens = new Set(
-            library.records.flatMap((record) => recordIdentityTokens(record))
-          );
+          const existingTokens = /* @__PURE__ */ new Set([
+            ...library.records.flatMap((record) => recordIdentityTokens(record)),
+            ...(library.watchingRecords ?? []).filter(isActiveRecord).flatMap((record) => recordIdentityTokens(record))
+          ]);
           const added = [];
           let nextRecords = library.records;
           for (const entry of queued) {
@@ -2699,7 +3245,7 @@ Source: Bilibili follow page in Tampermonkey`,
           const imported = added.map((record) => ({
             id: record.id,
             title: record.title,
-            mediaId: cleanString2(record.externalIds?.bilibiliMedia)
+            mediaId: cleanString3(record.externalIds?.bilibiliMedia)
           }));
           reportProgress(
             progressOptions,
@@ -2758,8 +3304,8 @@ Source: Bilibili follow page in Tampermonkey`,
       const permissions = repository.permissions ?? null;
       const canWrite = typeof permissions?.push === "boolean" ? permissions.push : null;
       return {
-        fullName: cleanString2(repository.full_name) || config.urls.fullName,
-        defaultBranch: cleanString2(repository.default_branch) || "main",
+        fullName: cleanString3(repository.full_name) || config.urls.fullName,
+        defaultBranch: cleanString3(repository.default_branch) || "main",
         private: Boolean(repository.private),
         permissions,
         canWrite,
@@ -2772,16 +3318,16 @@ Source: Bilibili follow page in Tampermonkey`,
       const repository = await this.requestJson(TEMPLATE_REPOSITORY_API_URL, {
         timeout: 2e4
       });
-      const fullName = cleanString2(repository.full_name);
+      const fullName = cleanString3(repository.full_name);
       const publicRepository = repository.private === false;
       const templateEnabled = repository.is_template === true;
       return {
         fullName: fullName || TEMPLATE_REPOSITORY,
         private: !publicRepository,
         isTemplate: templateEnabled,
-        defaultBranch: cleanString2(repository.default_branch) || "main",
+        defaultBranch: cleanString3(repository.default_branch) || "main",
         ready: publicRepository && templateEnabled,
-        webUrl: cleanString2(repository.html_url) || `https://github.com/${TEMPLATE_REPOSITORY}`
+        webUrl: cleanString3(repository.html_url) || `https://github.com/${TEMPLATE_REPOSITORY}`
       };
     }
   };
@@ -2968,6 +3514,8 @@ Source: Bilibili follow page in Tampermonkey`,
       }
       const sites = collectSites(item.sites);
       const begin = String(item.begin ?? "") || null;
+      const end = String(item.end ?? "") || null;
+      const broadcast = String(item.broadcast ?? "") || null;
       const year = coerceYear2(begin);
       const id = stableItemId(title, names, sites, year);
       return {
@@ -2979,6 +3527,8 @@ Source: Bilibili follow page in Tampermonkey`,
         searchText: names.join(" "),
         type: String(item.type ?? "unknown"),
         begin,
+        end,
+        broadcast,
         year,
         sites,
         season: createSeasonDescriptor({
@@ -6124,6 +6674,17 @@ Source: Bilibili follow page in Tampermonkey`,
     "stroke-linejoin": "round"
   };
 
+  // node_modules/lucide/dist/esm/icons/archive.js
+  var Archive = [
+    "svg",
+    defaultAttributes,
+    [
+      ["rect", { width: "20", height: "5", x: "2", y: "3", rx: "1" }],
+      ["path", { d: "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" }],
+      ["path", { d: "M10 12h4" }]
+    ]
+  ];
+
   // node_modules/lucide/dist/esm/icons/bot.js
   var Bot = [
     "svg",
@@ -6318,6 +6879,9 @@ Source: Bilibili follow page in Tampermonkey`,
     ]
   ];
 
+  // node_modules/lucide/dist/esm/icons/minus.js
+  var Minus = ["svg", defaultAttributes, [["path", { d: "M5 12h14" }]]];
+
   // node_modules/lucide/dist/esm/icons/panel-right-close.js
   var PanelRightClose = [
     "svg",
@@ -6326,6 +6890,16 @@ Source: Bilibili follow page in Tampermonkey`,
       ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2" }],
       ["path", { d: "M15 3v18" }],
       ["path", { d: "m8 9 3 3-3 3" }]
+    ]
+  ];
+
+  // node_modules/lucide/dist/esm/icons/plus.js
+  var Plus = [
+    "svg",
+    defaultAttributes,
+    [
+      ["path", { d: "M5 12h14" }],
+      ["path", { d: "M12 5v14" }]
     ]
   ];
 
@@ -6480,6 +7054,16 @@ Source: Bilibili follow page in Tampermonkey`,
     ]
   ];
 
+  // node_modules/lucide/dist/esm/icons/tv.js
+  var Tv = [
+    "svg",
+    defaultAttributes,
+    [
+      ["rect", { width: "20", height: "15", x: "2", y: "7", rx: "2", ry: "2" }],
+      ["polyline", { points: "17 2 12 7 7 2" }]
+    ]
+  ];
+
   // node_modules/lucide/dist/esm/icons/x.js
   var X = [
     "svg",
@@ -6491,7 +7075,7 @@ Source: Bilibili follow page in Tampermonkey`,
   ];
 
   // src/ui/panel.css
-  var panel_default = ':host {\n  all: initial;\n  --scout-bg: #f7f7f4;\n  --scout-panel: #ffffff;\n  --scout-ink: #161917;\n  --scout-muted: #66706a;\n  --scout-line: #dfe3df;\n  --scout-accent: #2563eb;\n  --scout-accent-soft: #e8efff;\n  --scout-good: #16845b;\n  --scout-warn: #b66a16;\n  --scout-bad: #c13c3c;\n  --scout-shadow: 0 18px 48px rgb(18 25 21 / 18%);\n  color: var(--scout-ink);\n  font-family:\n    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui,\n    sans-serif;\n  font-size: 14px;\n  line-height: 1.5;\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"],\n.scout-panel[data-page-kind="bilibili-follow"] {\n  --scout-accent: #e45886;\n  --scout-accent-soft: #fff0f5;\n  --scout-good: #be3e6a;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nbutton,\ninput,\nselect,\ntextarea {\n  font: inherit;\n}\n\nbutton {\n  color: inherit;\n  -webkit-tap-highlight-color: transparent;\n}\n\n.scout-root {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 2147483646;\n}\n\n.scout-launcher {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  display: grid;\n  width: 44px;\n  height: 44px;\n  padding: 0;\n  border: 1px solid rgb(255 255 255 / 22%);\n  border-radius: 9px;\n  background: #17201b;\n  color: #fff;\n  box-shadow: 0 8px 26px rgb(10 15 12 / 28%);\n  cursor: grab;\n  place-items: center;\n  touch-action: none;\n  user-select: none;\n  transition:\n    transform 140ms ease,\n    background 140ms ease,\n    width 140ms ease,\n    height 140ms ease,\n    border-radius 140ms ease;\n}\n\n.scout-launcher:hover {\n  background: #25312a;\n  transform: translateY(-1px);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"] {\n  border-color: rgb(255 255 255 / 42%);\n  background: #9f2f58;\n  box-shadow: 0 9px 28px rgb(133 31 70 / 34%);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"]:hover {\n  background: #b43a67;\n}\n\n.scout-launcher:active {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-launcher.is-dragging {\n  cursor: grabbing;\n  transform: none;\n  transition: none;\n}\n\n.scout-launcher-label {\n  display: none;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1;\n  writing-mode: vertical-rl;\n}\n\n.scout-launcher.is-side-docked {\n  display: flex;\n  width: 24px;\n  height: 64px;\n  flex-direction: column;\n  gap: 4px;\n  padding: 5px 2px;\n}\n\n.scout-launcher[data-site-mode="passive"] {\n  width: 21px;\n  height: 56px;\n  border-color: rgb(255 255 255 / 16%);\n  border-radius: 7px 0 0 7px;\n  opacity: 0.62;\n  transform: translateX(3px);\n}\n\n.scout-launcher[data-site-mode="passive"]:hover,\n.scout-launcher[data-site-mode="passive"]:focus-visible {\n  opacity: 1;\n  transform: translateX(0);\n}\n\n.scout-launcher.is-side-docked .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-label {\n  display: block;\n  font-size: 9px;\n}\n\n.scout-launcher.is-docked-left {\n  border-radius: 0 8px 8px 0;\n}\n\n.scout-launcher.is-docked-right {\n  border-radius: 8px 0 0 8px;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-dot {\n  top: 3px;\n  right: 2px;\n  width: 8px;\n  height: 8px;\n}\n\n.scout-root button:focus-visible,\n.scout-root input:focus-visible,\n.scout-root select:focus-visible,\n.scout-root textarea:focus-visible {\n  outline: 2px solid var(--scout-accent);\n  outline-offset: 2px;\n}\n\n.scout-launcher .lucide {\n  width: 21px;\n  height: 21px;\n}\n\n.scout-launcher-dot {\n  position: absolute;\n  top: -3px;\n  right: -3px;\n  width: 10px;\n  height: 10px;\n  border: 2px solid #fff;\n  border-radius: 999px;\n  background: var(--scout-muted);\n}\n\n.scout-launcher-dot[data-tone="good"] {\n  background: var(--scout-good);\n}\n\n.scout-launcher-dot[data-tone="warn"] {\n  background: var(--scout-warn);\n}\n\n.scout-launcher-dot[data-tone="bad"] {\n  background: var(--scout-bad);\n}\n\n.scout-panel {\n  position: fixed;\n  right: 20px;\n  bottom: 64px;\n  display: flex;\n  overflow: hidden;\n  width: min(420px, calc(100vw - 24px));\n  height: min(680px, calc(100vh - 96px));\n  min-width: 340px;\n  min-height: 420px;\n  max-width: calc(100vw - 24px);\n  max-height: calc(100vh - 24px);\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  container-name: scout-panel;\n  container-type: inline-size;\n}\n\n.scout-panel-header {\n  cursor: grab;\n  touch-action: none;\n}\n\n.scout-panel.is-dragging,\n.scout-panel.is-dragging .scout-panel-header {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.scout-panel.is-dragging .scout-panel-header {\n  background: var(--scout-bg);\n}\n\n.scout-panel.is-resizing,\n.scout-panel.is-resizing * {\n  cursor: nwse-resize !important;\n  user-select: none;\n}\n\n.scout-resize-handle {\n  position: absolute;\n  right: 2px;\n  bottom: 2px;\n  z-index: 5;\n  width: 25px;\n  height: 25px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  cursor: nwse-resize;\n  touch-action: none;\n}\n\n.scout-resize-handle::before,\n.scout-resize-handle::after {\n  position: absolute;\n  right: 5px;\n  bottom: 5px;\n  width: 10px;\n  height: 10px;\n  border-right: 2px solid #9aa39d;\n  border-bottom: 2px solid #9aa39d;\n  content: "";\n}\n\n.scout-resize-handle::after {\n  right: 9px;\n  bottom: 9px;\n  width: 5px;\n  height: 5px;\n  opacity: 0.55;\n}\n\n.scout-drag-indicator {\n  display: inline-grid;\n  width: 24px;\n  height: 30px;\n  flex: 0 0 auto;\n  color: #98a09b;\n  place-items: center;\n}\n\n.scout-drag-indicator .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-dock-button:hover {\n  color: var(--scout-accent);\n}\n\n.scout-settings-backdrop {\n  position: fixed;\n  z-index: 2147483645;\n  inset: 0;\n  background: rgb(12 18 14 / 24%);\n}\n\n.scout-cover-viewer {\n  position: fixed;\n  z-index: 2147483647;\n  display: grid;\n  padding: 28px;\n  background: rgb(7 11 9 / 88%);\n  cursor: zoom-out;\n  inset: 0;\n  place-items: center;\n}\n\n.scout-cover-viewer-image {\n  display: block;\n  width: auto;\n  max-width: min(92vw, 900px);\n  height: auto;\n  max-height: min(84vh, 1100px);\n  border: 1px solid rgb(255 255 255 / 24%);\n  border-radius: 10px;\n  object-fit: contain;\n  box-shadow: 0 30px 90px rgb(0 0 0 / 50%);\n  cursor: default;\n}\n\n.scout-cover-viewer-title {\n  position: absolute;\n  right: 28px;\n  bottom: 18px;\n  left: 28px;\n  margin: 0;\n  color: rgb(255 255 255 / 72%);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-cover-viewer-close {\n  position: absolute;\n  top: 18px;\n  right: 18px;\n  border-color: rgb(255 255 255 / 28%);\n  background: rgb(15 22 18 / 76%);\n  color: #fff;\n  cursor: pointer;\n}\n\n.scout-settings-window {\n  position: fixed;\n  top: 50%;\n  left: 50%;\n  z-index: 2147483647;\n  display: flex;\n  overflow: hidden;\n  width: min(430px, calc(100vw - 24px));\n  max-height: min(780px, calc(100vh - 48px));\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  transform: translate(-50%, -50%);\n}\n\n.scout-panel[hidden],\n.scout-settings-window[hidden],\n.scout-settings-backdrop[hidden],\n.scout-view[hidden],\n[hidden] {\n  display: none !important;\n}\n\n.scout-header {\n  display: flex;\n  min-height: 54px;\n  align-items: center;\n  gap: 10px;\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-brand-mark {\n  display: grid;\n  width: 30px;\n  height: 30px;\n  flex: 0 0 auto;\n  border-radius: 7px;\n  background: #17201b;\n  color: #fff;\n  place-items: center;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-brand-mark {\n  background: #9f2f58;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-section-title .lucide {\n  color: #c74574;\n}\n\n.scout-brand-mark .lucide {\n  width: 17px;\n  height: 17px;\n}\n\n.scout-brand {\n  min-width: 0;\n  flex: 1;\n}\n\n.scout-brand-title {\n  overflow: hidden;\n  margin: 0;\n  font-size: 14px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1.25;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-brand-state {\n  overflow: hidden;\n  margin: 2px 0 0;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-icon-button {\n  display: inline-grid;\n  width: 30px;\n  height: 30px;\n  padding: 0;\n  flex: 0 0 auto;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-icon-button:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-icon-button .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-body {\n  overflow: auto;\n  min-height: 0;\n  flex: 1;\n  overscroll-behavior: contain;\n}\n\n.scout-view {\n  padding: 14px;\n}\n\n.scout-result-head {\n  padding: 4px 2px 13px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-result-head.has-cover {\n  display: grid;\n  grid-template-columns: clamp(96px, 29%, 148px) minmax(0, 1fr);\n  gap: 14px;\n  align-items: start;\n}\n\n.scout-result-copy {\n  min-width: 0;\n}\n\n.scout-cover {\n  display: block;\n  overflow: hidden;\n  width: 100%;\n  padding: 0;\n  aspect-ratio: 3 / 4;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n  cursor: zoom-in;\n  box-shadow: 0 8px 20px rgb(19 28 23 / 12%);\n  transition:\n    transform 140ms ease,\n    box-shadow 140ms ease;\n}\n\n.scout-cover:hover:not(:disabled) {\n  transform: translateY(-1px);\n  box-shadow: 0 12px 26px rgb(19 28 23 / 18%);\n}\n\n.scout-cover-image {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-eyebrow {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 7px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n}\n\n.scout-confidence {\n  display: inline-flex;\n  align-items: center;\n  min-height: 19px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n}\n\n.scout-confidence[data-tone="good"] {\n  background: #e5f5ed;\n  color: #116b49;\n}\n\n.scout-confidence[data-tone="warn"] {\n  background: #fff1df;\n  color: #8a4c0a;\n}\n\n.scout-title {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 760;\n  letter-spacing: 0;\n  line-height: 1.2;\n  overflow-wrap: anywhere;\n}\n\n.scout-subtitle {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 12px;\n  overflow-wrap: anywhere;\n}\n\n.scout-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 12px;\n}\n\n.scout-button {\n  display: inline-flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 650;\n  text-decoration: none;\n  cursor: pointer;\n  transition:\n    transform 110ms ease,\n    border-color 110ms ease,\n    background 110ms ease,\n    box-shadow 110ms ease;\n}\n\n.scout-button:hover {\n  background: var(--scout-bg);\n}\n\n.scout-button:active:not(:disabled) {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-button.is-confirmed {\n  animation: scout-confirm 420ms ease;\n}\n\n.scout-button[data-variant="primary"] {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-button[data-variant="primary"]:hover {\n  background: #1d4fd0;\n}\n\n.scout-button:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-button .lucide {\n  width: 14px;\n  height: 14px;\n}\n\n.scout-spin {\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-button.is-loading .lucide {\n  animation: scout-spin 900ms linear infinite;\n}\n\n@keyframes scout-confirm {\n  0% {\n    box-shadow: 0 0 0 0 rgb(37 99 235 / 32%);\n  }\n\n  100% {\n    box-shadow: 0 0 0 8px rgb(37 99 235 / 0%);\n  }\n}\n\n@keyframes scout-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-search {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 12px;\n}\n\n.scout-search-field {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-search-field > .lucide {\n  position: absolute;\n  top: 50%;\n  left: 10px;\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.scout-search .scout-button {\n  flex-shrink: 0;\n  min-height: 34px;\n}\n\n.scout-search input,\n.scout-field input,\n.scout-field select,\n.scout-review {\n  width: 100%;\n  min-height: 34px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fff;\n  color: var(--scout-ink);\n}\n\n.scout-search input {\n  padding: 6px 9px 6px 32px;\n}\n\n.scout-field input,\n.scout-field select {\n  padding: 6px 9px;\n}\n\n.scout-field input::placeholder {\n  color: #929a95;\n}\n\n.scout-review {\n  min-height: 82px;\n  margin-top: 10px;\n  padding: 8px 9px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-review:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-evidence {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 9px;\n}\n\n.scout-evidence-item {\n  display: inline-flex;\n  min-height: 22px;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: var(--scout-bg);\n  color: #4e5752;\n  font-size: 10px;\n  font-weight: 650;\n}\n\n.scout-evidence-item .lucide {\n  width: 12px;\n  height: 12px;\n  color: var(--scout-muted);\n}\n\n.scout-section {\n  padding: 14px 0;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-section:first-child {\n  padding-top: 0;\n  border-top: 0;\n}\n\n.scout-section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0 0 10px;\n  font-size: 12px;\n  font-weight: 750;\n  letter-spacing: 0;\n}\n\n.scout-section-title .lucide {\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n}\n\n.scout-list {\n  display: grid;\n  gap: 0;\n  margin: 7px 0 0;\n}\n\n.scout-list-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 10px;\n  align-items: center;\n  padding: 8px 7px;\n  border: 0;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  background: transparent;\n  color: var(--scout-ink);\n  font: inherit;\n  text-align: left;\n  transition:\n    transform 100ms ease,\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-list-row:first-child {\n  border-top: 0;\n}\n\nbutton.scout-list-row {\n  cursor: pointer;\n}\n\nbutton.scout-list-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\nbutton.scout-list-row:active {\n  transform: scale(0.988);\n  background: var(--scout-accent-soft);\n}\n\n.scout-list-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #b9caf6;\n}\n\n.scout-list-copy {\n  min-width: 0;\n}\n\n.scout-list-title {\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-list-meta {\n  overflow: hidden;\n  margin-top: 2px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-score {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-row-tail {\n  display: inline-flex;\n  min-width: 48px;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 4px;\n}\n\n.scout-row-check {\n  display: inline-grid;\n  width: 17px;\n  height: 17px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  color: #fff;\n  opacity: 0;\n  place-items: center;\n  transform: scale(0.7);\n  transition:\n    opacity 120ms ease,\n    transform 120ms ease;\n}\n\n.scout-row-check .lucide {\n  width: 11px;\n  height: 11px;\n  stroke-width: 3;\n}\n\n.scout-list-row.is-selected .scout-row-check {\n  opacity: 1;\n  transform: scale(1);\n}\n\n.scout-batch-heading {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-batch-heading .scout-section-title {\n  min-width: 0;\n  margin-bottom: 0;\n}\n\n.scout-batch-heading .scout-section-title span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-summary {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress {\n  margin-top: 9px;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fafbfa;\n}\n\n.scout-batch-progress-copy {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  color: var(--scout-muted);\n  font-size: 10px;\n}\n\n.scout-batch-progress-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-progress-value {\n  flex: 0 0 auto;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress-bar {\n  position: relative;\n  overflow: hidden;\n  height: 4px;\n  margin-top: 7px;\n  border-radius: 999px;\n  background: #e7ebe8;\n}\n\n.scout-batch-progress-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--scout-accent);\n  transition: width 160ms ease;\n}\n\n.scout-batch-progress-bar[data-mode="indeterminate"]\n  .scout-batch-progress-fill {\n  width: 38%;\n  animation: scout-progress-indeterminate 1.15s ease-in-out infinite;\n}\n\n.scout-batch-list {\n  margin-top: 8px;\n}\n\n.scout-batch-skeleton {\n  display: grid;\n}\n\n.scout-batch-skeleton-row {\n  display: grid;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) 42px;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-batch-skeleton-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-skeleton-check,\n.scout-batch-skeleton-title,\n.scout-batch-skeleton-meta,\n.scout-batch-skeleton-tail {\n  display: block;\n  border-radius: 4px;\n  background: #e7ebe8;\n  animation: scout-skeleton-pulse 1.1s ease-in-out infinite alternate;\n}\n\n.scout-batch-skeleton-check {\n  width: 15px;\n  height: 15px;\n  border-radius: 4px;\n}\n\n.scout-batch-skeleton-copy {\n  display: grid;\n  gap: 5px;\n}\n\n.scout-batch-skeleton-title {\n  width: min(76%, 180px);\n  height: 9px;\n}\n\n.scout-batch-skeleton-meta {\n  width: min(48%, 120px);\n  height: 7px;\n}\n\n.scout-batch-skeleton-tail {\n  width: 40px;\n  height: 7px;\n}\n\n@keyframes scout-progress-indeterminate {\n  from {\n    transform: translateX(-105%);\n  }\n\n  to {\n    transform: translateX(270%);\n  }\n}\n\n@keyframes scout-skeleton-pulse {\n  from {\n    opacity: 0.5;\n  }\n\n  to {\n    opacity: 0.95;\n  }\n}\n\n.scout-batch-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) auto;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-batch-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\n.scout-batch-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #e1a7ba;\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-accent) 35%, white);\n}\n\n.scout-batch-row.is-unmatched {\n  cursor: default;\n  opacity: 0.62;\n}\n\n.scout-batch-checkbox {\n  width: 16px;\n  height: 16px;\n  margin: 0;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-batch-checkbox:disabled {\n  cursor: not-allowed;\n}\n\n.scout-batch-message {\n  margin: 0;\n  padding: 15px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-batch-status {\n  position: relative;\n  margin: 9px 0 0;\n  padding: 8px 9px 8px 26px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f6f8f6;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n\n.scout-batch-status::before {\n  position: absolute;\n  top: 9px;\n  left: 9px;\n  width: 9px;\n  height: 9px;\n  border: 2px solid currentColor;\n  border-radius: 999px;\n  content: "";\n}\n\n.scout-batch-status[data-tone="success"] {\n  border-color: #9ed4bf;\n  background: #eff9f4;\n  color: #126b4c;\n}\n\n.scout-batch-status[data-tone="progress"] {\n  border-color: #a9bee9;\n  background: #f0f5ff;\n  color: #2452a8;\n}\n\n.scout-batch-status[data-tone="progress"]::before {\n  border-color: #2452a8;\n  border-right-color: transparent;\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-batch-status[data-tone="warning"] {\n  border-color: #e4c477;\n  background: #fff9eb;\n  color: #7d5516;\n}\n\n.scout-batch-status[data-tone="error"] {\n  border-color: #e4a1a8;\n  background: #fff3f4;\n  color: #a32f3d;\n}\n\n.scout-batch-status[hidden] {\n  display: none;\n}\n\n.scout-batch-note {\n  margin: 6px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-batch-note[data-tone="warn"] {\n  color: #92631d;\n}\n\n.scout-batch-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-batch-toolbar .scout-button {\n  min-height: 30px;\n  padding: 5px 9px;\n  font-size: 11px;\n}\n\n.scout-batch-load-more {\n  width: 100%;\n  min-height: 34px;\n  margin-top: 6px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font: inherit;\n  font-size: 10px;\n}\n\n.scout-batch-load-more:hover {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-suggestions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-suggestion {\n  display: inline-flex;\n  min-height: 28px;\n  max-width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease;\n}\n\n.scout-suggestion:hover {\n  border-color: #bdc7c0;\n  background: var(--scout-bg);\n}\n\n.scout-suggestion:active {\n  transform: translateY(1px) scale(0.985);\n  background: var(--scout-accent-soft);\n}\n\n.scout-suggestion-title {\n  overflow: hidden;\n  max-width: 215px;\n  font-size: 11px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-suggestion-source {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 9px;\n}\n\n.scout-record-head {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-record-head .scout-section-title {\n  flex: 0 0 auto;\n  margin-bottom: 0;\n}\n\n.scout-record-context {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n}\n\n.scout-record-item {\n  min-width: 0;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-reselect {\n  display: inline-flex;\n  min-height: 24px;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-weight: 650;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-reselect:hover {\n  border-color: #b9caf6;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-reselect:active {\n  transform: scale(0.96);\n}\n\n.scout-reselect .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record:focus {\n  outline: none;\n}\n\n.scout-record-rating-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 0;\n}\n\n.scout-record-value {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-rating-options {\n  display: grid;\n  grid-template-columns: repeat(10, minmax(0, 1fr));\n  gap: 3px;\n  margin-top: 6px;\n}\n\n.scout-rating-option {\n  display: grid;\n  min-width: 0;\n  height: 29px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n  place-items: center;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-review {\n  flex: 1;\n  min-height: 112px;\n  margin-top: 10px;\n  padding: 10px 11px;\n  line-height: 1.65;\n  resize: vertical;\n}\n\n.scout-review-display {\n  position: relative;\n  display: block;\n  flex: 1;\n  min-height: 112px;\n  margin: 10px 0 0;\n  padding: 17px 16px 14px 28px;\n  border: 1px solid #d9e2dc;\n  border-left: 3px solid var(--scout-accent);\n  border-radius: 7px;\n  outline: 0;\n  background: linear-gradient(135deg, #f8faf8, #f2f5f2);\n  color: #26312c;\n  cursor: text;\n}\n\n.scout-review-display:hover,\n.scout-review-display:focus-visible {\n  border-color: #b9c9bf;\n  box-shadow: inset 0 0 0 1px rgb(37 99 235 / 8%);\n}\n\n.scout-review-display-mark {\n  position: absolute;\n  top: 1px;\n  left: 9px;\n  color: color-mix(in srgb, var(--scout-accent) 54%, white);\n  font-family: Georgia, "Songti SC", serif;\n  font-size: 32px;\n  line-height: 1;\n}\n\n.scout-review-display-text {\n  display: block;\n  overflow-wrap: anywhere;\n  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;\n  font-size: 15px;\n  font-weight: 500;\n  line-height: 1.72;\n  white-space: pre-wrap;\n}\n\n.scout-rating-option:hover:not(:disabled) {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-rating-option:active:not(:disabled) {\n  transform: scale(0.94);\n}\n\n.scout-rating-option.is-selected {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-rating-option:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-footer {\n  display: grid;\n  min-width: 0;\n  gap: 7px;\n  margin-top: 9px;\n}\n\n.scout-record-footer .scout-footer-status {\n  min-width: 0;\n  overflow: hidden;\n  padding: 4px 6px;\n  border-radius: 5px;\n  color: var(--scout-muted);\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="progress"] {\n  background: #edf3ff;\n  color: #2452a8;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="success"] {\n  background: #eaf7f1;\n  color: #126b4c;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="warning"] {\n  background: #fff7e7;\n  color: #805713;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="error"] {\n  background: #fff0f2;\n  color: #a32f3d;\n}\n\n.scout-record-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n}\n\n.scout-record-actions .scout-button {\n  min-height: 30px;\n  padding: 4px 8px;\n  font-size: 10px;\n}\n\n@media (max-width: 520px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n.scout-record-remote-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  margin-top: 9px;\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 650;\n  text-decoration: none;\n}\n\n.scout-record-remote-link:hover {\n  text-decoration: underline;\n}\n\n.scout-record-remote-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-duplicate-warning {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e6c77a;\n  border-radius: 7px;\n  background: #fffaf0;\n  color: #5f4917;\n}\n\n.scout-duplicate-warning[data-kind="existing"] {\n  border-color: #e49b5a;\n  background: #fff5e9;\n  box-shadow: 0 0 0 3px rgb(228 155 90 / 12%);\n}\n\n.scout-duplicate-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-duplicate-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-duplicate-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-duplicate-list {\n  display: grid;\n  gap: 6px;\n}\n\n.scout-duplicate-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #ead9ad;\n}\n\n.scout-duplicate-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-duplicate-copy strong,\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-duplicate-copy strong {\n  font-size: 10px;\n}\n\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  color: #80672e;\n  font-size: 9px;\n}\n\n.scout-duplicate-row code {\n  max-width: 110px;\n}\n\n.scout-duplicate-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-empty {\n  padding: 18px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-diagnostics {\n  margin-top: 12px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-diagnostics summary {\n  cursor: pointer;\n}\n\n.scout-diagnostics ul {\n  margin: 7px 0 0;\n  padding-left: 18px;\n}\n\n.scout-field {\n  display: grid;\n  gap: 5px;\n  margin-top: 10px;\n}\n\n.scout-field:first-child {\n  margin-top: 0;\n}\n\n.scout-field > span,\n.scout-range-label {\n  color: #3d4641;\n  font-size: 11px;\n  font-weight: 650;\n}\n\n.scout-field-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n\n.scout-switch {\n  display: flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 3px 0;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.scout-switch input {\n  position: relative;\n  width: 34px;\n  height: 19px;\n  flex: 0 0 auto;\n  appearance: none;\n  border: 1px solid #c6ccc8;\n  border-radius: 999px;\n  background: #dfe3df;\n  cursor: pointer;\n  transition: background 120ms ease;\n}\n\n.scout-switch input::after {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 13px;\n  height: 13px;\n  border-radius: 999px;\n  background: #fff;\n  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);\n  content: "";\n  transition: transform 120ms ease;\n}\n\n.scout-switch input:checked {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n}\n\n.scout-switch input:checked::after {\n  transform: translateX(15px);\n}\n\n.scout-range-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.scout-range-head output {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-range {\n  width: 100%;\n  margin: 5px 0 0;\n  accent-color: var(--scout-accent);\n}\n\n.scout-note {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-note[data-tone="good"] {\n  color: #116b49;\n}\n\n.scout-note[data-tone="bad"] {\n  color: #a13c1d;\n}\n\n.scout-onboarding {\n  margin: 10px 0 12px;\n  padding: 10px 11px;\n  border: 1px solid #cdd9f2;\n  border-radius: 7px;\n  background: #f4f7fd;\n}\n\n.scout-onboarding h4 {\n  margin: 0;\n  color: #26334c;\n  font-size: 11px;\n  font-weight: 750;\n}\n\n.scout-onboarding h4 + * {\n  margin-top: 7px;\n}\n\n.scout-onboarding h4:not(:first-child) {\n  margin-top: 11px;\n  padding-top: 10px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-repo-roles {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n\n.scout-repo-role {\n  display: grid;\n  min-width: 0;\n  gap: 3px;\n  padding: 8px;\n  border: 1px solid #d7e1f3;\n  border-radius: 6px;\n  background: #fff;\n}\n\n.scout-repo-role-own {\n  border-color: #bccef0;\n  background: #edf3ff;\n}\n\n.scout-repo-role-label {\n  color: #62708a;\n  font-size: 9px;\n  font-weight: 750;\n}\n\n.scout-repo-role strong {\n  overflow: hidden;\n  color: #25334d;\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-repo-role small {\n  color: #657187;\n  font-size: 9px;\n  line-height: 1.4;\n}\n\n.scout-onboarding ol {\n  margin: 7px 0 9px;\n  padding-left: 18px;\n  color: #4e5c72;\n  font-size: 10px;\n  line-height: 1.55;\n}\n\n.scout-onboarding-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-setup-checklist {\n  display: grid;\n  gap: 4px;\n  margin-top: 9px;\n  padding-top: 9px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-setup-step {\n  display: grid;\n  min-height: 25px;\n  grid-template-columns: 14px minmax(0, 1fr) auto;\n  gap: 6px;\n  align-items: center;\n  color: #4e5c72;\n  font-size: 10px;\n}\n\n.scout-setup-step .lucide {\n  width: 13px;\n  height: 13px;\n  color: #9aa5b8;\n}\n\n.scout-setup-state {\n  overflow: hidden;\n  max-width: 150px;\n  color: #7d879a;\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-setup-step[data-state="ready"] .lucide,\n.scout-setup-step[data-state="ready"] .scout-setup-state {\n  color: #16845b;\n}\n\n.scout-setup-step[data-state="bad"] .lucide,\n.scout-setup-step[data-state="bad"] .scout-setup-state {\n  color: #b33245;\n}\n\n.scout-setup-step[data-state="bad"] {\n  color: #913044;\n}\n\n.scout-setup-summary {\n  margin: 2px 0 0;\n  color: #52627d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n.scout-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-footer-status {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-footer-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: 6px;\n}\n\n.scout-toast {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  left: 10px;\n  display: grid;\n  max-height: min(190px, calc(100% - 20px));\n  grid-template-columns: 22px minmax(0, 1fr) 22px;\n  gap: 9px;\n  align-items: start;\n  overflow: auto;\n  padding: 10px;\n  border: 1px solid rgb(255 255 255 / 18%);\n  border-radius: 8px;\n  background: #17201b;\n  color: #fff;\n  font-size: 11px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);\n  animation: scout-toast-in 160ms ease-out;\n  z-index: 8;\n}\n\n.scout-toast::after {\n  position: absolute;\n  right: 0;\n  bottom: 0;\n  left: 0;\n  height: 2px;\n  background: currentColor;\n  content: "";\n  opacity: 0.42;\n  transform-origin: left;\n}\n\n.scout-toast[data-auto-dismiss="true"]::after {\n  animation: scout-toast-progress var(--scout-toast-duration) linear forwards;\n}\n\n.scout-toast[data-tone="success"] {\n  border-color: #2d9d76;\n  background: #0f3d2e;\n}\n\n.scout-toast[data-tone="warning"] {\n  border-color: #d8a441;\n  background: #49330f;\n}\n\n.scout-toast[data-tone="error"] {\n  border-color: #e16d78;\n  background: #4b1720;\n}\n\n.scout-toast[data-tone="progress"] {\n  border-color: #7295e5;\n  background: #142b55;\n}\n\n.scout-toast-icon {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  border-radius: 999px;\n  background: rgb(255 255 255 / 10%);\n  place-items: center;\n}\n\n.scout-toast-icon .lucide {\n  width: 15px;\n  height: 15px;\n  stroke-width: 2.25;\n}\n\n.scout-toast-copy {\n  min-width: 0;\n}\n\n.scout-toast-title,\n.scout-toast-message {\n  display: block;\n  overflow-wrap: anywhere;\n}\n\n.scout-toast-title {\n  margin: 0 0 2px;\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-toast-message {\n  margin: 0;\n  color: rgb(255 255 255 / 78%);\n  line-height: 1.55;\n  white-space: pre-wrap;\n}\n\n.scout-toast-close {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: rgb(255 255 255 / 70%);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-toast-close:hover {\n  background: rgb(255 255 255 / 12%);\n  color: #fff;\n}\n\n.scout-toast-close .lucide {\n  width: 13px;\n  height: 13px;\n}\n\n@keyframes scout-toast-in {\n  from {\n    opacity: 0;\n    transform: translateY(5px);\n  }\n\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@keyframes scout-toast-progress {\n  from {\n    transform: scaleX(1);\n  }\n\n  to {\n    transform: scaleX(0);\n  }\n}\n\n@media (max-width: 520px) {\n  .scout-root {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher[data-site-mode="passive"] {\n    right: 0;\n    bottom: 0;\n  }\n\n  .scout-panel {\n    right: 12px;\n    bottom: 64px;\n    left: 12px;\n    width: auto;\n    height: min(720px, calc(100vh - 84px));\n    min-width: 0;\n    max-height: calc(100vh - 84px);\n  }\n\n  .scout-resize-handle {\n    display: none;\n  }\n\n  .scout-settings-window {\n    width: calc(100vw - 24px);\n    max-height: calc(100vh - 24px);\n  }\n\n  .scout-repo-roles {\n    grid-template-columns: 1fr;\n  }\n\n  .scout-setup-state {\n    max-width: 120px;\n  }\n}\n\n@container scout-panel (max-width: 380px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n@media (prefers-color-scheme: dark) {\n  :host {\n    --scout-bg: #eef0ed;\n    --scout-panel: #ffffff;\n    --scout-ink: #161917;\n    --scout-muted: #66706a;\n    --scout-line: #dfe3df;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  * {\n    scroll-behavior: auto !important;\n    transition: none !important;\n    animation-duration: 0.01ms !important;\n    animation-iteration-count: 1 !important;\n  }\n}\n';
+  var panel_default = ':host {\n  all: initial;\n  --scout-bg: #f7f7f4;\n  --scout-panel: #ffffff;\n  --scout-ink: #161917;\n  --scout-muted: #66706a;\n  --scout-line: #dfe3df;\n  --scout-accent: #2563eb;\n  --scout-accent-soft: #e8efff;\n  --scout-good: #16845b;\n  --scout-warn: #b66a16;\n  --scout-bad: #c13c3c;\n  --scout-shadow: 0 18px 48px rgb(18 25 21 / 18%);\n  color: var(--scout-ink);\n  font-family:\n    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui,\n    sans-serif;\n  font-size: 14px;\n  line-height: 1.5;\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"],\n.scout-panel[data-page-kind="bilibili-follow"] {\n  --scout-accent: #e45886;\n  --scout-accent-soft: #fff0f5;\n  --scout-good: #be3e6a;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nbutton,\ninput,\nselect,\ntextarea {\n  font: inherit;\n}\n\nbutton {\n  color: inherit;\n  -webkit-tap-highlight-color: transparent;\n}\n\n.scout-root {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 2147483646;\n}\n\n.scout-launcher {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  display: grid;\n  width: 44px;\n  height: 44px;\n  padding: 0;\n  border: 1px solid rgb(255 255 255 / 22%);\n  border-radius: 9px;\n  background: #17201b;\n  color: #fff;\n  box-shadow: 0 8px 26px rgb(10 15 12 / 28%);\n  cursor: grab;\n  place-items: center;\n  touch-action: none;\n  user-select: none;\n  transition:\n    transform 140ms ease,\n    background 140ms ease,\n    width 140ms ease,\n    height 140ms ease,\n    border-radius 140ms ease;\n}\n\n.scout-launcher:hover {\n  background: #25312a;\n  transform: translateY(-1px);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"] {\n  border-color: rgb(255 255 255 / 42%);\n  background: #9f2f58;\n  box-shadow: 0 9px 28px rgb(133 31 70 / 34%);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"]:hover {\n  background: #b43a67;\n}\n\n.scout-launcher:active {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-launcher.is-dragging {\n  cursor: grabbing;\n  transform: none;\n  transition: none;\n}\n\n.scout-launcher-label {\n  display: none;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1;\n  writing-mode: vertical-rl;\n}\n\n.scout-launcher.is-side-docked {\n  display: flex;\n  width: 24px;\n  height: 64px;\n  flex-direction: column;\n  gap: 4px;\n  padding: 5px 2px;\n}\n\n.scout-launcher[data-site-mode="passive"] {\n  width: 21px;\n  height: 56px;\n  border-color: rgb(255 255 255 / 16%);\n  border-radius: 7px 0 0 7px;\n  opacity: 0.62;\n  transform: translateX(3px);\n}\n\n.scout-launcher[data-site-mode="passive"]:hover,\n.scout-launcher[data-site-mode="passive"]:focus-visible {\n  opacity: 1;\n  transform: translateX(0);\n}\n\n.scout-launcher.is-side-docked .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-label {\n  display: block;\n  font-size: 9px;\n}\n\n.scout-launcher.is-docked-left {\n  border-radius: 0 8px 8px 0;\n}\n\n.scout-launcher.is-docked-right {\n  border-radius: 8px 0 0 8px;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-dot {\n  top: 3px;\n  right: 2px;\n  width: 8px;\n  height: 8px;\n}\n\n.scout-root button:focus-visible,\n.scout-root input:focus-visible,\n.scout-root select:focus-visible,\n.scout-root textarea:focus-visible {\n  outline: 2px solid var(--scout-accent);\n  outline-offset: 2px;\n}\n\n.scout-launcher .lucide {\n  width: 21px;\n  height: 21px;\n}\n\n.scout-launcher-dot {\n  position: absolute;\n  top: -3px;\n  right: -3px;\n  width: 10px;\n  height: 10px;\n  border: 2px solid #fff;\n  border-radius: 999px;\n  background: var(--scout-muted);\n}\n\n.scout-launcher-dot[data-tone="good"] {\n  background: var(--scout-good);\n}\n\n.scout-launcher-dot[data-tone="warn"] {\n  background: var(--scout-warn);\n}\n\n.scout-launcher-dot[data-tone="bad"] {\n  background: var(--scout-bad);\n}\n\n.scout-panel {\n  position: fixed;\n  right: 20px;\n  bottom: 64px;\n  display: flex;\n  overflow: hidden;\n  width: min(420px, calc(100vw - 24px));\n  height: min(680px, calc(100vh - 96px));\n  min-width: 340px;\n  min-height: 420px;\n  max-width: calc(100vw - 24px);\n  max-height: calc(100vh - 24px);\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  container-name: scout-panel;\n  container-type: inline-size;\n}\n\n.scout-panel-header {\n  cursor: grab;\n  touch-action: none;\n}\n\n.scout-panel.is-dragging,\n.scout-panel.is-dragging .scout-panel-header {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.scout-panel.is-dragging .scout-panel-header {\n  background: var(--scout-bg);\n}\n\n.scout-panel.is-resizing,\n.scout-panel.is-resizing * {\n  cursor: nwse-resize !important;\n  user-select: none;\n}\n\n.scout-resize-handle {\n  position: absolute;\n  right: 2px;\n  bottom: 2px;\n  z-index: 5;\n  width: 25px;\n  height: 25px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  cursor: nwse-resize;\n  touch-action: none;\n}\n\n.scout-resize-handle::before,\n.scout-resize-handle::after {\n  position: absolute;\n  right: 5px;\n  bottom: 5px;\n  width: 10px;\n  height: 10px;\n  border-right: 2px solid #9aa39d;\n  border-bottom: 2px solid #9aa39d;\n  content: "";\n}\n\n.scout-resize-handle::after {\n  right: 9px;\n  bottom: 9px;\n  width: 5px;\n  height: 5px;\n  opacity: 0.55;\n}\n\n.scout-drag-indicator {\n  display: inline-grid;\n  width: 24px;\n  height: 30px;\n  flex: 0 0 auto;\n  color: #98a09b;\n  place-items: center;\n}\n\n.scout-drag-indicator .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-dock-button:hover {\n  color: var(--scout-accent);\n}\n\n.scout-settings-backdrop {\n  position: fixed;\n  z-index: 2147483645;\n  inset: 0;\n  background: rgb(12 18 14 / 24%);\n}\n\n.scout-cover-viewer {\n  position: fixed;\n  z-index: 2147483647;\n  display: grid;\n  padding: 28px;\n  background: rgb(7 11 9 / 88%);\n  cursor: zoom-out;\n  inset: 0;\n  place-items: center;\n}\n\n.scout-cover-viewer-image {\n  display: block;\n  width: auto;\n  max-width: min(92vw, 900px);\n  height: auto;\n  max-height: min(84vh, 1100px);\n  border: 1px solid rgb(255 255 255 / 24%);\n  border-radius: 10px;\n  object-fit: contain;\n  box-shadow: 0 30px 90px rgb(0 0 0 / 50%);\n  cursor: default;\n}\n\n.scout-cover-viewer-title {\n  position: absolute;\n  right: 28px;\n  bottom: 18px;\n  left: 28px;\n  margin: 0;\n  color: rgb(255 255 255 / 72%);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-cover-viewer-close {\n  position: absolute;\n  top: 18px;\n  right: 18px;\n  border-color: rgb(255 255 255 / 28%);\n  background: rgb(15 22 18 / 76%);\n  color: #fff;\n  cursor: pointer;\n}\n\n.scout-settings-window {\n  position: fixed;\n  top: 50%;\n  left: 50%;\n  z-index: 2147483647;\n  display: flex;\n  overflow: hidden;\n  width: min(430px, calc(100vw - 24px));\n  max-height: min(780px, calc(100vh - 48px));\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  transform: translate(-50%, -50%);\n}\n\n.scout-panel[hidden],\n.scout-settings-window[hidden],\n.scout-settings-backdrop[hidden],\n.scout-view[hidden],\n[hidden] {\n  display: none !important;\n}\n\n.scout-header {\n  display: flex;\n  min-height: 54px;\n  align-items: center;\n  gap: 10px;\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-brand-mark {\n  display: grid;\n  width: 30px;\n  height: 30px;\n  flex: 0 0 auto;\n  border-radius: 7px;\n  background: #17201b;\n  color: #fff;\n  place-items: center;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-brand-mark {\n  background: #9f2f58;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-section-title .lucide {\n  color: #c74574;\n}\n\n.scout-brand-mark .lucide {\n  width: 17px;\n  height: 17px;\n}\n\n.scout-brand {\n  min-width: 0;\n  flex: 1;\n}\n\n.scout-brand-title {\n  overflow: hidden;\n  margin: 0;\n  font-size: 14px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1.25;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-brand-state {\n  overflow: hidden;\n  margin: 2px 0 0;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-icon-button {\n  display: inline-grid;\n  width: 30px;\n  height: 30px;\n  padding: 0;\n  flex: 0 0 auto;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-icon-button:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-icon-button .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-body {\n  overflow: auto;\n  min-height: 0;\n  flex: 1;\n  overscroll-behavior: contain;\n}\n\n.scout-view {\n  padding: 14px;\n}\n\n.scout-result-head {\n  padding: 4px 2px 13px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-result-head.has-cover {\n  display: grid;\n  grid-template-columns: clamp(96px, 29%, 148px) minmax(0, 1fr);\n  gap: 14px;\n  align-items: start;\n}\n\n.scout-result-copy {\n  min-width: 0;\n}\n\n.scout-cover {\n  display: block;\n  overflow: hidden;\n  width: 100%;\n  padding: 0;\n  aspect-ratio: 3 / 4;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n  cursor: zoom-in;\n  box-shadow: 0 8px 20px rgb(19 28 23 / 12%);\n  transition:\n    transform 140ms ease,\n    box-shadow 140ms ease;\n}\n\n.scout-cover:hover:not(:disabled) {\n  transform: translateY(-1px);\n  box-shadow: 0 12px 26px rgb(19 28 23 / 18%);\n}\n\n.scout-cover-image {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-eyebrow {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 7px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n}\n\n.scout-confidence {\n  display: inline-flex;\n  align-items: center;\n  min-height: 19px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n}\n\n.scout-confidence[data-tone="good"] {\n  background: #e5f5ed;\n  color: #116b49;\n}\n\n.scout-confidence[data-tone="warn"] {\n  background: #fff1df;\n  color: #8a4c0a;\n}\n\n.scout-title {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 760;\n  letter-spacing: 0;\n  line-height: 1.2;\n  overflow-wrap: anywhere;\n}\n\n.scout-subtitle {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 12px;\n  overflow-wrap: anywhere;\n}\n\n.scout-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 12px;\n}\n\n.scout-button {\n  display: inline-flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 650;\n  text-decoration: none;\n  cursor: pointer;\n  transition:\n    transform 110ms ease,\n    border-color 110ms ease,\n    background 110ms ease,\n    box-shadow 110ms ease;\n}\n\n.scout-button:hover {\n  background: var(--scout-bg);\n}\n\n.scout-button:active:not(:disabled) {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-button.is-confirmed {\n  animation: scout-confirm 420ms ease;\n}\n\n.scout-button[data-variant="primary"] {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-button[data-variant="primary"]:hover {\n  background: #1d4fd0;\n}\n\n.scout-button:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-button .lucide {\n  width: 14px;\n  height: 14px;\n}\n\n.scout-spin {\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-button.is-loading .lucide {\n  animation: scout-spin 900ms linear infinite;\n}\n\n@keyframes scout-confirm {\n  0% {\n    box-shadow: 0 0 0 0 rgb(37 99 235 / 32%);\n  }\n\n  100% {\n    box-shadow: 0 0 0 8px rgb(37 99 235 / 0%);\n  }\n}\n\n@keyframes scout-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-search {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 12px;\n}\n\n.scout-search-field {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-search-field > .lucide {\n  position: absolute;\n  top: 50%;\n  left: 10px;\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.scout-search .scout-button {\n  flex-shrink: 0;\n  min-height: 34px;\n}\n\n.scout-search input,\n.scout-field input,\n.scout-field select,\n.scout-review {\n  width: 100%;\n  min-height: 34px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fff;\n  color: var(--scout-ink);\n}\n\n.scout-search input {\n  padding: 6px 9px 6px 32px;\n}\n\n.scout-field input,\n.scout-field select {\n  padding: 6px 9px;\n}\n\n.scout-field input::placeholder {\n  color: #929a95;\n}\n\n.scout-review {\n  min-height: 82px;\n  margin-top: 10px;\n  padding: 8px 9px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-review:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-evidence {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 9px;\n}\n\n.scout-evidence-item {\n  display: inline-flex;\n  min-height: 22px;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: var(--scout-bg);\n  color: #4e5752;\n  font-size: 10px;\n  font-weight: 650;\n}\n\n.scout-evidence-item .lucide {\n  width: 12px;\n  height: 12px;\n  color: var(--scout-muted);\n}\n\n.scout-section {\n  padding: 14px 0;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-section:first-child {\n  padding-top: 0;\n  border-top: 0;\n}\n\n.scout-section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0 0 10px;\n  font-size: 12px;\n  font-weight: 750;\n  letter-spacing: 0;\n}\n\n.scout-section-title .lucide {\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n}\n\n.scout-list {\n  display: grid;\n  gap: 0;\n  margin: 7px 0 0;\n}\n\n.scout-list-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 10px;\n  align-items: center;\n  padding: 8px 7px;\n  border: 0;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  background: transparent;\n  color: var(--scout-ink);\n  font: inherit;\n  text-align: left;\n  transition:\n    transform 100ms ease,\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-list-row:first-child {\n  border-top: 0;\n}\n\nbutton.scout-list-row {\n  cursor: pointer;\n}\n\nbutton.scout-list-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\nbutton.scout-list-row:active {\n  transform: scale(0.988);\n  background: var(--scout-accent-soft);\n}\n\n.scout-list-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #b9caf6;\n}\n\n.scout-list-copy {\n  min-width: 0;\n}\n\n.scout-list-title {\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-list-meta {\n  overflow: hidden;\n  margin-top: 2px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-score {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-row-tail {\n  display: inline-flex;\n  min-width: 48px;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 4px;\n}\n\n.scout-row-check {\n  display: inline-grid;\n  width: 17px;\n  height: 17px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  color: #fff;\n  opacity: 0;\n  place-items: center;\n  transform: scale(0.7);\n  transition:\n    opacity 120ms ease,\n    transform 120ms ease;\n}\n\n.scout-row-check .lucide {\n  width: 11px;\n  height: 11px;\n  stroke-width: 3;\n}\n\n.scout-list-row.is-selected .scout-row-check {\n  opacity: 1;\n  transform: scale(1);\n}\n\n.scout-batch-heading {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-batch-heading .scout-section-title {\n  min-width: 0;\n  margin-bottom: 0;\n}\n\n.scout-batch-heading .scout-section-title span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-summary {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress {\n  margin-top: 9px;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fafbfa;\n}\n\n.scout-batch-progress-copy {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  color: var(--scout-muted);\n  font-size: 10px;\n}\n\n.scout-batch-progress-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-progress-value {\n  flex: 0 0 auto;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress-bar {\n  position: relative;\n  overflow: hidden;\n  height: 4px;\n  margin-top: 7px;\n  border-radius: 999px;\n  background: #e7ebe8;\n}\n\n.scout-batch-progress-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--scout-accent);\n  transition: width 160ms ease;\n}\n\n.scout-batch-progress-bar[data-mode="indeterminate"]\n  .scout-batch-progress-fill {\n  width: 38%;\n  animation: scout-progress-indeterminate 1.15s ease-in-out infinite;\n}\n\n.scout-batch-list {\n  margin-top: 8px;\n}\n\n.scout-batch-skeleton {\n  display: grid;\n}\n\n.scout-batch-skeleton-row {\n  display: grid;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) 42px;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-batch-skeleton-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-skeleton-check,\n.scout-batch-skeleton-title,\n.scout-batch-skeleton-meta,\n.scout-batch-skeleton-tail {\n  display: block;\n  border-radius: 4px;\n  background: #e7ebe8;\n  animation: scout-skeleton-pulse 1.1s ease-in-out infinite alternate;\n}\n\n.scout-batch-skeleton-check {\n  width: 15px;\n  height: 15px;\n  border-radius: 4px;\n}\n\n.scout-batch-skeleton-copy {\n  display: grid;\n  gap: 5px;\n}\n\n.scout-batch-skeleton-title {\n  width: min(76%, 180px);\n  height: 9px;\n}\n\n.scout-batch-skeleton-meta {\n  width: min(48%, 120px);\n  height: 7px;\n}\n\n.scout-batch-skeleton-tail {\n  width: 40px;\n  height: 7px;\n}\n\n@keyframes scout-progress-indeterminate {\n  from {\n    transform: translateX(-105%);\n  }\n\n  to {\n    transform: translateX(270%);\n  }\n}\n\n@keyframes scout-skeleton-pulse {\n  from {\n    opacity: 0.5;\n  }\n\n  to {\n    opacity: 0.95;\n  }\n}\n\n.scout-batch-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) auto;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-batch-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\n.scout-batch-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #e1a7ba;\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-accent) 35%, white);\n}\n\n.scout-batch-row.is-unmatched {\n  cursor: default;\n  opacity: 0.62;\n}\n\n.scout-batch-checkbox {\n  width: 16px;\n  height: 16px;\n  margin: 0;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-batch-checkbox:disabled {\n  cursor: not-allowed;\n}\n\n.scout-batch-message {\n  margin: 0;\n  padding: 15px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-batch-status {\n  position: relative;\n  margin: 9px 0 0;\n  padding: 8px 9px 8px 26px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f6f8f6;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n\n.scout-batch-status::before {\n  position: absolute;\n  top: 9px;\n  left: 9px;\n  width: 9px;\n  height: 9px;\n  border: 2px solid currentColor;\n  border-radius: 999px;\n  content: "";\n}\n\n.scout-batch-status[data-tone="success"] {\n  border-color: #9ed4bf;\n  background: #eff9f4;\n  color: #126b4c;\n}\n\n.scout-batch-status[data-tone="progress"] {\n  border-color: #a9bee9;\n  background: #f0f5ff;\n  color: #2452a8;\n}\n\n.scout-batch-status[data-tone="progress"]::before {\n  border-color: #2452a8;\n  border-right-color: transparent;\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-batch-status[data-tone="warning"] {\n  border-color: #e4c477;\n  background: #fff9eb;\n  color: #7d5516;\n}\n\n.scout-batch-status[data-tone="error"] {\n  border-color: #e4a1a8;\n  background: #fff3f4;\n  color: #a32f3d;\n}\n\n.scout-batch-status[hidden] {\n  display: none;\n}\n\n.scout-batch-note {\n  margin: 6px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-batch-note[data-tone="warn"] {\n  color: #92631d;\n}\n\n.scout-batch-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-batch-toolbar .scout-button {\n  min-height: 30px;\n  padding: 5px 9px;\n  font-size: 11px;\n}\n\n.scout-batch-load-more {\n  width: 100%;\n  min-height: 34px;\n  margin-top: 6px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font: inherit;\n  font-size: 10px;\n}\n\n.scout-batch-load-more:hover {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-suggestions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-suggestion {\n  display: inline-flex;\n  min-height: 28px;\n  max-width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease;\n}\n\n.scout-suggestion:hover {\n  border-color: #bdc7c0;\n  background: var(--scout-bg);\n}\n\n.scout-suggestion:active {\n  transform: translateY(1px) scale(0.985);\n  background: var(--scout-accent-soft);\n}\n\n.scout-suggestion-title {\n  overflow: hidden;\n  max-width: 215px;\n  font-size: 11px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-suggestion-source {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 9px;\n}\n\n.scout-record-head {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-record-head .scout-section-title {\n  flex: 0 0 auto;\n  margin-bottom: 0;\n}\n\n.scout-record-context {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n}\n\n.scout-record-item {\n  min-width: 0;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-reselect {\n  display: inline-flex;\n  min-height: 24px;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-weight: 650;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-reselect:hover {\n  border-color: #b9caf6;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-reselect:active {\n  transform: scale(0.96);\n}\n\n.scout-reselect .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record:focus {\n  outline: none;\n}\n\n.scout-record-rating-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 0;\n}\n\n.scout-record-value {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-rating-options {\n  display: grid;\n  grid-template-columns: repeat(10, minmax(0, 1fr));\n  gap: 3px;\n  margin-top: 6px;\n}\n\n.scout-rating-option {\n  display: grid;\n  min-width: 0;\n  height: 29px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n  place-items: center;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-review {\n  flex: 1;\n  min-height: 112px;\n  margin-top: 10px;\n  padding: 10px 11px;\n  line-height: 1.65;\n  resize: vertical;\n}\n\n.scout-review-display {\n  position: relative;\n  display: block;\n  flex: 1;\n  min-height: 112px;\n  margin: 10px 0 0;\n  padding: 17px 16px 14px 28px;\n  border: 1px solid #d9e2dc;\n  border-left: 3px solid var(--scout-accent);\n  border-radius: 7px;\n  outline: 0;\n  background: linear-gradient(135deg, #f8faf8, #f2f5f2);\n  color: #26312c;\n  cursor: text;\n}\n\n.scout-review-display:hover,\n.scout-review-display:focus-visible {\n  border-color: #b9c9bf;\n  box-shadow: inset 0 0 0 1px rgb(37 99 235 / 8%);\n}\n\n.scout-review-display-mark {\n  position: absolute;\n  top: 1px;\n  left: 9px;\n  color: color-mix(in srgb, var(--scout-accent) 54%, white);\n  font-family: Georgia, "Songti SC", serif;\n  font-size: 32px;\n  line-height: 1;\n}\n\n.scout-review-display-text {\n  display: block;\n  overflow-wrap: anywhere;\n  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;\n  font-size: 15px;\n  font-weight: 500;\n  line-height: 1.72;\n  white-space: pre-wrap;\n}\n\n.scout-rating-option:hover:not(:disabled) {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-rating-option:active:not(:disabled) {\n  transform: scale(0.94);\n}\n\n.scout-rating-option.is-selected {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-rating-option:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-footer {\n  display: grid;\n  min-width: 0;\n  gap: 7px;\n  margin-top: 9px;\n}\n\n.scout-record-footer .scout-footer-status {\n  min-width: 0;\n  overflow: hidden;\n  padding: 4px 6px;\n  border-radius: 5px;\n  color: var(--scout-muted);\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="progress"] {\n  background: #edf3ff;\n  color: #2452a8;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="success"] {\n  background: #eaf7f1;\n  color: #126b4c;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="warning"] {\n  background: #fff7e7;\n  color: #805713;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="error"] {\n  background: #fff0f2;\n  color: #a32f3d;\n}\n\n.scout-record-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n}\n\n.scout-record-actions .scout-button {\n  min-height: 30px;\n  padding: 4px 8px;\n  font-size: 10px;\n}\n\n@media (max-width: 520px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n.scout-record-remote-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  margin-top: 9px;\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 650;\n  text-decoration: none;\n}\n\n.scout-record-remote-link:hover {\n  text-decoration: underline;\n}\n\n.scout-record-remote-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-duplicate-warning {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e6c77a;\n  border-radius: 7px;\n  background: #fffaf0;\n  color: #5f4917;\n}\n\n.scout-duplicate-warning[data-kind="existing"] {\n  border-color: #e49b5a;\n  background: #fff5e9;\n  box-shadow: 0 0 0 3px rgb(228 155 90 / 12%);\n}\n\n.scout-duplicate-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-duplicate-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-duplicate-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-duplicate-list {\n  display: grid;\n  gap: 6px;\n}\n\n.scout-duplicate-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #ead9ad;\n}\n\n.scout-duplicate-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-duplicate-copy strong,\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-duplicate-copy strong {\n  font-size: 10px;\n}\n\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  color: #80672e;\n  font-size: 9px;\n}\n\n.scout-duplicate-row code {\n  max-width: 110px;\n}\n\n.scout-duplicate-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-empty {\n  padding: 18px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-diagnostics {\n  margin-top: 12px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-diagnostics summary {\n  cursor: pointer;\n}\n\n.scout-diagnostics ul {\n  margin: 7px 0 0;\n  padding-left: 18px;\n}\n\n.scout-field {\n  display: grid;\n  gap: 5px;\n  margin-top: 10px;\n}\n\n.scout-field:first-child {\n  margin-top: 0;\n}\n\n.scout-field > span,\n.scout-range-label {\n  color: #3d4641;\n  font-size: 11px;\n  font-weight: 650;\n}\n\n.scout-field-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n\n.scout-switch {\n  display: flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 3px 0;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.scout-switch input {\n  position: relative;\n  width: 34px;\n  height: 19px;\n  flex: 0 0 auto;\n  appearance: none;\n  border: 1px solid #c6ccc8;\n  border-radius: 999px;\n  background: #dfe3df;\n  cursor: pointer;\n  transition: background 120ms ease;\n}\n\n.scout-switch input::after {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 13px;\n  height: 13px;\n  border-radius: 999px;\n  background: #fff;\n  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);\n  content: "";\n  transition: transform 120ms ease;\n}\n\n.scout-switch input:checked {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n}\n\n.scout-switch input:checked::after {\n  transform: translateX(15px);\n}\n\n.scout-range-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.scout-range-head output {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-range {\n  width: 100%;\n  margin: 5px 0 0;\n  accent-color: var(--scout-accent);\n}\n\n.scout-note {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-note[data-tone="good"] {\n  color: #116b49;\n}\n\n.scout-note[data-tone="bad"] {\n  color: #a13c1d;\n}\n\n.scout-onboarding {\n  margin: 10px 0 12px;\n  padding: 10px 11px;\n  border: 1px solid #cdd9f2;\n  border-radius: 7px;\n  background: #f4f7fd;\n}\n\n.scout-onboarding h4 {\n  margin: 0;\n  color: #26334c;\n  font-size: 11px;\n  font-weight: 750;\n}\n\n.scout-onboarding h4 + * {\n  margin-top: 7px;\n}\n\n.scout-onboarding h4:not(:first-child) {\n  margin-top: 11px;\n  padding-top: 10px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-repo-roles {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n\n.scout-repo-role {\n  display: grid;\n  min-width: 0;\n  gap: 3px;\n  padding: 8px;\n  border: 1px solid #d7e1f3;\n  border-radius: 6px;\n  background: #fff;\n}\n\n.scout-repo-role-own {\n  border-color: #bccef0;\n  background: #edf3ff;\n}\n\n.scout-repo-role-label {\n  color: #62708a;\n  font-size: 9px;\n  font-weight: 750;\n}\n\n.scout-repo-role strong {\n  overflow: hidden;\n  color: #25334d;\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-repo-role small {\n  color: #657187;\n  font-size: 9px;\n  line-height: 1.4;\n}\n\n.scout-onboarding ol {\n  margin: 7px 0 9px;\n  padding-left: 18px;\n  color: #4e5c72;\n  font-size: 10px;\n  line-height: 1.55;\n}\n\n.scout-onboarding-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-setup-checklist {\n  display: grid;\n  gap: 4px;\n  margin-top: 9px;\n  padding-top: 9px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-setup-step {\n  display: grid;\n  min-height: 25px;\n  grid-template-columns: 14px minmax(0, 1fr) auto;\n  gap: 6px;\n  align-items: center;\n  color: #4e5c72;\n  font-size: 10px;\n}\n\n.scout-setup-step .lucide {\n  width: 13px;\n  height: 13px;\n  color: #9aa5b8;\n}\n\n.scout-setup-state {\n  overflow: hidden;\n  max-width: 150px;\n  color: #7d879a;\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-setup-step[data-state="ready"] .lucide,\n.scout-setup-step[data-state="ready"] .scout-setup-state {\n  color: #16845b;\n}\n\n.scout-setup-step[data-state="bad"] .lucide,\n.scout-setup-step[data-state="bad"] .scout-setup-state {\n  color: #b33245;\n}\n\n.scout-setup-step[data-state="bad"] {\n  color: #913044;\n}\n\n.scout-setup-summary {\n  margin: 2px 0 0;\n  color: #52627d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n.scout-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-footer-status {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-footer-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: 6px;\n}\n\n.scout-toast {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  left: 10px;\n  display: grid;\n  max-height: min(190px, calc(100% - 20px));\n  grid-template-columns: 22px minmax(0, 1fr) 22px;\n  gap: 9px;\n  align-items: start;\n  overflow: auto;\n  padding: 10px;\n  border: 1px solid rgb(255 255 255 / 18%);\n  border-radius: 8px;\n  background: #17201b;\n  color: #fff;\n  font-size: 11px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);\n  animation: scout-toast-in 160ms ease-out;\n  z-index: 8;\n}\n\n.scout-toast::after {\n  position: absolute;\n  right: 0;\n  bottom: 0;\n  left: 0;\n  height: 2px;\n  background: currentColor;\n  content: "";\n  opacity: 0.42;\n  transform-origin: left;\n}\n\n.scout-toast[data-auto-dismiss="true"]::after {\n  animation: scout-toast-progress var(--scout-toast-duration) linear forwards;\n}\n\n.scout-toast[data-tone="success"] {\n  border-color: #2d9d76;\n  background: #0f3d2e;\n}\n\n.scout-toast[data-tone="warning"] {\n  border-color: #d8a441;\n  background: #49330f;\n}\n\n.scout-toast[data-tone="error"] {\n  border-color: #e16d78;\n  background: #4b1720;\n}\n\n.scout-toast[data-tone="progress"] {\n  border-color: #7295e5;\n  background: #142b55;\n}\n\n.scout-toast-icon {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  border-radius: 999px;\n  background: rgb(255 255 255 / 10%);\n  place-items: center;\n}\n\n.scout-toast-icon .lucide {\n  width: 15px;\n  height: 15px;\n  stroke-width: 2.25;\n}\n\n.scout-toast-copy {\n  min-width: 0;\n}\n\n.scout-toast-title,\n.scout-toast-message {\n  display: block;\n  overflow-wrap: anywhere;\n}\n\n.scout-toast-title {\n  margin: 0 0 2px;\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-toast-message {\n  margin: 0;\n  color: rgb(255 255 255 / 78%);\n  line-height: 1.55;\n  white-space: pre-wrap;\n}\n\n.scout-toast-close {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: rgb(255 255 255 / 70%);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-toast-close:hover {\n  background: rgb(255 255 255 / 12%);\n  color: #fff;\n}\n\n.scout-toast-close .lucide {\n  width: 13px;\n  height: 13px;\n}\n\n@keyframes scout-toast-in {\n  from {\n    opacity: 0;\n    transform: translateY(5px);\n  }\n\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@keyframes scout-toast-progress {\n  from {\n    transform: scaleX(1);\n  }\n\n  to {\n    transform: scaleX(0);\n  }\n}\n\n@media (max-width: 520px) {\n  .scout-root {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher[data-site-mode="passive"] {\n    right: 0;\n    bottom: 0;\n  }\n\n  .scout-panel {\n    right: 12px;\n    bottom: 64px;\n    left: 12px;\n    width: auto;\n    height: min(720px, calc(100vh - 84px));\n    min-width: 0;\n    max-height: calc(100vh - 84px);\n  }\n\n  .scout-resize-handle {\n    display: none;\n  }\n\n  .scout-settings-window {\n    width: calc(100vw - 24px);\n    max-height: calc(100vh - 24px);\n  }\n\n  .scout-repo-roles {\n    grid-template-columns: 1fr;\n  }\n\n  .scout-setup-state {\n    max-width: 120px;\n  }\n}\n\n@container scout-panel (max-width: 380px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n@media (prefers-color-scheme: dark) {\n  :host {\n    --scout-bg: #eef0ed;\n    --scout-panel: #ffffff;\n    --scout-ink: #161917;\n    --scout-muted: #66706a;\n    --scout-line: #dfe3df;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  * {\n    scroll-behavior: auto !important;\n    transition: none !important;\n    animation-duration: 0.01ms !important;\n    animation-iteration-count: 1 !important;\n  }\n}\n\n.scout-mode-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-mode-switch {\n  display: inline-grid;\n  grid-template-columns: repeat(2, minmax(0, auto));\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f1f5f9;\n  gap: 2px;\n}\n\n.scout-mode-option {\n  min-height: 25px;\n  padding: 2px 10px;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 11px;\n  font-weight: 600;\n  transition:\n    background 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-mode-option.is-selected {\n  background: #fff;\n  color: var(--scout-ink);\n  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);\n}\n\n.scout-mode-option[data-mode="watching"].is-selected {\n  color: #0f766e;\n}\n\n.scout-mode-option:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-mode-hint {\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-mode-hint[data-tone="watching"] {\n  color: #0f766e;\n  font-weight: 600;\n}\n\n.scout-mode-hint[data-tone="locked"] {\n  color: #b45309;\n}\n\n.scout-watching-banner {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 8px;\n  padding: 7px 9px;\n  border: 1px solid #99f6e4;\n  border-radius: 6px;\n  background: #f0fdfa;\n  color: #115e59;\n  font-size: 11px;\n}\n\n.scout-watching-banner[hidden] {\n  display: none;\n}\n\n.scout-watching-banner-copy {\n  display: inline-flex;\n  min-width: 0;\n  align-items: center;\n  gap: 6px;\n  font-weight: 600;\n}\n\n.scout-watching-banner-copy .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n  color: #0f766e;\n}\n\n.scout-watching-banner-text {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-quick-archive {\n  min-height: 26px;\n  flex: 0 0 auto;\n  padding: 3px 9px;\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n  font-size: 11px;\n}\n\n.scout-quick-archive:hover:not(:disabled) {\n  border-color: #115e59;\n  background: #115e59;\n  color: #fff;\n}\n\n.scout-episode-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 8px;\n  padding: 6px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f8fafc;\n}\n\n.scout-episode-row[hidden] {\n  display: none;\n}\n\n.scout-episode-meta {\n  display: flex;\n  align-items: baseline;\n  gap: 8px;\n  min-width: 0;\n}\n\n.scout-episode-stepper {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex: 0 0 auto;\n}\n\n.scout-episode-step {\n  display: grid;\n  width: 26px;\n  height: 26px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-episode-step:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-step:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-step .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-episode-input {\n  width: 62px;\n  height: 26px;\n  padding: 0 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.scout-episode-input:focus {\n  outline: none;\n  border-color: #0f766e;\n  box-shadow: 0 0 0 2px rgb(15 118 110 / 15%);\n}\n\n.scout-episode-input[aria-invalid="true"] {\n  border-color: var(--scout-bad);\n}\n';
 
   // src/ui/panel.js
   var TYPE_LABELS = {
@@ -6626,7 +7210,7 @@ Source: Bilibili follow page in Tampermonkey`,
   }
   function hasRecordContent(record) {
     const rating = record?.rating;
-    return rating !== null && rating !== "" && Number.isFinite(Number(rating)) && Number(rating) >= 0 || Boolean(String(record?.review ?? "").trim());
+    return rating !== null && rating !== void 0 && rating !== "" && Number.isFinite(Number(rating)) && Number(rating) >= 0 || Boolean(String(record?.review ?? "").trim()) || sanitizeWatchedEpisode(record?.watchedEpisode, null) !== null;
   }
   function formatRecordTime(value) {
     const timestamp2 = Date.parse(String(value ?? ""));
@@ -6702,6 +7286,12 @@ Source: Bilibili follow page in Tampermonkey`,
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       this.recordRating = null;
+      this.recordMode = WATCH_MODES.ARCHIVED;
+      this.recordModeSource = "auto";
+      this.recordInferredMode = WATCH_MODES.ARCHIVED;
+      this.recordInferredReason = "";
+      this.recordWatchedEpisode = null;
+      this.recordRemoteSource = null;
       this.recordDirty = false;
       this.recordRemoteRecord = null;
       this.pendingGithubSave = null;
@@ -7376,6 +7966,138 @@ Source: Bilibili follow page in Tampermonkey`,
         },
         [icon(Search), "重新选择"]
       );
+      this.modeArchivedButton = element(
+        "button",
+        {
+          className: "scout-mode-option is-selected",
+          dataset: { mode: WATCH_MODES.ARCHIVED },
+          attrs: {
+            type: "button",
+            role: "radio",
+            "aria-checked": "true"
+          },
+          on: { click: () => this.selectWatchMode(WATCH_MODES.ARCHIVED) }
+        },
+        ["追完归档"]
+      );
+      this.modeWatchingButton = element(
+        "button",
+        {
+          className: "scout-mode-option",
+          dataset: { mode: WATCH_MODES.WATCHING },
+          attrs: {
+            type: "button",
+            role: "radio",
+            "aria-checked": "false"
+          },
+          on: { click: () => this.selectWatchMode(WATCH_MODES.WATCHING) }
+        },
+        ["正在追"]
+      );
+      this.recordModeHint = element("span", {
+        className: "scout-mode-hint",
+        text: ""
+      });
+      this.recordModeBar = element("div", { className: "scout-mode-bar" }, [
+        element(
+          "div",
+          {
+            className: "scout-mode-switch",
+            attrs: {
+              role: "radiogroup",
+              "aria-label": "记录状态"
+            }
+          },
+          [this.modeArchivedButton, this.modeWatchingButton]
+        ),
+        this.recordModeHint
+      ]);
+      this.watchingBannerText = element("span", {
+        className: "scout-watching-banner-text",
+        text: "当前正在追"
+      });
+      this.quickArchiveButton = button(
+        "追完归档",
+        Archive,
+        () => this.quickArchiveWatchingRecord()
+      );
+      this.quickArchiveButton.classList.add("scout-quick-archive");
+      this.watchingBanner = element(
+        "div",
+        {
+          className: "scout-watching-banner",
+          attrs: { hidden: "" }
+        },
+        [
+          element("div", { className: "scout-watching-banner-copy" }, [
+            icon(Tv),
+            this.watchingBannerText
+          ]),
+          this.quickArchiveButton
+        ]
+      );
+      this.episodeValue = element("span", {
+        className: "scout-record-value",
+        text: "未记录"
+      });
+      this.episodeDecButton = element(
+        "button",
+        {
+          className: "scout-episode-step",
+          attrs: {
+            type: "button",
+            "aria-label": "减少一集"
+          },
+          on: { click: () => this.stepWatchedEpisode(-1) }
+        },
+        [icon(Minus)]
+      );
+      this.episodeIncButton = element(
+        "button",
+        {
+          className: "scout-episode-step",
+          attrs: {
+            type: "button",
+            "aria-label": "增加一集"
+          },
+          on: { click: () => this.stepWatchedEpisode(1) }
+        },
+        [icon(Plus)]
+      );
+      this.episodeInput = element("input", {
+        className: "scout-episode-input",
+        name: "personal.watchedEpisode",
+        attrs: {
+          type: "number",
+          inputmode: "numeric",
+          min: "0",
+          max: String(MAX_WATCHED_EPISODE),
+          step: "1",
+          placeholder: "集数",
+          "aria-label": "追到集数"
+        },
+        on: {
+          input: () => this.handleEpisodeInput()
+        }
+      });
+      this.episodeRow = element(
+        "div",
+        {
+          className: "scout-episode-row",
+          attrs: { hidden: "" }
+        },
+        [
+          element("div", { className: "scout-episode-meta" }, [
+            element("span", { className: "scout-range-label", text: "追到集数" }),
+            this.episodeValue
+          ]),
+          element("div", { className: "scout-episode-stepper" }, [
+            this.episodeDecButton,
+            this.episodeInput,
+            this.episodeIncButton
+          ])
+        ]
+      );
       this.recordRatingValue = element("span", {
         className: "scout-record-value",
         text: "未评分"
@@ -7558,6 +8280,9 @@ Source: Bilibili follow page in Tampermonkey`,
               this.reselectButton
             ])
           ]),
+          this.recordModeBar,
+          this.watchingBanner,
+          this.episodeRow,
           element("div", { className: "scout-record-rating-head" }, [
             element("span", { className: "scout-range-label", text: "我的评分" }),
             this.recordRatingValue
@@ -8283,7 +9008,13 @@ Source: Bilibili follow page in Tampermonkey`,
       this.onSettingsSaved?.(settings, previous);
       this.recordLoadRequestId += 1;
       this.recordRemoteRecord = null;
+      this.recordRemoteSource = null;
+      if (this.recordModeSource === "remote") {
+        this.recordMode = this.recordInferredMode;
+        this.recordModeSource = "auto";
+      }
       this.setRecordRemoteLink(null);
+      this.syncRecordWatchState();
       this.syncRecordGithubState();
       if (this.currentResult?.context?.pageKind === "bilibili-follow" && this.batchSection) {
         this.renderBatchCards();
@@ -8802,6 +9533,176 @@ Source: Bilibili follow page in Tampermonkey`,
     activeRecognitionDraftPageUrl() {
       return this.recognitionDraftPageUrl || location.href;
     }
+    effectiveRemoteSource() {
+      if (this.recordRemoteRecord?.source) {
+        return normalizeWatchMode(
+          this.recordRemoteRecord.source,
+          WATCH_MODES.ARCHIVED
+        );
+      }
+      if (this.recordRemoteRecord?.id) {
+        return this.recordRemoteRecord.path === WATCHING_JSONL_PATH ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED;
+      }
+      return this.recordRemoteSource;
+    }
+    isLockedArchived() {
+      return this.effectiveRemoteSource() === WATCH_MODES.ARCHIVED;
+    }
+    isKnownWatching() {
+      return this.effectiveRemoteSource() === WATCH_MODES.WATCHING;
+    }
+    currentWatchingRecordId() {
+      if (this.recordRemoteRecord?.id && this.isKnownWatching()) {
+        return String(this.recordRemoteRecord.id);
+      }
+      return null;
+    }
+    inferRecordWatchMode(item) {
+      const inferred = inferWatchMode(item);
+      this.recordInferredMode = inferred.mode;
+      this.recordInferredReason = inferred.reason;
+      return inferred;
+    }
+    selectWatchMode(nextMode) {
+      const normalized = normalizeWatchMode(nextMode, null);
+      if (!this.recordItem || this.busy || this.recordSaving || !normalized) {
+        return;
+      }
+      if (normalized === WATCH_MODES.WATCHING && this.isLockedArchived()) {
+        this.syncRecordWatchState();
+        this.syncRecordGithubState();
+        this.showToast("这部番剧已在已评分档案库中，无法切换为正在追。", {
+          tone: "warning"
+        });
+        return;
+      }
+      if (this.recordMode === normalized && this.recordModeSource === "manual") {
+        return;
+      }
+      this.recordMode = normalized;
+      this.recordModeSource = "manual";
+      this.enterRecordFocusMode();
+      this.recordDirty = true;
+      this.clearDuplicateWarning();
+      this.setRecordStatus("正在缓存本机草稿", "progress");
+      this.syncRecordWatchState();
+      this.syncRecordGithubState();
+      this.scheduleRecognitionDraftSave();
+    }
+    stepWatchedEpisode(delta) {
+      if (!this.recordItem || this.busy || this.recordSaving) {
+        return;
+      }
+      let current = this.recordWatchedEpisode;
+      const raw = this.episodeInput?.value?.trim() ?? "";
+      if (raw) {
+        try {
+          current = parseWatchedEpisodeInput(raw);
+        } catch {
+        }
+      }
+      const next = current === null ? delta > 0 ? 1 : 0 : clampNumber2(current + delta, 0, MAX_WATCHED_EPISODE);
+      this.recordWatchedEpisode = next;
+      this.episodeInput.value = String(next);
+      this.enterRecordFocusMode();
+      this.recordDirty = true;
+      this.clearDuplicateWarning();
+      this.setRecordStatus("正在缓存本机草稿", "progress");
+      this.syncRecordWatchState();
+      this.syncRecordGithubState();
+      this.scheduleRecognitionDraftSave();
+    }
+    handleEpisodeInput() {
+      if (!this.recordItem || this.recordSaving) {
+        return;
+      }
+      const raw = this.episodeInput.value.trim();
+      if (!raw) {
+        this.recordWatchedEpisode = null;
+      } else {
+        try {
+          this.recordWatchedEpisode = parseWatchedEpisodeInput(raw);
+        } catch {
+        }
+      }
+      this.enterRecordFocusMode();
+      this.recordDirty = true;
+      this.clearDuplicateWarning();
+      this.setRecordStatus("正在缓存本机草稿", "progress");
+      this.syncRecordWatchState({ preserveInput: true });
+      this.syncRecordGithubState();
+      this.scheduleRecognitionDraftSave();
+    }
+    async quickArchiveWatchingRecord() {
+      if (!this.recordItem?.id || this.busy || this.recordSaving) {
+        return;
+      }
+      this.recordMode = WATCH_MODES.ARCHIVED;
+      this.recordModeSource = "manual";
+      this.clearDuplicateWarning();
+      this.syncRecordWatchState();
+      this.syncRecordGithubState();
+      await this.savePersonalRecord({ forceArchive: true });
+    }
+    syncRecordWatchState(options = {}) {
+      if (!this.modeArchivedButton || !this.modeWatchingButton) {
+        return;
+      }
+      const lockedArchived = this.isLockedArchived();
+      const knownWatching = this.isKnownWatching();
+      if (lockedArchived) {
+        this.recordMode = WATCH_MODES.ARCHIVED;
+      }
+      const isWatching = this.recordMode === WATCH_MODES.WATCHING;
+      this.modeArchivedButton.classList.toggle("is-selected", !isWatching);
+      this.modeArchivedButton.setAttribute(
+        "aria-checked",
+        !isWatching ? "true" : "false"
+      );
+      this.modeWatchingButton.classList.toggle("is-selected", isWatching);
+      this.modeWatchingButton.setAttribute(
+        "aria-checked",
+        isWatching ? "true" : "false"
+      );
+      if (lockedArchived) {
+        const existing = this.recordRemoteRecord?.record;
+        this.recordModeHint.textContent = hasNumericRating(existing) ? `已在档案库（${existing.rating}/10），已锁定` : "已在档案库中，已锁定归档";
+        this.recordModeHint.dataset.tone = "locked";
+      } else if (knownWatching) {
+        this.recordModeHint.textContent = isWatching ? this.recordRemoteRecord ? "仓库中 · 正在追" : "缓存记录 · 正在追" : "保存后将移出正在追并归档";
+        this.recordModeHint.dataset.tone = "watching";
+      } else if (this.recordModeSource === "manual") {
+        this.recordModeHint.textContent = "已手动切换";
+        this.recordModeHint.dataset.tone = "manual";
+      } else {
+        this.recordModeHint.textContent = this.recordInferredReason ? `自动判定 · ${this.recordInferredReason}` : "自动判定";
+        this.recordModeHint.dataset.tone = "auto";
+      }
+      const showBanner = Boolean(this.recordItem?.id && knownWatching);
+      this.watchingBanner.hidden = !showBanner;
+      if (showBanner) {
+        const episode = this.recordRemoteRecord?.record?.watchedEpisode ?? this.recordWatchedEpisode;
+        const prefix = this.recordRemoteRecord ? "当前正在追" : "缓存显示正在追";
+        this.watchingBannerText.textContent = sanitizeWatchedEpisode(episode, null) !== null ? `${prefix} · ${formatWatchedEpisode(episode)}` : prefix;
+      }
+      this.episodeRow.hidden = !isWatching;
+      if (!options.preserveInput) {
+        this.episodeInput.value = this.recordWatchedEpisode === null ? "" : String(this.recordWatchedEpisode);
+        this.episodeValue.textContent = formatWatchedEpisode(
+          this.recordWatchedEpisode
+        );
+        this.episodeInput.removeAttribute("aria-invalid");
+      } else {
+        try {
+          const parsed = parseWatchedEpisodeInput(this.episodeInput.value);
+          this.episodeValue.textContent = formatWatchedEpisode(parsed);
+          this.episodeInput.removeAttribute("aria-invalid");
+        } catch {
+          this.episodeValue.textContent = `请输入 0-${MAX_WATCHED_EPISODE} 整数`;
+          this.episodeInput.setAttribute("aria-invalid", "true");
+        }
+      }
+    }
     persistRecognitionDraft(options = {}) {
       const item = this.recordItem;
       if (!item?.id) {
@@ -8809,7 +9710,11 @@ Source: Bilibili follow page in Tampermonkey`,
       }
       const record = {
         rating: this.recordRating,
-        review: this.reviewInput.value
+        review: this.reviewInput.value,
+        mode: this.recordMode,
+        modeSource: this.recordModeSource,
+        watchedEpisode: this.recordWatchedEpisode,
+        remoteSource: this.effectiveRemoteSource()
       };
       const saved = this.personalRecordStore?.save(item.id, record);
       const draft = this.recognitionCache?.save(
@@ -8843,11 +9748,27 @@ Source: Bilibili follow page in Tampermonkey`,
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       this.recordRating = null;
+      this.recordWatchedEpisode = null;
       this.reviewInput.value = "";
       this.renderRecordReview();
       this.recordDirty = false;
+      if (this.recordRemoteRecord) {
+        const source = normalizeWatchMode(
+          this.recordRemoteRecord.source,
+          this.recordRemoteRecord.path === WATCHING_JSONL_PATH ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED
+        );
+        this.recordRemoteSource = source;
+        this.recordMode = source;
+        this.recordModeSource = "remote";
+      } else {
+        this.recordRemoteSource = null;
+        this.recordMode = this.recordInferredMode;
+        this.recordModeSource = "auto";
+      }
       this.clearDuplicateWarning();
       this.syncRecordRating();
+      this.syncRecordWatchState();
+      this.syncRecordGithubState();
       this.setRecordStatus("本机草稿已清除");
       this.showToast("已清除当前番剧的本机草稿");
     }
@@ -8934,12 +9855,31 @@ Source: Bilibili follow page in Tampermonkey`,
         const cachedDraft = item?.id ? this.recognitionCache?.get(this.activeRecognitionDraftPageUrl()) : null;
         const matchingDraft = cachedDraft?.item?.id === item?.id ? cachedDraft : null;
         const record = matchingDraft ?? (item?.id ? this.personalRecordStore?.get(item.id) : null);
+        const inferred = this.inferRecordWatchMode(item);
+        this.recordRemoteSource = normalizeWatchMode(record?.remoteSource, null);
+        if (this.recordRemoteSource === WATCH_MODES.ARCHIVED) {
+          this.recordMode = WATCH_MODES.ARCHIVED;
+          this.recordModeSource = "remote";
+        } else if (normalizeWatchMode(record?.mode, null)) {
+          this.recordMode = record.mode;
+          this.recordModeSource = record.modeSource || (this.recordRemoteSource ? "remote" : "manual");
+        } else if (this.recordRemoteSource === WATCH_MODES.WATCHING) {
+          this.recordMode = WATCH_MODES.WATCHING;
+          this.recordModeSource = "remote";
+        } else {
+          this.recordMode = inferred.mode;
+          this.recordModeSource = "auto";
+        }
+        this.recordWatchedEpisode = sanitizeWatchedEpisode(
+          record?.watchedEpisode,
+          null
+        );
         this.recordRating = record?.rating ?? null;
         this.recordDirty = false;
         this.reviewInput.value = record?.review ?? "";
         this.renderRecordReview();
         this.setRecordStatus(
-          matchingDraft ? this.recognitionDraftCrossPage ? "已载入最近未提交草稿" : "已恢复本机未同步草稿" : record?.rating || record?.review ? "已载入本地草稿" : "尚未填写",
+          matchingDraft ? this.recognitionDraftCrossPage ? "已载入最近未提交草稿" : "已恢复本机未同步草稿" : hasRecordContent(record) || this.recordRemoteSource === WATCH_MODES.WATCHING ? this.recordRemoteSource === WATCH_MODES.WATCHING ? "已载入缓存的在追记录" : "已载入本地草稿" : "尚未填写",
           matchingDraft ? "warning" : ""
         );
         if (item?.id && !matchingDraft) {
@@ -8950,7 +9890,11 @@ Source: Bilibili follow page in Tampermonkey`,
               selectedResult: this.selectedResult?.item?.id === item.id ? this.selectedResult : null,
               recognitionResult: this.currentResult,
               rating: record?.rating ?? null,
-              review: record?.review ?? ""
+              review: record?.review ?? "",
+              mode: this.recordMode,
+              modeSource: this.recordModeSource,
+              watchedEpisode: this.recordWatchedEpisode,
+              remoteSource: this.recordRemoteSource
             }
           );
         }
@@ -8968,6 +9912,7 @@ Source: Bilibili follow page in Tampermonkey`,
         );
       }
       this.syncRecordRating();
+      this.syncRecordWatchState();
       this.syncRecordGithubState();
       if (itemChanged && enabled && this.githubRecordConfig(this.settingsStore.get())) {
         this.loadRemoteRecordForCurrentItem();
@@ -8984,7 +9929,8 @@ Source: Bilibili follow page in Tampermonkey`,
             this.settingsStore.get().github.repositoryUrl
           );
           const branch = (this.settingsStore.get().github.branch || "main").split("/").map(encodeURIComponent).join("/");
-          href = `${repository.webUrl}/blob/${branch}/data/anime.jsonl`;
+          const fallbackPath = remoteRecord?.source === WATCH_MODES.WATCHING || remoteRecord?.path === WATCHING_JSONL_PATH ? WATCHING_JSONL_PATH : ANIME_JSONL_PATH;
+          href = `${repository.webUrl}/blob/${branch}/${fallbackPath}`;
         } catch {
           href = "";
         }
@@ -9006,11 +9952,37 @@ Source: Bilibili follow page in Tampermonkey`,
       const configured = Boolean(this.githubRecordConfig(settings));
       const writable = configured && Boolean(String(settings.github.token ?? "").trim());
       const enabled = Boolean(this.recordItem?.id && this.personalRecordStore);
-      this.saveRecordButtonTextNode.textContent = writable ? "同步到 GitHub" : "保存草稿";
+      const lockedArchived = this.isLockedArchived();
+      const knownWatching = this.isKnownWatching();
+      const isWatching = !lockedArchived && this.recordMode === WATCH_MODES.WATCHING;
+      if (!writable) {
+        this.saveRecordButtonTextNode.textContent = "保存草稿";
+      } else if (isWatching) {
+        this.saveRecordButtonTextNode.textContent = knownWatching ? "更新追番进度" : "加入正在追";
+      } else if (knownWatching) {
+        this.saveRecordButtonTextNode.textContent = "归档到已评分";
+      } else {
+        this.saveRecordButtonTextNode.textContent = "同步到 GitHub";
+      }
       this.reviewInput.disabled = !enabled || this.recordSaving;
       this.saveRecordButton.disabled = !enabled || this.recordSaving;
       if (this.clearRecordButton) {
         this.clearRecordButton.disabled = !enabled || this.recordSaving;
+      }
+      if (this.modeArchivedButton) {
+        this.modeArchivedButton.disabled = !enabled || this.recordSaving;
+      }
+      if (this.modeWatchingButton) {
+        this.modeWatchingButton.disabled = !enabled || this.recordSaving || lockedArchived;
+        this.modeWatchingButton.title = lockedArchived ? "该番剧已在已评分档案库中，无法加入正在追" : "";
+      }
+      if (this.episodeInput) {
+        this.episodeInput.disabled = !enabled || this.recordSaving;
+        this.episodeDecButton.disabled = !enabled || this.recordSaving || this.recordWatchedEpisode !== null && this.recordWatchedEpisode <= 0;
+        this.episodeIncButton.disabled = !enabled || this.recordSaving || this.recordWatchedEpisode !== null && this.recordWatchedEpisode >= MAX_WATCHED_EPISODE;
+      }
+      if (this.quickArchiveButton) {
+        this.quickArchiveButton.disabled = !enabled || this.recordSaving || !knownWatching;
       }
       for (const ratingButton of this.ratingButtons) {
         ratingButton.disabled = !enabled || this.recordSaving;
@@ -9021,7 +9993,11 @@ Source: Bilibili follow page in Tampermonkey`,
       if (this.confirmDuplicateButton) {
         this.confirmDuplicateButton.disabled = this.recordSaving;
       }
-      if (writable) {
+      if (writable && isWatching) {
+        this.recordNote.textContent = "在追记录（含评分与追到集数）会写入 data/watching.jsonl，不影响已评分档案。";
+      } else if (writable && knownWatching) {
+        this.recordNote.textContent = "点击归档会把当前评分与短评写入 data/anime.jsonl，并自动移出正在追列表。";
+      } else if (writable) {
         this.recordNote.textContent = "评分和短评会自动缓存到本机；点击同步后才会写入 GitHub，失败时缓存保留。";
       } else if (configured) {
         this.recordNote.textContent = "评分和短评会自动缓存到本机。仓库已配置但缺少 Token，请在扩展设置中补充。";
@@ -9029,9 +10005,14 @@ Source: Bilibili follow page in Tampermonkey`,
         this.recordNote.textContent = "评分和短评会自动缓存到本机；在扩展设置中连接 GitHub 后可同步。";
       }
     }
-    applyRemoteRecord(record) {
+    applyRemoteRecord(record, source = WATCH_MODES.ARCHIVED) {
+      const normalizedSource = normalizeWatchMode(source, WATCH_MODES.ARCHIVED);
       const rating = Number(record?.rating);
-      this.recordRating = record?.rating !== null && record?.rating !== "" && Number.isFinite(rating) && rating >= 0 && rating <= 10 ? Math.round(rating * 10) / 10 : null;
+      this.recordRating = record?.rating !== null && record?.rating !== void 0 && record?.rating !== "" && Number.isFinite(rating) && rating >= 0 && rating <= 10 ? Math.round(rating * 10) / 10 : null;
+      this.recordRemoteSource = normalizedSource;
+      this.recordMode = normalizedSource;
+      this.recordModeSource = "remote";
+      this.recordWatchedEpisode = normalizedSource === WATCH_MODES.WATCHING ? sanitizeWatchedEpisode(record?.watchedEpisode, null) : null;
       this.reviewInput.value = String(record?.review ?? "");
       this.renderRecordReview();
       this.recordDirty = false;
@@ -9041,11 +10022,16 @@ Source: Bilibili follow page in Tampermonkey`,
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       this.syncRecordRating();
+      this.syncRecordWatchState();
       this.personalRecordStore?.save(
         this.recordItem.id,
         {
           rating: this.recordRating,
           review: this.reviewInput.value,
+          mode: normalizedSource,
+          modeSource: "remote",
+          watchedEpisode: this.recordWatchedEpisode,
+          remoteSource: normalizedSource,
           updatedAt: record?.updatedAt
         },
         { preserveUpdatedAt: true }
@@ -9074,30 +10060,44 @@ Source: Bilibili follow page in Tampermonkey`,
         this.recordRemoteRecord = remote;
         this.setRecordRemoteLink(remote);
         if (!remote) {
+          this.recordRemoteSource = null;
+          if (this.recordModeSource === "remote") {
+            this.recordMode = this.recordInferredMode;
+            this.recordModeSource = "auto";
+          }
           this.setRecordStatus(
             hasRecordContent(this.personalRecordStore?.get(item.id)) ? "已载入本地草稿 · GitHub 尚无记录" : "尚未填写 · GitHub 尚无记录",
             "warning"
           );
           return;
         }
+        const remoteSource = normalizeWatchMode(
+          remote.source,
+          remote.path === WATCHING_JSONL_PATH ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED
+        );
+        this.recordRemoteSource = remoteSource;
+        if (remoteSource === WATCH_MODES.ARCHIVED) {
+          this.recordMode = WATCH_MODES.ARCHIVED;
+          this.recordModeSource = "remote";
+        }
         const local = this.personalRecordStore?.get(item.id);
         if (this.recordDirty) {
           this.setRecordStatus(
-            "GitHub 记录已载入，当前编辑尚未覆盖",
+            remoteSource === WATCH_MODES.WATCHING ? "仓库中正在追 · 当前编辑尚未覆盖" : "GitHub 记录已载入，当前编辑尚未覆盖",
             "warning"
           );
           return;
         }
         if (!hasRecordContent(local) || recordTimestamp(remote.record) >= recordTimestamp(local)) {
-          this.applyRemoteRecord(remote.record);
+          this.applyRemoteRecord(remote.record, remoteSource);
           const updatedAt = formatRecordTime(remote.record?.updatedAt);
           this.setRecordStatus(
-            updatedAt ? `已从 GitHub 载入 · ${updatedAt}` : "已从 GitHub 载入",
+            remoteSource === WATCH_MODES.WATCHING ? updatedAt ? `已载入在追记录 · ${updatedAt}` : "已载入在追记录" : updatedAt ? `已从 GitHub 载入 · ${updatedAt}` : "已从 GitHub 载入",
             "success"
           );
         } else {
           this.setRecordStatus(
-            "本地草稿较新 · 保存时将同步到 GitHub",
+            remoteSource === WATCH_MODES.WATCHING ? "本地草稿较新 · 可更新追番或直接归档" : "本地草稿较新 · 保存时将同步到 GitHub",
             "warning"
           );
         }
@@ -9120,10 +10120,11 @@ ${toErrorMessage(error)}`,
           }
         );
       } finally {
+        this.syncRecordWatchState();
         this.syncRecordGithubState();
       }
     }
-    async savePersonalRecord() {
+    async savePersonalRecord(options = {}) {
       if (!this.recordItem?.id || !this.personalRecordStore) {
         return;
       }
@@ -9131,14 +10132,41 @@ ${toErrorMessage(error)}`,
       this.draftSaveTimer = null;
       const item = this.recordItem;
       const selectedResult = this.selectedResult?.item?.id === item.id ? this.selectedResult : null;
+      const lockedArchived = this.isLockedArchived();
+      const targetMode = options.forceArchive || lockedArchived ? WATCH_MODES.ARCHIVED : this.recordMode;
+      let watchedEpisode = this.recordWatchedEpisode;
+      if (targetMode === WATCH_MODES.WATCHING) {
+        try {
+          watchedEpisode = parseWatchedEpisodeInput(this.episodeInput?.value);
+        } catch (error) {
+          this.setRecordStatus(toErrorMessage(error), "error");
+          this.episodeInput?.setAttribute("aria-invalid", "true");
+          this.episodeInput?.focus();
+          this.showToast(toErrorMessage(error), {
+            tone: "error",
+            title: "集数格式有误"
+          });
+          return;
+        }
+        this.recordWatchedEpisode = watchedEpisode;
+      }
+      const archiveFromWatching = Boolean(
+        targetMode === WATCH_MODES.ARCHIVED && (options.forceArchive || this.isKnownWatching())
+      );
+      const watchingRecordId = archiveFromWatching ? this.currentWatchingRecordId() : null;
       const rating = this.recordRating;
       const review = this.reviewInput.value;
       await this.resolveItemCover(item);
       this.recordLoadRequestId += 1;
-      const saved = this.personalRecordStore.save(item.id, {
-        rating: this.recordRating,
-        review: this.reviewInput.value
-      });
+      const draftPayload = {
+        rating,
+        review,
+        mode: targetMode,
+        modeSource: this.recordModeSource,
+        watchedEpisode: targetMode === WATCH_MODES.WATCHING ? watchedEpisode : this.recordWatchedEpisode,
+        remoteSource: this.effectiveRemoteSource()
+      };
+      const saved = this.personalRecordStore.save(item.id, draftPayload);
       if (!saved) {
         this.setRecordStatus("本机草稿保存失败", "error");
         this.showToast("无法写入浏览器本机存储，请检查脚本存储权限。", {
@@ -9152,8 +10180,7 @@ ${toErrorMessage(error)}`,
         item,
         selectedResult,
         recognitionResult: this.currentResult,
-        rating,
-        review,
+        ...draftPayload,
         updatedAt: saved.updatedAt
       });
       const savedAt = new Date(
@@ -9171,11 +10198,15 @@ ${toErrorMessage(error)}`,
       const settings = this.settingsStore.get();
       const writable = this.githubRecordConfig(settings) && Boolean(String(settings.github.token ?? "").trim());
       if (!writable || !this.githubRecords) {
+        this.syncRecordWatchState();
         this.syncRecordGithubState();
-        this.showToast("评分与短评已保存为本地草稿，刷新页面后仍可恢复。", {
-          tone: "success",
-          title: "草稿已保存"
-        });
+        this.showToast(
+          targetMode === WATCH_MODES.WATCHING ? "追番进度与评分已保存为本地草稿，刷新页面后仍可恢复。" : archiveFromWatching ? "已切换为归档草稿，配置 GitHub Token 后即可完成归档。" : "评分与短评已保存为本地草稿，刷新页面后仍可恢复。",
+          {
+            tone: "success",
+            title: "草稿已保存"
+          }
+        );
         return;
       }
       const saveRequest = {
@@ -9183,7 +10214,11 @@ ${toErrorMessage(error)}`,
         selectedResult,
         aiResult: this.currentResult?.aiResult ?? null,
         rating,
-        review
+        review,
+        mode: targetMode,
+        watchedEpisode: targetMode === WATCH_MODES.WATCHING ? watchedEpisode : null,
+        archiveFromWatching,
+        watchingRecordId
       };
       this.pendingGithubSave = saveRequest;
       await this.syncGithubRecord(saveRequest);
@@ -9221,15 +10256,51 @@ ${toErrorMessage(error)}`,
         options.replaceExisting ? "本地草稿已保存 · 正在替换仓库中的评分与短评" : options.allowDuplicates ? "本地草稿已保存 · 已确认仍要添加，正在同步" : "本地草稿已保存 · 正在同步到 GitHub",
         "progress"
       );
+      const isWatchingSave = saveRequest.mode === WATCH_MODES.WATCHING;
+      const isArchiveSave = Boolean(
+        !isWatchingSave && saveRequest.archiveFromWatching
+      );
       try {
-        const remote = await this.githubRecords.saveRecord({
-          ...saveRequest,
+        const remote = isWatchingSave ? await this.githubRecords.saveWatchingRecord({
+          item: saveRequest.item,
+          selectedResult: saveRequest.selectedResult,
+          aiResult: saveRequest.aiResult,
+          rating: saveRequest.rating,
+          review: saveRequest.review,
+          watchedEpisode: saveRequest.watchedEpisode,
+          onProgress: reportProgress2
+        }) : isArchiveSave && typeof this.githubRecords.archiveWatchingRecord === "function" ? await this.githubRecords.archiveWatchingRecord({
+          item: saveRequest.item,
+          selectedResult: saveRequest.selectedResult,
+          aiResult: saveRequest.aiResult,
+          rating: saveRequest.rating,
+          review: saveRequest.review,
+          watchingRecordId: saveRequest.watchingRecordId,
+          allowDuplicates: Boolean(options.allowDuplicates),
+          replaceExisting: Boolean(options.replaceExisting),
+          onProgress: reportProgress2
+        }) : await this.githubRecords.saveRecord({
+          item: saveRequest.item,
+          selectedResult: saveRequest.selectedResult,
+          aiResult: saveRequest.aiResult,
+          rating: saveRequest.rating,
+          review: saveRequest.review,
+          archiveFromWatching: isArchiveSave,
+          watchingRecordId: saveRequest.watchingRecordId,
           allowDuplicates: Boolean(options.allowDuplicates),
           replaceExisting: Boolean(options.replaceExisting),
           onProgress: reportProgress2
         });
-        this.recordRemoteRecord = remote;
-        this.setRecordRemoteLink(remote);
+        const resolvedSource = isWatchingSave ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED;
+        this.recordRemoteRecord = {
+          ...remote,
+          source: resolvedSource
+        };
+        this.recordRemoteSource = resolvedSource;
+        this.recordMode = resolvedSource;
+        this.recordModeSource = "remote";
+        this.recordWatchedEpisode = isWatchingSave ? sanitizeWatchedEpisode(remote.record?.watchedEpisode, null) : null;
+        this.setRecordRemoteLink(this.recordRemoteRecord);
         this.pendingGithubSave = null;
         this.clearDuplicateWarning();
         clearTimeout(this.draftSaveTimer);
@@ -9238,7 +10309,23 @@ ${toErrorMessage(error)}`,
         this.recognitionDraftPageUrl = null;
         this.recognitionDraftCrossPage = false;
         if (saveRequest.item?.id) {
-          this.personalRecordStore?.remove(saveRequest.item.id);
+          if (isWatchingSave) {
+            this.personalRecordStore?.save(
+              saveRequest.item.id,
+              {
+                rating: remote.record?.rating ?? saveRequest.rating,
+                review: remote.record?.review ?? saveRequest.review,
+                mode: WATCH_MODES.WATCHING,
+                modeSource: "remote",
+                watchedEpisode: this.recordWatchedEpisode,
+                remoteSource: WATCH_MODES.WATCHING,
+                updatedAt: remote.record?.updatedAt
+              },
+              { preserveUpdatedAt: true }
+            );
+          } else {
+            this.personalRecordStore?.remove(saveRequest.item.id);
+          }
         }
         const syncedAt = remote.record?.updatedAt || this.settingsStore.get().github.lastSyncedAt;
         const updatedSettings = this.settingsStore.update({
@@ -9249,24 +10336,77 @@ ${toErrorMessage(error)}`,
         });
         this.githubLastSyncedAt = updatedSettings.github.lastSyncedAt;
         const syncedAtLabel = formatRecordTime(this.githubLastSyncedAt);
-        this.setRecordStatus(
-          `已保存到 GitHub · ${syncedAtLabel}`,
-          "success"
-        );
-        this.showToast(
-          `《${itemDisplayTitle2(saveRequest.item)}》的评分与短评${remote.replacedExisting ? "已替换原记录" : remote.appendedDuplicate ? "已作为新记录追加" : "已写入"}到个人数据仓库。` + (syncedAtLabel ? `
+        const title = itemDisplayTitle2(saveRequest.item);
+        if (isWatchingSave) {
+          const epLabel = formatWatchedEpisode(remote.record?.watchedEpisode);
+          this.setRecordStatus(
+            `正在追 · ${epLabel} · ${syncedAtLabel}`,
+            "success"
+          );
+          this.showToast(
+            `《${title}》${remote.updatedExisting ? "追番进度已更新" : "已加入正在追列表"}（${epLabel}）。` + (syncedAtLabel ? `
 同步时间：${syncedAtLabel}` : ""),
-          {
-            tone: "success",
-            title: "同步成功"
-          }
-        );
+            {
+              tone: "success",
+              title: remote.updatedExisting ? "进度已更新" : "已加入正在追"
+            }
+          );
+        } else {
+          this.setRecordStatus(
+            remote.archivedFromWatching ? `已归档到已评分 · ${syncedAtLabel}` : `已保存到 GitHub · ${syncedAtLabel}`,
+            "success"
+          );
+          const archivedSuffix = remote.archivedFromWatching ? "，并已移出正在追列表" : "";
+          this.showToast(
+            `《${title}》的评分与短评${remote.replacedExisting ? "已替换原记录" : remote.appendedDuplicate ? "已作为新记录追加" : "已写入"}到个人数据仓库${archivedSuffix}。` + (syncedAtLabel ? `
+同步时间：${syncedAtLabel}` : ""),
+            {
+              tone: "success",
+              title: remote.archivedFromWatching ? "归档成功" : "同步成功"
+            }
+          );
+        }
       } catch (error) {
+        if (error instanceof AlreadyArchivedError) {
+          const existing = error.existingRecord;
+          const lockedRemote = {
+            id: String(existing?.id ?? ""),
+            record: existing,
+            path: ANIME_JSONL_PATH,
+            htmlUrl: "",
+            source: WATCH_MODES.ARCHIVED
+          };
+          this.recordRemoteRecord = lockedRemote;
+          this.recordRemoteSource = WATCH_MODES.ARCHIVED;
+          this.recordMode = WATCH_MODES.ARCHIVED;
+          this.recordModeSource = "remote";
+          this.setRecordRemoteLink(lockedRemote);
+          this.pendingGithubSave = null;
+          this.clearDuplicateWarning();
+          this.persistRecognitionDraft({ silent: true });
+          this.setRecordStatus("已在档案库中 · 已锁定为追完归档", "warning");
+          this.showToast(
+            `评分与短评仍保留在本机，已切换为追完归档模式。
+${error.message}`,
+            {
+              tone: "warning",
+              title: "无法重复加入正在追",
+              duration: 1e4
+            }
+          );
+          return;
+        }
         if (error instanceof DuplicateRecordError) {
           const hasExistingRecord = error.duplicates.some(
             (duplicate) => duplicate.kind === "existing"
           );
-          this.pendingGithubSave = saveRequest;
+          this.pendingGithubSave = {
+            ...saveRequest,
+            archiveFromWatching: Boolean(
+              saveRequest.archiveFromWatching || error.archiveFromWatching
+            ),
+            watchingRecordId: saveRequest.watchingRecordId || error.watchingRecordId || null
+          };
           this.renderDuplicateWarning(error);
           this.setRecordStatus(
             hasExistingRecord ? "本地草稿已保存 · 请选择替换评价或仍然添加" : "本地草稿已保存 · 等待确认疑似重复",
@@ -9303,6 +10443,7 @@ ${toErrorMessage(
       } finally {
         this.recordSaving = false;
         this.saveRecordButton.classList.remove("is-loading");
+        this.syncRecordWatchState();
         this.syncRecordGithubState();
         if (!this.duplicateWarning.hidden) {
           const hasExistingRecord = this.duplicateWarning.dataset.kind === "existing";
@@ -9321,7 +10462,8 @@ ${toErrorMessage(
       );
       this.duplicateWarningTitle.textContent = hasExistingRecord ? "这部番剧已在个人仓库中" : "发现疑似重复番剧";
       this.duplicateWarning.dataset.kind = hasExistingRecord ? "existing" : "similar";
-      this.duplicateWarningSummary.textContent = hasExistingRecord ? `扫描 ${error.scannedCount} 条记录后发现已有记录。“替换评价”会更新原记录的评分与短评，并保留备注等资料；“仍然添加”会新增一条独立记录。` : `扫描 ${error.scannedCount} 条记录后发现 ${error.duplicates.length} 条可能重复。不同季度属于不同番剧，继续会新增一条独立记录。`;
+      const archiveNote = this.pendingGithubSave?.archiveFromWatching ? " 确认后也会自动移出正在追列表。" : "";
+      this.duplicateWarningSummary.textContent = (hasExistingRecord ? `扫描 ${error.scannedCount} 条记录后发现已有记录。“替换评价”会更新原记录的评分与短评，并保留备注等资料；“仍然添加”会新增一条独立记录。` : `扫描 ${error.scannedCount} 条记录后发现 ${error.duplicates.length} 条可能重复。不同季度属于不同番剧，继续会新增一条独立记录。`) + archiveNote;
       this.confirmDuplicateButton.lastChild.textContent = "仍然添加";
       this.replaceDuplicateButton.lastChild.textContent = "替换评价";
       this.replaceDuplicateButton.hidden = !hasExistingRecord;

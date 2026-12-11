@@ -94,3 +94,32 @@ test("supports a lightweight batch lookup without running Fuse", () => {
   });
   assert.equal(typo.length, 0);
 });
+
+test("preserves optional end date and broadcast schedule in slim index items", () => {
+  const slim = buildSlimIndex(
+    {
+      items: [
+        {
+          title: "连载测试番",
+          type: "tv",
+          begin: "2026-10-01T15:00:00.000Z",
+          end: "2026-12-24T15:00:00.000Z",
+          broadcast: "R/2026-10-01T15:00:00.000Z/P7D",
+          sites: [{ site: "bangumi", id: "999001" }],
+        },
+        {
+          title: "缺少完结日期",
+          type: "tv",
+          begin: "2020-01-01T00:00:00.000Z",
+          sites: [{ site: "bangumi", id: "999002" }],
+        },
+      ],
+    },
+    { sourceVersion: "test" },
+  );
+  assert.equal(slim.schemaVersion, 1);
+  assert.equal(slim.items[0].end, "2026-12-24T15:00:00.000Z");
+  assert.equal(slim.items[0].broadcast, "R/2026-10-01T15:00:00.000Z/P7D");
+  assert.equal(slim.items[1].end, null);
+  assert.equal(slim.items[1].broadcast, null);
+});

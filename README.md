@@ -1,8 +1,8 @@
 # MyAnimeLife
 
-当前项目版本：**1.4.0**。项目采用语义化版本：新增功能提升次版本号，Bug 修复、视觉调整和性能优化提升补丁号；主版本仅在明确要求时提升。版本规则与推荐算法说明见 [`docs/`](docs/README.md)。
+当前项目版本：**1.5.0**。项目采用语义化版本：新增功能提升次版本号，Bug 修复、视觉调整和性能优化提升补丁号；主版本仅在明确要求时提升。版本规则与推荐算法说明见 [`docs/`](docs/README.md)。
 
-一个可以通过 GitHub Template 生成个人副本的番剧档案仓库，同时包含展示站、本地管理页和 Bangumi Scout 油猴脚本。完整记录集中保存在 `data/anime.jsonl`，轻量索引保存在 `data/anime-index.jsonl`，Bangumi 评分与标签的个人缓存保存在 `data/bangumi-cache.jsonl`；模板另外预置 `admin/bangumi-public-catalog.json` 与 `admin/bangumi-public.json`，让新用户无需首次下载即可搜索索引并读取公共 Bangumi 元数据。GitHub Actions 在部署时校验数据、套用模板并生成 GitHub Pages 静态网站。
+一个可以通过 GitHub Template 生成个人副本的番剧档案仓库，同时包含展示站、本地管理页和 Bangumi Scout 油猴脚本。完整记录集中保存在 `data/anime.jsonl`，轻量索引保存在 `data/anime-index.jsonl`，正在追的番剧进度（含评分与 `watchedEpisode` 集数）独立保存在 `data/watching.jsonl`，Bangumi 评分与标签的个人缓存保存在 `data/bangumi-cache.jsonl`；模板另外预置 `admin/bangumi-public-catalog.json` 与 `admin/bangumi-public.json`，让新用户无需首次下载即可搜索索引并读取公共 Bangumi 元数据。GitHub Actions 在部署时校验数据、套用模板并生成 GitHub Pages 静态网站。
 
 ## 快速开始：5 分钟启用
 
@@ -209,7 +209,7 @@ https://raw.githubusercontent.com/zjsycwmrbig/MyAnimeLife/main/userscript/dist/a
 - `Visibility` 为 `Public`。
 - `Settings > General > Template repository` 已勾选。
 - 默认分支为 `main`。
-- `data/anime.jsonl`、`data/anime-index.jsonl` 为 0 字节。
+- `data/anime.jsonl`、`data/anime-index.jsonl`、`data/watching.jsonl` 为 0 字节。
 - `data/backups` 中没有 JSON 备份文件。
 
 如果以后给上游增加了其他分支，新用户从模板创建仓库时应保持 `Include all branches` 未勾选。油猴设置中的“检查模板”也会在创建前验证前三项；`npm run template:check` 还会检查数据文件和备份。
