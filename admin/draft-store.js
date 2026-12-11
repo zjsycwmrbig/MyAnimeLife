@@ -24,16 +24,34 @@ function normalizeRating(value) {
     : null;
 }
 
-function normalizeChanges(value) {
+function normalizeCollection(value) {
+  return value === "watching" ? "watching" : "archived";
+}
+
+function normalizeWatchedEpisode(value) {
+  if (value === "" || value === null || value === undefined) {
+    return null;
+  }
+  const numeric = Number(value);
+  return Number.isInteger(numeric) && numeric >= 0 && numeric <= 9999
+    ? numeric
+    : null;
+}
+
+function normalizeChanges(value, collection = "archived") {
   if (!value || typeof value !== "object") {
     return null;
   }
-  return {
+  const base = {
     title: String(value.title ?? ""),
     rating: normalizeRating(value.rating),
     review: String(value.review ?? ""),
     note: String(value.note ?? ""),
   };
+  if (collection === "watching" || Object.hasOwn(value, "watchedEpisode")) {
+    base.watchedEpisode = normalizeWatchedEpisode(value.watchedEpisode);
+  }
+  return base;
 }
 
 export function compactCatalogItem(item) {
@@ -66,14 +84,18 @@ function normalizeDrafts(value) {
   }
   const edits = Array.isArray(value.edits)
     ? value.edits
-        .map((entry) => ({
-          id: clean(entry?.id),
-          title: String(entry?.title ?? ""),
-          coverUrl: entry?.coverUrl ?? null,
-          season: entry?.season ?? null,
-          changes: normalizeChanges(entry?.changes),
-          savedAt: entry?.savedAt ?? null,
-        }))
+        .map((entry) => {
+          const collection = normalizeCollection(entry?.collection);
+          return {
+            id: clean(entry?.id),
+            collection,
+            title: String(entry?.title ?? ""),
+            coverUrl: entry?.coverUrl ?? null,
+            season: entry?.season ?? null,
+            changes: normalizeChanges(entry?.changes, collection),
+            savedAt: entry?.savedAt ?? null,
+          };
+        })
         .filter((entry) => entry.id && entry.changes)
     : [];
   const additions = Array.isArray(value.additions)
@@ -161,13 +183,23 @@ export async function commitPendingDrafts(options = {}) {
   if (!pendingCount(pending)) {
     return { empty: true, changed: false };
   }
+  const archivedEdits = pending.edits
+    .filter((entry) => entry.collection !== "watching")
+    .map((entry) => ({
+      id: entry.id,
+      changes: entry.changes,
+    }));
+  const watchingEdits = pending.edits
+    .filter((entry) => entry.collection === "watching")
+    .map((entry) => ({
+      id: entry.id,
+      changes: entry.changes,
+    }));
   const payload = await api("/api/library/batch", {
     method: "POST",
     body: JSON.stringify({
-      edits: pending.edits.map((entry) => ({
-        id: entry.id,
-        changes: entry.changes,
-      })),
+      edits: archivedEdits,
+      watchingEdits,
       additions: pending.additions.map(selectionPayload),
       sync: Boolean(options.sync),
       message: options.message ?? "",

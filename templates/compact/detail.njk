@@ -52,7 +52,7 @@
         <div class="detail-summary">
           <div class="detail-kicker">
             {% if record.isWatching %}
-              <span class="watching-detail-badge">正在追</span>
+              <span class="watching-detail-badge{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}">{{ "正在追 · 待看" if record.isPlanToWatch else "正在追" }}</span>
             {% endif %}
             {% if record.seasonLabel %}
               <span>{{ record.seasonLabel }}</span>
@@ -70,8 +70,8 @@
               {% if record.hasRating %}<span>/ 10</span>{% endif %}
             </p>
             {% if record.isWatching %}
-              <p class="detail-progress">
-                追番进度
+              <p class="detail-progress{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}">
+                {{ "追番状态" if record.isPlanToWatch else "追番进度" }}
                 <span>{{ record.watchedEpisodeLabel }}</span>
               </p>
             {% endif %}

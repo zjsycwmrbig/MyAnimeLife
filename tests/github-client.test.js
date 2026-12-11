@@ -460,17 +460,17 @@ test("loads the library and personal Bangumi cache from raw content", async () =
   assert.equal(snapshot.dataText, library.dataText);
   assert.equal(snapshot.bangumiCacheText, bangumiCacheText);
   assert.equal(snapshot.bangumiCache[0].subjectId, "400602");
+  assert.deepEqual(snapshot.watchingRecords, []);
   assert.deepEqual(snapshot.backups, []);
   assert.equal(
     requests.filter((request) => request.hostname === "api.github.com").length,
     2,
   );
-  assert.equal(
-    requests.filter(
-      (request) => request.hostname === "raw.githubusercontent.com",
-    ).length,
-    4,
+  const rawRequests = requests.filter(
+    (request) => request.hostname === "raw.githubusercontent.com",
   );
+  assert.equal(rawRequests.length, 5);
+  assert.ok(rawRequests.some((request) => request.pathname.endsWith("/data/watching.jsonl")));
 });
 
 test("loads an authenticated personal Bangumi cache through the Git Blob API", async () => {

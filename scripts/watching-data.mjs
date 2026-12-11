@@ -33,7 +33,7 @@ export function formatWatchedEpisode(value) {
     return "进度未填";
   }
   if (episode === 0) {
-    return "尚未开看";
+    return "待看";
   }
   return `看到第 ${episode} 集`;
 }
@@ -97,6 +97,9 @@ export function calculateWatchingStats(records = []) {
   const withEpisode = list.filter(
     (record) => normalizeWatchedEpisode(record?.watchedEpisode) !== null,
   );
+  const planToWatch = list.filter(
+    (record) => normalizeWatchedEpisode(record?.watchedEpisode) === 0,
+  );
   const average = rated.length
     ? (
         rated.reduce((sum, record) => sum + Number(record.rating), 0) /
@@ -107,6 +110,7 @@ export function calculateWatchingStats(records = []) {
     total: list.length,
     rated: rated.length,
     withEpisode: withEpisode.length,
+    planToWatch: planToWatch.length,
     averageRating: average,
   };
 }

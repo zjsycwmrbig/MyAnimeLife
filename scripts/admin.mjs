@@ -81,7 +81,10 @@ function commitTitleSummary(records, limit = 5) {
 }
 
 function batchCommitMessage(result) {
-  const updated = result.updatedRecords ?? [];
+  const updated = [
+    ...(result.updatedRecords ?? []),
+    ...(result.updatedWatchingRecords ?? []),
+  ];
   const added = result.addedRecords ?? [];
   return `chore(data): update anime library (修改 ${updated.length} · 新增 ${added.length}): ${commitTitleSummary([...updated, ...added])}`;
 }
@@ -134,6 +137,7 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, {
         records: library.records,
         index: library.index,
+        watchingRecords: library.watchingRecords ?? [],
         backupLimit: library.config.backupLimit,
         git: await store.gitStatus(),
       });
@@ -277,6 +281,7 @@ const server = http.createServer(async (request, response) => {
       assertLocalRequest(request);
       const body = await readBody(request);
       const edits = Array.isArray(body.edits) ? body.edits : [];
+      const watchingEdits = Array.isArray(body.watchingEdits) ? body.watchingEdits : [];
       const selections = Array.isArray(body.additions) ? body.additions : [];
       if (selections.length > 100) {
         throw new Error("单次最多添加 100 部番剧");
@@ -306,7 +311,7 @@ const server = http.createServer(async (request, response) => {
           return item ? { item, ...selection } : null;
         })
         .filter(Boolean);
-      const result = await store.batchUpdate(edits, additions);
+      const result = await store.batchUpdate(edits, additions, watchingEdits);
       let sync = null;
       let syncError = null;
       if (body.sync && result.changed) {
@@ -394,6 +399,58 @@ const server = http.createServer(async (request, response) => {
         backupPath: result.backupPath
           ? path.relative(root, result.backupPath)
           : null,
+      });
+      return;
+    }
+    if (
+      url.pathname.startsWith("/api/watching/") &&
+      url.pathname.endsWith("/archive") &&
+      request.method === "POST"
+    ) {
+      assertLocalRequest(request);
+      const recordId = decodeURIComponent(
+        url.pathname.slice("/api/watching/".length, -"/archive".length),
+      );
+      const result = await store.archiveWatchingRecord(
+        recordId,
+        await readBody(request),
+      );
+      sendJson(response, 200, {
+        record: result.record,
+        archivedFromId: result.archivedFromId,
+        records: result.records,
+        index: result.index,
+        watchingRecords: result.watchingRecords,
+        backupPath: result.backupPath
+          ? path.relative(root, result.backupPath)
+          : null,
+      });
+      return;
+    }
+    if (
+      url.pathname.startsWith("/api/watching/") &&
+      request.method === "PUT"
+    ) {
+      assertLocalRequest(request);
+      const recordId = decodeURIComponent(
+        url.pathname.slice("/api/watching/".length),
+      );
+      const result = await store.saveWatchingRecord(
+        recordId,
+        await readBody(request),
+      );
+      sendJson(response, 200, {
+        record: result.record,
+        watchingRecords: result.watchingRecords,
+      });
+      return;
+    }
+    if (url.pathname === "/api/watching" && request.method === "DELETE") {
+      assertLocalRequest(request);
+      const body = await readBody(request);
+      const result = await store.deleteWatchingRecords(body.ids);
+      sendJson(response, 200, {
+        watchingRecords: result.watchingRecords,
       });
       return;
     }

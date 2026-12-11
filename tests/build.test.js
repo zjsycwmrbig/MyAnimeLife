@@ -264,9 +264,9 @@ test("ships three independently buildable templates", async () => {
     assert.doesNotMatch(indexHtml, /recommendations\.js\?v=/u);
     assert.match(
       indexHtml,
-      /name="myanimelife-project-version" content="1\.5\.2"/u,
+      /name="myanimelife-project-version" content="1\.6\.0"/u,
     );
-    assert.match(indexHtml, /项目 v1\.5\.2/u);
+    assert.match(indexHtml, /项目 v1\.6\.0/u);
     assert.match(indexHtml, /id="records-pagination"/u);
     assert.match(indexHtml, /aria-label="记录分页"/u);
     assert.match(indexHtml, /id="pagination-size"/u);
@@ -702,28 +702,47 @@ test("renders watching records across all built-in templates without altering li
       await writeLibrary(fixtureRoot, [
         { ...validRecord, id: "bgm-10001", title: "已归档作品", rating: 9 },
       ]);
+      const planToWatchRecord = {
+        ...validRecord,
+        $schema: "../../schemas/watching.schema.json",
+        id: "bgm-88002",
+        title: "待看新番示例",
+        rating: null,
+        review: "",
+        watchedEpisode: 0,
+        externalIds: { bangumi: "88002" },
+      };
       await fs.writeFile(
         path.join(fixtureRoot, "data", "watching.jsonl"),
-        serializeJsonl([watchingRecord]),
+        serializeJsonl([watchingRecord, planToWatchRecord]),
       );
 
       const summary = await buildSite({ root: fixtureRoot });
       assert.equal(summary.entryCount, 1);
-      assert.equal(summary.watchingCount, 1);
+      assert.equal(summary.watchingCount, 2);
 
       const indexHtml = await fs.readFile(
         path.join(fixtureRoot, "dist", "index.html"),
         "utf8",
       );
-      assert.match(indexHtml, /id="watching-section"/u);
+      assert.match(indexHtml, /id="watching-section" class="collection watching-collection"/u);
+      assert.doesNotMatch(indexHtml, /class="nav-count"/u);
+      assert.doesNotMatch(indexHtml, /class="watching-card"/u);
       assert.match(indexHtml, /十月新番示例/u);
+      assert.match(indexHtml, /待看新番示例/u);
+      assert.match(indexHtml, /is-plan-to-watch/u);
       assert.match(indexHtml, /第 6 集/u);
 
       const watchingHtml = await fs.readFile(
         path.join(fixtureRoot, "dist", "watching", "index.html"),
         "utf8",
       );
+      assert.doesNotMatch(watchingHtml, /class="nav-count"/u);
+      assert.match(watchingHtml, /class="toolbar filter-workbench/u);
+      assert.match(watchingHtml, /id="records-grid" class="records-grid"/u);
       assert.match(watchingHtml, /十月新番示例/u);
+      assert.match(watchingHtml, /待看新番示例/u);
+      assert.match(watchingHtml, /含 1 部待看/u);
       assert.match(watchingHtml, /8\.5/u);
 
       const detailHtml = await fs.readFile(
@@ -733,6 +752,13 @@ test("renders watching records across all built-in templates without altering li
       assert.match(detailHtml, /返回正在追/u);
       assert.match(detailHtml, /追番进度/u);
       assert.match(detailHtml, /第 6 集/u);
+
+      const planDetailHtml = await fs.readFile(
+        path.join(fixtureRoot, "dist", "watching", "bgm-88002", "index.html"),
+        "utf8",
+      );
+      assert.match(planDetailHtml, /正在追 · 待看/u);
+      assert.match(planDetailHtml, /追番状态/u);
 
       const libraryJson = JSON.parse(
         await fs.readFile(
@@ -749,8 +775,15 @@ test("renders watching records across all built-in templates without altering li
           "utf8",
         ),
       );
-      assert.equal(watchingJson.items.length, 1);
-      assert.equal(watchingJson.items[0].watchedEpisode, 6);
+      assert.equal(watchingJson.items.length, 2);
+      assert.equal(
+        watchingJson.items.find((item) => item.id === "bgm-88001")?.watchedEpisode,
+        6,
+      );
+      assert.equal(
+        watchingJson.items.find((item) => item.id === "bgm-88002")?.watchedEpisode,
+        0,
+      );
     } finally {
       await fs.rm(fixtureRoot, { recursive: true, force: true });
     }

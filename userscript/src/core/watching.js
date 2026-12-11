@@ -4,6 +4,7 @@ export const WATCH_MODES = {
 };
 
 export const MAX_WATCHED_EPISODE = 9999;
+export const EPISODE_PAGE_SIZE = 24;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_AIRING_WINDOW_DAYS = 140;
@@ -57,6 +58,33 @@ export function sanitizeWatchedEpisode(value, fallback = null) {
   return numeric;
 }
 
+export function sanitizeTotalEpisodes(value) {
+  if (value === null || value === undefined || cleanString(value) === "") {
+    return null;
+  }
+  const numeric = Number(value);
+  if (
+    !Number.isInteger(numeric) ||
+    numeric < 1 ||
+    numeric > MAX_WATCHED_EPISODE
+  ) {
+    return null;
+  }
+  return numeric;
+}
+
+export function extractItemTotalEpisodes(item) {
+  if (!item || typeof item !== "object") {
+    return null;
+  }
+  return (
+    sanitizeTotalEpisodes(item.totalEpisodes) ??
+    sanitizeTotalEpisodes(item.total_episodes) ??
+    sanitizeTotalEpisodes(item.eps) ??
+    sanitizeTotalEpisodes(item.episodes)
+  );
+}
+
 export function parseWatchedEpisodeInput(value) {
   if (value === null || value === undefined || cleanString(value) === "") {
     return null;
@@ -78,9 +106,92 @@ export function formatWatchedEpisode(value) {
     return "未记录";
   }
   if (episode === 0) {
-    return "尚未开看";
+    return "待看";
   }
   return `第 ${episode} 集`;
+}
+
+export function formatWatchedEpisodeProgress(value, totalEpisodes = null) {
+  const episode = sanitizeWatchedEpisode(value);
+  const total = sanitizeTotalEpisodes(totalEpisodes);
+  if (episode === null) {
+    return total ? `未记录 / 共 ${total} 集` : "未记录";
+  }
+  if (episode === 0) {
+    return total ? `待看 · 共 ${total} 集` : "待看";
+  }
+  return total ? `第 ${episode} / ${total} 集` : `第 ${episode} 集`;
+}
+
+export function episodePageForValue(episode, pageSize = EPISODE_PAGE_SIZE) {
+  const size = Math.max(
+    1,
+    Math.min(100, Math.trunc(Number(pageSize) || EPISODE_PAGE_SIZE)),
+  );
+  const value = sanitizeWatchedEpisode(episode, null);
+  if (value === null || value <= 0) {
+    return 0;
+  }
+  return Math.floor((value - 1) / size);
+}
+
+export function buildEpisodePageModel({
+  totalEpisodes = null,
+  selectedEpisode = null,
+  page = 0,
+  pageSize = EPISODE_PAGE_SIZE,
+} = {}) {
+  const size = Math.max(
+    1,
+    Math.min(100, Math.trunc(Number(pageSize) || EPISODE_PAGE_SIZE)),
+  );
+  const knownTotal = sanitizeTotalEpisodes(totalEpisodes);
+  const selected = sanitizeWatchedEpisode(selectedEpisode, null);
+  const maxEpisode =
+    knownTotal !== null
+      ? Math.min(MAX_WATCHED_EPISODE, Math.max(knownTotal, selected ?? 0))
+      : MAX_WATCHED_EPISODE;
+  const totalPages = Math.max(1, Math.ceil(maxEpisode / size));
+  const requestedPage = Math.trunc(Number(page) || 0);
+  const currentPage = Math.max(0, Math.min(totalPages - 1, requestedPage));
+  const start = currentPage * size + 1;
+  const end = Math.min(maxEpisode, start + size - 1);
+  const episodes = [];
+  for (let number = start; number <= end; number += 1) {
+    episodes.push(number);
+  }
+  const showPagination = knownTotal === null || totalPages > 1;
+  const visiblePageCount =
+    knownTotal !== null
+      ? totalPages
+      : Math.min(totalPages, Math.max(currentPage + 5, 8));
+  const ranges = [];
+  if (showPagination) {
+    for (let index = 0; index < visiblePageCount; index += 1) {
+      const rangeStart = index * size + 1;
+      const rangeEnd = Math.min(maxEpisode, rangeStart + size - 1);
+      ranges.push({
+        page: index,
+        start: rangeStart,
+        end: rangeEnd,
+        label: `${rangeStart}-${rangeEnd}`,
+      });
+    }
+  }
+  return {
+    knownTotal,
+    maxEpisode,
+    pageSize: size,
+    currentPage,
+    totalPages,
+    start,
+    end,
+    episodes,
+    showPagination,
+    hasPrev: currentPage > 0,
+    hasNext: currentPage < totalPages - 1,
+    ranges,
+  };
 }
 
 export function inferWatchMode(item, options = {}) {
@@ -104,7 +215,11 @@ export function inferWatchMode(item, options = {}) {
   const hasBroadcast = Boolean(cleanString(item.broadcast));
 
   if (type === "movie") {
-    if (beginMs !== null && beginMs > nowMs && (beginMs - nowMs) / DAY_MS <= UPCOMING_WINDOW_DAYS) {
+    if (
+      beginMs !== null &&
+      beginMs > nowMs &&
+      (beginMs - nowMs) / DAY_MS <= UPCOMING_WINDOW_DAYS
+    ) {
       return {
         mode: WATCH_MODES.WATCHING,
         reason: "即将上映新片",
@@ -155,7 +270,11 @@ export function inferWatchMode(item, options = {}) {
         reason: "近期开播新番",
       };
     }
-    if (hasBroadcast && ageDays > RECENT_AIRING_WINDOW_DAYS && ageDays <= ACTIVE_BROADCAST_WINDOW_DAYS) {
+    if (
+      hasBroadcast &&
+      ageDays > RECENT_AIRING_WINDOW_DAYS &&
+      ageDays <= ACTIVE_BROADCAST_WINDOW_DAYS
+    ) {
       return {
         mode: WATCH_MODES.WATCHING,
         reason: "索引显示近期连载中",

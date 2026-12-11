@@ -1,3 +1,4 @@
+import { extractItemTotalEpisodes } from "../core/watching.js";
 import { normalizeCoverUrl } from "../core/cover-url.js";
 import { createSeasonDescriptor } from "../core/season.js";
 import { normalizeTitle } from "../core/title-normalize.js";
@@ -130,6 +131,7 @@ export function buildSlimIndex(raw, metadata = {}) {
       const end = String(item.end ?? "") || null;
       const broadcast = String(item.broadcast ?? "") || null;
       const year = coerceYear(begin);
+      const totalEpisodes = extractItemTotalEpisodes(item);
       const id = stableItemId(title, names, sites, year);
       return {
         id,
@@ -143,6 +145,7 @@ export function buildSlimIndex(raw, metadata = {}) {
         end,
         broadcast,
         year,
+        ...(totalEpisodes ? { totalEpisodes } : {}),
         sites,
         season: createSeasonDescriptor({
           key: id,
@@ -184,18 +187,26 @@ export function normalizeIndexPayload(payload, metadata = {}) {
       ...payload,
       schemaVersion: INDEX_SCHEMA_VERSION,
       items: payload.items.map((item) => {
-        if (item.season?.key) {
+        const totalEpisodes = extractItemTotalEpisodes(item);
+        const needsTotal = Boolean(totalEpisodes && item.totalEpisodes !== totalEpisodes);
+        const needsSeason = !item.season?.key;
+        if (!needsTotal && !needsSeason) {
           return item;
         }
         return {
           ...item,
-          season: createSeasonDescriptor({
-            key: item.id,
-            title: item.displayTitle || item.title,
-            names: item.names,
-            begin: item.begin,
-            year: item.year,
-          }),
+          ...(needsTotal ? { totalEpisodes } : {}),
+          ...(needsSeason
+            ? {
+                season: createSeasonDescriptor({
+                  key: item.id,
+                  title: item.displayTitle || item.title,
+                  names: item.names,
+                  begin: item.begin,
+                  year: item.year,
+                }),
+              }
+            : {}),
         };
       }),
       source: {

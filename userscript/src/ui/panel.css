@@ -2215,68 +2215,208 @@ button.scout-list-row:active {
   color: #fff;
 }
 
+.scout-watching-banner.is-plan-to-watch {
+  border-color: #f3d17a;
+  background: #fef9ec;
+  color: #8a5a00;
+}
+
 .scout-episode-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  gap: 8px;
   margin-bottom: 8px;
-  padding: 6px 9px;
+  padding: 7px 9px;
   border: 1px solid var(--scout-line);
   border-radius: 6px;
   background: #f8fafc;
+}
+
+.scout-episode-row.is-plan-to-watch {
+  border-color: #f3d17a;
+  background: #fffcf4;
 }
 
 .scout-episode-row[hidden] {
   display: none;
 }
 
+.scout-episode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .scout-episode-meta {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
 }
 
-.scout-episode-stepper {
+.scout-episode-value {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.scout-episode-value.is-plan-to-watch {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid #f0c969;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #8a5a00;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.scout-episode-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex: 0 0 auto;
 }
 
-.scout-episode-step {
-  display: grid;
-  width: 26px;
+.scout-episode-quick-next,
+.scout-episode-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
   height: 26px;
-  padding: 0;
+  padding: 0 8px;
   border: 1px solid var(--scout-line);
-  border-radius: 4px;
+  border-radius: 5px;
   background: #fff;
   color: var(--scout-ink);
+  font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
-  place-items: center;
+  white-space: nowrap;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
 }
 
-.scout-episode-step:hover:not(:disabled) {
+.scout-episode-row.is-plan-to-watch .scout-episode-quick-next {
   border-color: #0f766e;
+  background: #f0fdfa;
   color: #0f766e;
 }
 
-.scout-episode-step:disabled {
+.scout-episode-quick-next:hover:not(:disabled),
+.scout-episode-toggle:hover:not(:disabled),
+.scout-episode-row.is-picker-open .scout-episode-toggle {
+  border-color: #0f766e;
+  color: #0f766e;
+  background: #f0fdfa;
+}
+
+.scout-episode-quick-next:disabled,
+.scout-episode-toggle:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-.scout-episode-step .lucide {
+.scout-episode-quick-next .lucide,
+.scout-episode-toggle .lucide {
   width: 12px;
   height: 12px;
+  transition: transform 150ms ease;
+}
+
+.scout-episode-row.is-picker-open .scout-episode-toggle .lucide {
+  transform: rotate(180deg);
+}
+
+.scout-episode-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--scout-line);
+}
+
+.scout-episode-picker[hidden] {
+  display: none;
+}
+
+.scout-episode-picker-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scout-episode-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.scout-episode-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--scout-line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--scout-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.scout-episode-chip .lucide {
+  width: 11px;
+  height: 11px;
+}
+
+.scout-episode-chip:hover:not(:disabled) {
+  border-color: #0f766e;
+  color: #0f766e;
+}
+
+.scout-episode-chip.is-plan-to-watch-chip:hover:not(:disabled) {
+  border-color: #c2850c;
+  color: #8a5a00;
+  background: #fef9ec;
+}
+
+.scout-episode-chip.is-selected {
+  border-color: #0f766e;
+  background: #0f766e;
+  color: #fff;
+  font-weight: 600;
+}
+
+.scout-episode-chip.is-plan-to-watch-chip.is-selected {
+  border-color: #b7791f;
+  background: #d69e2e;
+  color: #fff;
+}
+
+.scout-episode-chip:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.scout-episode-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--scout-muted);
+  font-size: 11px;
 }
 
 .scout-episode-input {
-  width: 62px;
-  height: 26px;
-  padding: 0 6px;
+  width: 52px;
+  height: 24px;
+  padding: 0 5px;
   border: 1px solid var(--scout-line);
   border-radius: 4px;
   background: #fff;
@@ -2284,6 +2424,14 @@ button.scout-list-row:active {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.scout-episode-input::-webkit-outer-spin-button,
+.scout-episode-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 .scout-episode-input:focus {
@@ -2294,4 +2442,104 @@ button.scout-list-row:active {
 
 .scout-episode-input[aria-invalid="true"] {
   border-color: var(--scout-bad);
+}
+
+.scout-episode-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.scout-episode-tile {
+  height: 28px;
+  padding: 0 2px;
+  border: 1px solid var(--scout-line);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--scout-ink);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.scout-episode-tile:hover:not(:disabled) {
+  border-color: #0f766e;
+  color: #0f766e;
+}
+
+.scout-episode-tile.is-watched {
+  border-color: #99f6e4;
+  background: #f0fdfa;
+  color: #0f766e;
+}
+
+.scout-episode-tile.is-selected {
+  border-color: #0f766e;
+  background: #0f766e;
+  color: #fff;
+  font-weight: 700;
+}
+
+.scout-episode-tile:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.scout-episode-pager {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.scout-episode-pager[hidden] {
+  display: none;
+}
+
+.scout-episode-page-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 25px;
+  padding: 0 7px;
+  border: 1px solid var(--scout-line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--scout-ink);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.scout-episode-page-btn .lucide {
+  width: 12px;
+  height: 12px;
+}
+
+.scout-episode-page-btn:hover:not(:disabled) {
+  border-color: #0f766e;
+  color: #0f766e;
+}
+
+.scout-episode-page-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.scout-episode-page-select {
+  height: 25px;
+  padding: 0 6px;
+  border: 1px solid var(--scout-line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--scout-ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.scout-episode-source {
+  color: var(--scout-muted);
+  font-size: 11px;
+  line-height: 1.4;
 }

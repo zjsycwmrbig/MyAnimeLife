@@ -4,8 +4,12 @@ import {
   appendCatalogRecords,
   applyLibraryChanges,
   buildLibraryData,
+  applyWatchingChanges,
+  archiveWatchingRecord,
   removeLibraryRecords,
+  removeWatchingRecords,
   updateLibraryRecord,
+  updateWatchingRecord,
 } from "../scripts/admin-data.mjs";
 
 const baseRecord = {
@@ -157,4 +161,59 @@ test("shared removal keeps unrelated records and validates empty operations", ()
   assert.equal(result.index.length, 1);
   assert.throws(() => removeLibraryRecords([], []), /没有选择/u);
   assert.deepEqual(buildLibraryData([]).records, []);
+});
+
+test("updates, batch-updates, removes, and archives watching records cleanly", () => {
+  const watching = {
+    ...baseRecord,
+    $schema: "../../schemas/watching.schema.json",
+    id: "bgm-99001",
+    title: "新番测试",
+    rating: null,
+    watchedEpisode: 0,
+    season: null,
+    externalIds: { bangumi: "99001" },
+  };
+  const updated = updateWatchingRecord(
+    [watching],
+    watching.id,
+    { watchedEpisode: 8, rating: 8.5, review: "节奏稳健" },
+    "2026-12-10T10:00:00.000Z",
+  );
+  assert.equal(updated.record.watchedEpisode, 8);
+  assert.equal(updated.record.rating, 8.5);
+  assert.throws(
+    () => updateWatchingRecord([watching], watching.id, { watchedEpisode: -1 }),
+    /整数/u,
+  );
+
+  const batched = applyWatchingChanges(
+    updated.records,
+    [{ id: watching.id, changes: { watchedEpisode: 12 } }],
+    "2026-12-11T10:00:00.000Z",
+  );
+  assert.equal(batched.updatedRecords.length, 1);
+  assert.equal(batched.records[0].watchedEpisode, 12);
+
+  const archived = archiveWatchingRecord(
+    [baseRecord],
+    batched.records,
+    watching.id,
+    { rating: 9, review: "完结撒花" },
+    "2026-12-12T10:00:00.000Z",
+  );
+  assert.equal(archived.watching.records.length, 0);
+  assert.equal(archived.records.length, 2);
+  assert.equal("watchedEpisode" in archived.record, false);
+  assert.equal("season" in archived.record, false);
+  assert.equal(archived.record.$schema, "../../schemas/anime.schema.json");
+  assert.equal(archived.record.rating, 9);
+
+  assert.throws(
+    () => archiveWatchingRecord(archived.records, batched.records, watching.id, {}),
+    (error) => error.status === 409,
+  );
+
+  const removed = removeWatchingRecords(batched.records, [watching.id]);
+  assert.equal(removed.records.length, 0);
 });

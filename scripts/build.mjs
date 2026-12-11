@@ -461,15 +461,27 @@ function createWatchingViewModel(record, bangumiMetadata = null) {
   const watchedEpisodeLabel = formatWatchedEpisode(watchedEpisode);
   const watchedEpisodeShort = formatWatchedEpisodeShort(watchedEpisode);
   const reviewText = markdownToText(record.review);
+  const isPlanToWatch = watchedEpisode === 0;
   return {
     ...base,
     isWatching: true,
+    isPlanToWatch,
     watchedEpisode,
     watchedEpisodeLabel,
     watchedEpisodeShort,
     detailPath: `watching/${record.id}/`,
-    reviewExcerpt: reviewText ? truncateText(reviewText, 92) : "正在追番中。",
-    searchText: [base.searchText, watchedEpisodeLabel, watchedEpisodeShort, "正在追"]
+    reviewExcerpt: reviewText
+      ? truncateText(reviewText, 92)
+      : isPlanToWatch
+        ? "已加入在追清单，待开看。"
+        : "正在追番中。",
+    searchText: [
+      base.searchText,
+      watchedEpisodeLabel,
+      watchedEpisodeShort,
+      isPlanToWatch ? "待看 尚未开看" : "",
+      "正在追",
+    ]
       .filter(Boolean)
       .join(" ")
       .replace(/\s+/gu, " ")

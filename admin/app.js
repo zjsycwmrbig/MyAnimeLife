@@ -11,6 +11,11 @@ import { replaceChildrenSafe } from "./dom.js";
 import { queryLibraryRecords } from "./library-query.js";
 import { createRatingControl } from "./rating-control.js";
 import {
+  MAX_WATCHED_EPISODE,
+  formatWatchedEpisode,
+  normalizeWatchedEpisode,
+} from "../scripts/watching-data.mjs";
+import {
   clearPendingDrafts,
   commitPendingDrafts,
   pendingCount,
@@ -19,10 +24,13 @@ import {
 } from "./draft-store.js";
 
 const state = {
+  archivedRecords: [],
+  watchingRecords: [],
   records: [],
   index: [],
   selectedId: null,
   selectedIds: new Set(),
+  collection: "all",
   query: "",
   status: "all",
   ratingMin: "",
@@ -72,11 +80,19 @@ const elements = {
   titleInput: document.querySelector("#titleInput"),
   ratingControlMount: document.querySelector("#ratingControl"),
   recordId: document.querySelector("#recordId"),
+  watchingEpisodeField: document.querySelector("#watchingEpisodeField"),
+  watchingEpisodeStatus: document.querySelector("#watchingEpisodeStatus"),
+  watchedEpisodeInput: document.querySelector("#watchedEpisodeInput"),
+  watchedEpisodeDec: document.querySelector("#watchedEpisodeDec"),
+  watchedEpisodeInc: document.querySelector("#watchedEpisodeInc"),
+  watchedEpisodeZero: document.querySelector("#watchedEpisodeZero"),
+  watchedEpisodeClear: document.querySelector("#watchedEpisodeClear"),
   reviewInput: document.querySelector("#reviewInput"),
   noteInput: document.querySelector("#noteInput"),
   seasonLabel: document.querySelector("#seasonLabel"),
   backupLabel: document.querySelector("#backupLabel"),
   saveButton: document.querySelector("#saveButton"),
+  archiveWatchingButton: document.querySelector("#archiveWatchingButton"),
   pendingPanel: document.querySelector("#pendingPanel"),
   pendingList: document.querySelector("#pendingList"),
   pendingCount: document.querySelector("#pendingCount"),
@@ -108,14 +124,165 @@ function refreshPendingDrafts() {
   return state.pendingDrafts;
 }
 
-function pendingEdit(recordId) {
+function recordCollection(recordOrCollection) {
+  if (typeof recordOrCollection === "string") {
+    return recordOrCollection === "watching" ? "watching" : "archived";
+  }
+  return recordOrCollection?.isWatching || recordOrCollection?.collection === "watching"
+    ? "watching"
+    : "archived";
+}
+
+function recordKey(record) {
+  return `${recordCollection(record)}:${record.id}`;
+}
+
+function parseRecordKey(key) {
+  const value = String(key ?? "");
+  if (value.startsWith("watching:")) {
+    return { collection: "watching", id: value.slice("watching:".length) };
+  }
+  if (value.startsWith("archived:")) {
+    return { collection: "archived", id: value.slice("archived:".length) };
+  }
+  return { collection: null, id: value };
+}
+
+function entryKey(entry) {
+  return `${recordCollection(entry?.collection)}:${entry.id}`;
+}
+
+function findRecord(ref, preferredCollection = null) {
+  if (!ref) {
+    return null;
+  }
+  const parsed = parseRecordKey(ref);
+  const collection = preferredCollection
+    ? recordCollection(preferredCollection)
+    : parsed.collection;
+  if (collection) {
+    return (
+      state.records.find(
+        (record) =>
+          record.id === parsed.id && recordCollection(record) === collection,
+      ) ?? null
+    );
+  }
   return (
-    state.pendingDrafts.edits.find((entry) => entry.id === recordId) ?? null
+    state.records.find(
+      (record) => record.id === parsed.id && !record.isWatching,
+    ) ??
+    state.records.find((record) => record.id === parsed.id) ??
+    null
   );
 }
 
-function hasPendingEdit(recordId) {
-  return Boolean(pendingEdit(recordId));
+function rebuildCombinedRecords() {
+  const archived = (state.archivedRecords ?? []).map((record) => ({
+    ...record,
+    collection: "archived",
+    isWatching: false,
+  }));
+  const watching = (state.watchingRecords ?? [])
+    .filter((record) => !String(record?.deletedAt ?? "").trim())
+    .map((record) => ({
+      ...record,
+      collection: "watching",
+      isWatching: true,
+      watchedEpisode: normalizeWatchedEpisode(record.watchedEpisode),
+    }));
+  state.records = [...watching, ...archived];
+  updateScopeButtonLabels(archived.length, watching.length);
+}
+
+function updateScopeButtonLabels(archivedCount, watchingCount) {
+  const labels = {
+    all: `全部 (${archivedCount + watchingCount})`,
+    archived: `已归档 (${archivedCount})`,
+    watching: `正在追 (${watchingCount})`,
+  };
+  for (const button of document.querySelectorAll('[data-scope-target="library"]')) {
+    const scope = button.dataset.scope;
+    if (labels[scope]) {
+      button.textContent = labels[scope];
+    }
+    const active = state.collection === scope;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function watchingBadgeText(record) {
+  const episode = normalizeWatchedEpisode(record?.watchedEpisode);
+  if (episode === 0) {
+    return "正在追 · 待看";
+  }
+  if (episode !== null) {
+    return `正在追 · 第 ${episode} 集`;
+  }
+  return "正在追";
+}
+
+function createWatchingBadge(record) {
+  const episode = normalizeWatchedEpisode(record?.watchedEpisode);
+  const badge = document.createElement("span");
+  badge.className = "record-watching-label";
+  if (episode === 0) {
+    badge.classList.add("is-plan-to-watch");
+  }
+  badge.textContent = watchingBadgeText(record);
+  return badge;
+}
+
+function readWatchedEpisodeInput() {
+  const raw = String(elements.watchedEpisodeInput?.value ?? "").trim();
+  if (!raw) {
+    return { valid: true, value: null };
+  }
+  if (!/^\d+$/u.test(raw)) {
+    return { valid: false, value: null };
+  }
+  const numeric = Number.parseInt(raw, 10);
+  if (!Number.isInteger(numeric) || numeric < 0 || numeric > MAX_WATCHED_EPISODE) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: numeric };
+}
+
+function updateWatchingEpisodeStatus(value, valid = true) {
+  if (!elements.watchingEpisodeStatus) {
+    return;
+  }
+  if (!valid) {
+    elements.watchingEpisodeStatus.textContent = `请输入 0-${MAX_WATCHED_EPISODE} 整数`;
+    elements.watchingEpisodeStatus.classList.remove("is-plan-to-watch");
+    elements.watchedEpisodeInput?.setAttribute("aria-invalid", "true");
+    elements.watchedEpisodeZero?.classList.remove("is-active");
+    return;
+  }
+  elements.watchedEpisodeInput?.removeAttribute("aria-invalid");
+  const normalized = normalizeWatchedEpisode(value);
+  const isPlanToWatch = normalized === 0;
+  elements.watchingEpisodeStatus.textContent = isPlanToWatch
+    ? "待看（在追）"
+    : formatWatchedEpisode(normalized);
+  elements.watchingEpisodeStatus.classList.toggle("is-plan-to-watch", isPlanToWatch);
+  elements.watchedEpisodeZero?.classList.toggle("is-active", isPlanToWatch);
+  if (elements.watchedEpisodeInc) {
+    elements.watchedEpisodeInc.textContent = isPlanToWatch ? "第 1 集" : "+1";
+  }
+}
+
+function pendingEdit(recordOrKey) {
+  const key =
+    typeof recordOrKey === "string" ? recordOrKey : recordKey(recordOrKey);
+  return (
+    state.pendingDrafts.edits.find((entry) => entryKey(entry) === key) ?? null
+  );
+}
+
+function hasPendingEdit(recordOrKey) {
+  return Boolean(pendingEdit(recordOrKey));
 }
 
 function scheduleCurrentDraft() {
@@ -196,7 +363,7 @@ function currentPageRecords(records = filteredRecords()) {
 }
 
 function currentRecord() {
-  return state.records.find((record) => record.id === state.selectedId) ?? null;
+  return findRecord(state.selectedId);
 }
 
 function setBusy(busy) {
@@ -209,7 +376,23 @@ function setBusy(busy) {
   }
   elements.saveButton.classList.toggle("is-loading", busy);
   elements.deleteButton.classList.toggle("is-loading", busy);
+  elements.archiveWatchingButton?.classList.toggle("is-loading", busy);
   elements.saveButton.disabled = busy || !writable;
+  if (elements.archiveWatchingButton) {
+    elements.archiveWatchingButton.disabled =
+      busy || !writable || !currentRecord()?.isWatching;
+  }
+  for (const control of [
+    elements.watchedEpisodeInput,
+    elements.watchedEpisodeDec,
+    elements.watchedEpisodeInc,
+    elements.watchedEpisodeZero,
+    elements.watchedEpisodeClear,
+  ]) {
+    if (control) {
+      control.disabled = busy || !writable;
+    }
+  }
   elements.deleteButton.disabled =
     busy || !writable || state.selectedIds.size === 0;
   renderPendingActions();
@@ -261,18 +444,22 @@ function pendingRow(entry, kind) {
   copy.className = "pending-row-copy";
   const heading = document.createElement("div");
   heading.className = "pending-row-heading";
+  const isWatchingEdit = isEdit && recordCollection(entry.collection) === "watching";
   const badge = document.createElement("span");
-  badge.className = `pending-kind ${isEdit ? "is-edit" : "is-add"}`;
-  badge.textContent = isEdit ? "修改" : "新增";
+  badge.className = `pending-kind ${isEdit ? (isWatchingEdit ? "is-edit is-watching" : "is-edit") : "is-add"}`;
+  badge.textContent = isEdit ? (isWatchingEdit ? "在追修改" : "修改") : "新增";
   const strong = document.createElement("strong");
   strong.textContent = title;
   heading.append(badge, strong);
   const meta = document.createElement("span");
   meta.className = "pending-row-meta";
   meta.textContent = [
+    isWatchingEdit ? formatWatchedEpisode(changes.watchedEpisode) : "",
     changes.rating === null ? "未评分" : `${changes.rating} 分`,
     excerpt(changes.review) || "未填写短评",
-  ].join(" · ");
+  ]
+    .filter(Boolean)
+    .join(" · ");
   copy.append(heading, meta);
   row.append(copy);
 
@@ -286,7 +473,7 @@ function pendingRow(entry, kind) {
     edit.addEventListener("click", () => {
       window.dispatchEvent(
         new CustomEvent("anime-pending:open", {
-          detail: { recordId: entry.id },
+          detail: { recordId: entry.id, collection: recordCollection(entry.collection) },
         }),
       );
     });
@@ -336,15 +523,16 @@ function removePendingEntry(kind, entry) {
     return;
   }
   const pending = refreshPendingDrafts();
+  const targetKey = kind === "edit" ? entryKey(entry) : "";
   if (kind === "edit") {
-    pending.edits = pending.edits.filter((item) => item.id !== entry.id);
+    pending.edits = pending.edits.filter((item) => entryKey(item) !== targetKey);
   } else {
     pending.additions = pending.additions.filter(
       (item) => item.item.id !== entry.item.id,
     );
   }
   state.pendingDrafts = writePendingDrafts(pending, { source: "editor" });
-  if (kind === "edit" && state.selectedId === entry.id) {
+  if (kind === "edit" && state.selectedId === targetKey) {
     renderEditor();
   }
   renderRows();
@@ -383,7 +571,7 @@ function renderSelection() {
   const visible = currentPageRecords();
   elements.selectAll.disabled = state.busy || !writable || visible.length === 0;
   const selectedVisible = visible.filter((record) =>
-    state.selectedIds.has(record.id),
+    state.selectedIds.has(recordKey(record)),
   ).length;
   elements.selectAll.checked = visible.length > 0 && selectedVisible === visible.length;
   elements.selectAll.indeterminate =
@@ -391,14 +579,19 @@ function renderSelection() {
 }
 
 function createRecordCard(record) {
+  const key = recordKey(record);
   const card = document.createElement("article");
   card.className = "record-card";
   card.tabIndex = 0;
   card.dataset.id = record.id;
-  if (record.id === state.selectedId) {
+  card.dataset.collection = recordCollection(record);
+  if (record.isWatching) {
+    card.classList.add("is-watching");
+  }
+  if (key === state.selectedId) {
     card.classList.add("is-selected");
   }
-  if (hasPendingEdit(record.id)) {
+  if (hasPendingEdit(key)) {
     card.classList.add("is-pending-edit");
   }
 
@@ -424,7 +617,7 @@ function createRecordCard(record) {
   body.className = "record-card-body";
   const top = document.createElement("div");
   top.className = "record-card-top";
-  if (hasPendingEdit(record.id)) {
+  if (hasPendingEdit(key)) {
     const pendingLabel = document.createElement("span");
     pendingLabel.className = "record-pending-label";
     pendingLabel.textContent = "待提交修改";
@@ -432,20 +625,23 @@ function createRecordCard(record) {
   }
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
-  checkbox.checked = state.selectedIds.has(record.id);
+  checkbox.checked = state.selectedIds.has(key);
   checkbox.disabled = !getRuntime().writable;
   checkbox.setAttribute("aria-label", `选择 ${record.title}`);
   checkbox.addEventListener("click", (event) => event.stopPropagation());
   checkbox.addEventListener("change", () => {
     if (checkbox.checked) {
-      state.selectedIds.add(record.id);
+      state.selectedIds.add(key);
     } else {
-      state.selectedIds.delete(record.id);
+      state.selectedIds.delete(key);
     }
     renderSelection();
     renderRows();
   });
   top.append(checkbox);
+  if (record.isWatching) {
+    top.append(createWatchingBadge(record));
+  }
   const rating = document.createElement("span");
   rating.className = "rating-value";
   rating.textContent = record.rating === null ? "未评分" : `${Number(record.rating).toFixed(1)} 分`;
@@ -480,7 +676,7 @@ function createRecordCard(record) {
   }
   card.append(body);
 
-  const selectRecord = () => selectRecordById(record.id);
+  const selectRecord = () => selectRecordById(key);
   card.addEventListener("click", selectRecord);
   card.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
@@ -510,29 +706,34 @@ function renderRows() {
   elements.emptyState.hidden = records.length > 0;
 
   for (const record of state.layout === "list" ? pageRecords : []) {
+    const key = recordKey(record);
     const row = document.createElement("tr");
     row.className = "record-row";
     row.tabIndex = 0;
     row.dataset.id = record.id;
-    if (record.id === state.selectedId) {
+    row.dataset.collection = recordCollection(record);
+    if (record.isWatching) {
+      row.classList.add("is-watching");
+    }
+    if (key === state.selectedId) {
       row.classList.add("is-selected");
     }
-    if (hasPendingEdit(record.id)) {
+    if (hasPendingEdit(key)) {
       row.classList.add("is-pending-edit");
     }
 
     const checkCell = document.createElement("td");
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
-    checkbox.checked = state.selectedIds.has(record.id);
+    checkbox.checked = state.selectedIds.has(key);
     checkbox.disabled = !getRuntime().writable;
     checkbox.setAttribute("aria-label", `选择 ${record.title}`);
     checkbox.addEventListener("click", (event) => event.stopPropagation());
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) {
-        state.selectedIds.add(record.id);
+        state.selectedIds.add(key);
       } else {
-        state.selectedIds.delete(record.id);
+        state.selectedIds.delete(key);
       }
       renderSelection();
     });
@@ -544,7 +745,10 @@ function renderRows() {
     const title = document.createElement("span");
     title.className = "record-title";
     title.textContent = record.title;
-    if (hasPendingEdit(record.id)) {
+    if (record.isWatching) {
+      title.append(createWatchingBadge(record));
+    }
+    if (hasPendingEdit(key)) {
       const pendingLabel = document.createElement("span");
       pendingLabel.className = "record-pending-label";
       pendingLabel.textContent = "待提交修改";
@@ -599,7 +803,7 @@ function renderRows() {
     copyCell.append(reviewLine, noteLine);
     row.append(copyCell);
 
-    const selectRecord = () => selectRecordById(record.id);
+    const selectRecord = () => selectRecordById(key);
     row.addEventListener("click", selectRecord);
     row.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
@@ -639,23 +843,35 @@ function setDirty(dirty) {
 }
 
 function effectiveRecord(record) {
-  const pending = pendingEdit(record.id);
+  const pending = pendingEdit(recordKey(record));
   return pending ? { ...record, ...pending.changes } : record;
 }
 
-function currentEditorChanges() {
-  return {
+function currentEditorChanges(record = currentRecord()) {
+  const base = {
     title: elements.titleInput.value,
     rating: ratingControl.getValue(),
     review: elements.reviewInput.value,
     note: elements.noteInput.value,
   };
+  if (record?.isWatching) {
+    const parsed = readWatchedEpisodeInput();
+    base.watchedEpisode = parsed.valid
+      ? parsed.value
+      : normalizeWatchedEpisode(effectiveRecord(record).watchedEpisode);
+  }
+  return base;
 }
 
 function sameRecordChanges(record, changes) {
+  const watchingEqual = !record?.isWatching
+    ? true
+    : normalizeWatchedEpisode(changes.watchedEpisode) ===
+      normalizeWatchedEpisode(record.watchedEpisode);
   return (
     String(changes.title ?? "") === String(record.title ?? "") &&
     (changes.rating ?? null) === (record.rating ?? null) &&
+    watchingEqual &&
     String(changes.review ?? "") === String(record.review ?? "") &&
     String(changes.note ?? "") === String(record.note ?? "")
   );
@@ -666,28 +882,31 @@ function queueCurrentRecordDraft() {
   if (!record || !getRuntime().writable) {
     return false;
   }
+  const key = recordKey(record);
+  const collection = recordCollection(record);
   const pending = refreshPendingDrafts();
-  const changes = currentEditorChanges();
-  const existing = pending.edits.find((entry) => entry.id === record.id);
+  const changes = currentEditorChanges(record);
+  const existing = pending.edits.find((entry) => entryKey(entry) === key);
   if (sameRecordChanges(record, changes)) {
-    pending.edits = pending.edits.filter((entry) => entry.id !== record.id);
+    pending.edits = pending.edits.filter((entry) => entryKey(entry) !== key);
   } else {
     const entry = {
       id: record.id,
+      collection,
       title: record.title,
       coverUrl: record.coverUrl ?? null,
       season: record.season ?? null,
       changes,
       savedAt: new Date().toISOString(),
     };
-    const position = pending.edits.findIndex((item) => item.id === record.id);
+    const position = pending.edits.findIndex((item) => entryKey(item) === key);
     if (position >= 0) {
       pending.edits[position] = entry;
     } else {
       pending.edits.push(entry);
     }
   }
-  const updated = pending.edits.find((entry) => entry.id === record.id);
+  const updated = pending.edits.find((entry) => entryKey(entry) === key);
   if (
     (!existing && !updated) ||
     (existing &&
@@ -709,28 +928,66 @@ function renderEditor() {
     setDirty(false);
     return;
   }
+  const key = recordKey(record);
   const displayed = effectiveRecord(record);
-  const pending = hasPendingEdit(record.id);
+  const pending = hasPendingEdit(key);
+  const isWatching = Boolean(record.isWatching);
+  const episode = isWatching
+    ? normalizeWatchedEpisode(displayed.watchedEpisode)
+    : null;
+  const isPlanToWatch = isWatching && episode === 0;
   elements.editorTitle.textContent = displayed.title;
   elements.editorBadge.textContent = pending
     ? "待保存"
     : record.deletedAt
       ? "已删除"
-      : "已收录";
+      : isPlanToWatch
+        ? "正在追 · 待看"
+        : isWatching
+          ? "正在追"
+          : "已收录";
   elements.editorBadge.classList.toggle("is-deleted", Boolean(record.deletedAt));
+  elements.editorBadge.classList.toggle(
+    "is-watching",
+    !pending && !record.deletedAt && isWatching && !isPlanToWatch,
+  );
+  elements.editorBadge.classList.toggle(
+    "is-plan-to-watch",
+    !pending && !record.deletedAt && isPlanToWatch,
+  );
   elements.titleInput.value = displayed.title;
   ratingControl.setValue(displayed.rating);
   elements.recordId.textContent = record.id;
+  if (elements.watchingEpisodeField) {
+    elements.watchingEpisodeField.hidden = !isWatching;
+  }
+  if (isWatching && elements.watchedEpisodeInput) {
+    elements.watchedEpisodeInput.value = episode === null ? "" : String(episode);
+    updateWatchingEpisodeStatus(episode, true);
+  }
+  if (elements.archiveWatchingButton) {
+    elements.archiveWatchingButton.hidden = !isWatching;
+    elements.archiveWatchingButton.disabled = state.busy || !writable || !isWatching;
+  }
   elements.reviewInput.value = displayed.review ?? "";
   elements.noteInput.value = displayed.note ?? "";
   elements.seasonLabel.textContent = animeDateText(record) || "作品年代未标注";
-  elements.backupLabel.textContent = `备份上限 ${state.backupLimit} 个`;
+  elements.backupLabel.textContent = isWatching
+    ? "独立保存在 data/watching.jsonl"
+    : `备份上限 ${state.backupLimit} 个`;
   for (const input of [
     elements.titleInput,
     elements.reviewInput,
     elements.noteInput,
+    elements.watchedEpisodeInput,
+    elements.watchedEpisodeDec,
+    elements.watchedEpisodeInc,
+    elements.watchedEpisodeZero,
+    elements.watchedEpisodeClear,
   ]) {
-    input.disabled = !writable;
+    if (input) {
+      input.disabled = state.busy || !writable;
+    }
   }
   ratingControl.setDisabled(state.busy || !writable);
   elements.saveButton.disabled = state.busy || !writable;
@@ -754,26 +1011,31 @@ function selectRecordById(recordId) {
   renderEditor();
 }
 
-function revealRecordPage(recordId) {
+function revealRecordPage(targetKey) {
   const records = filteredRecords();
-  const index = records.findIndex((record) => record.id === recordId);
+  const index = records.findIndex((record) => recordKey(record) === targetKey);
   if (index >= 0) {
     state.page = Math.floor(index / state.pageSize) + 1;
   }
 }
 
 function applyLibrary(payload) {
-  state.records = payload.records ?? [];
+  state.archivedRecords = payload.records ?? [];
+  state.watchingRecords = payload.watchingRecords ?? [];
   state.index = payload.index ?? [];
   state.backupLimit = payload.backupLimit ?? state.backupLimit;
+  rebuildCombinedRecords();
   if (payload.git) {
     state.git = payload.git;
   }
-  if (
-    state.selectedId &&
-    !state.records.some((record) => record.id === state.selectedId)
-  ) {
+  const validKeys = new Set(state.records.map(recordKey));
+  if (state.selectedId && !validKeys.has(state.selectedId)) {
     state.selectedId = null;
+  }
+  for (const key of [...state.selectedIds]) {
+    if (!validKeys.has(key)) {
+      state.selectedIds.delete(key);
+    }
   }
   renderGitStatus();
   renderRows();
@@ -791,13 +1053,121 @@ async function loadLibrary(options = {}) {
   }
 }
 
+function setEditorWatchedEpisode(nextValue) {
+  const record = currentRecord();
+  if (!record?.isWatching || state.busy || !getRuntime().writable) {
+    return;
+  }
+  const normalized = normalizeWatchedEpisode(nextValue);
+  elements.watchedEpisodeInput.value =
+    normalized === null ? "" : String(normalized);
+  updateWatchingEpisodeStatus(normalized, true);
+  scheduleCurrentDraft();
+}
+
+function stepEditorWatchedEpisode(delta) {
+  const parsed = readWatchedEpisodeInput();
+  const base = parsed.valid
+    ? parsed.value
+    : normalizeWatchedEpisode(currentRecord()?.watchedEpisode);
+  const next =
+    base === null
+      ? delta > 0
+        ? 1
+        : 0
+      : Math.max(0, Math.min(MAX_WATCHED_EPISODE, base + delta));
+  setEditorWatchedEpisode(next);
+}
+
 async function saveCurrentRecord() {
-  if (!currentRecord() || state.busy) {
+  const record = currentRecord();
+  if (!record || state.busy) {
+    return false;
+  }
+  if (record.isWatching && !readWatchedEpisodeInput().valid) {
+    updateWatchingEpisodeStatus(null, false);
+    elements.watchedEpisodeInput?.focus();
+    showToast(`追番集数必须是 0 到 ${MAX_WATCHED_EPISODE} 之间的整数`, {
+      error: true,
+    });
     return false;
   }
   flushCurrentDraft();
   showToast("修改已加入待提交列表；点击“保存并推送”统一提交");
   return true;
+}
+
+async function archiveCurrentWatching() {
+  const record = currentRecord();
+  if (!record?.isWatching || state.busy) {
+    return;
+  }
+  if (!getRuntime().writable) {
+    showToast("当前为只读模式，请先连接 GitHub Token", { error: true });
+    return;
+  }
+  const title = elements.titleInput.value.trim() || record.title;
+  const modeHint =
+    getRuntime().mode === "github"
+      ? "并立即提交到 GitHub"
+      : "（覆盖档案前会自动创建备份）";
+  if (
+    !window.confirm(
+      `确定将《${title}》从正在追移入已归档档案吗？当前表单中的标题、评分、短评与备注会一并保存${modeHint}。`,
+    )
+  ) {
+    return;
+  }
+  const oldKey = recordKey(record);
+  const changes = {
+    title: elements.titleInput.value,
+    rating: ratingControl.getValue(),
+    review: elements.reviewInput.value,
+    note: elements.noteInput.value,
+  };
+  setBusy(true);
+  try {
+    const payload = await api(
+      `/api/watching/${encodeURIComponent(record.id)}/archive`,
+      {
+        method: "POST",
+        body: JSON.stringify(changes),
+      },
+    );
+    const pending = refreshPendingDrafts();
+    pending.edits = pending.edits.filter((entry) => entryKey(entry) !== oldKey);
+    state.pendingDrafts = writePendingDrafts(pending);
+    state.selectedIds.delete(oldKey);
+    state.archivedRecords = payload.records ?? state.archivedRecords;
+    state.watchingRecords = payload.watchingRecords ?? state.watchingRecords;
+    state.index = payload.index ?? state.index;
+    rebuildCombinedRecords();
+    const nextArchived = findRecord(payload.record?.id ?? record.id, "archived");
+    if (nextArchived && state.collection === "watching") {
+      state.collection = "all";
+      updateScopeButtonLabels(
+        state.archivedRecords.length,
+        state.watchingRecords.filter((item) => !String(item?.deletedAt ?? "").trim()).length,
+      );
+    }
+    state.selectedId = nextArchived ? recordKey(nextArchived) : null;
+    if (state.selectedId) {
+      revealRecordPage(state.selectedId);
+    }
+    state.git = await api("/api/status");
+    renderGitStatus();
+    renderRows();
+    renderEditor();
+    renderPendingPanel();
+    const commitHint = payload.commitShort ? `（提交 ${payload.commitShort}）` : "";
+    showToast(`《${payload.record?.title ?? title}》已归档到已评分档案${commitHint}`, {
+      duration: 5000,
+    });
+  } catch (error) {
+    showToast(error.message, { error: true, duration: 6000 });
+  } finally {
+    setBusy(false);
+  }
 }
 
 async function deleteSelected() {
@@ -808,30 +1178,63 @@ async function deleteSelected() {
     showToast("当前为只读模式，请先连接 GitHub Token", { error: true });
     return;
   }
-  const ids = [...state.selectedIds];
-  if (!window.confirm(`确定删除 ${ids.length} 条番剧记录吗？覆盖前会创建备份。`)) {
+  const keys = [...state.selectedIds];
+  const archivedIds = [];
+  const watchingIds = [];
+  for (const key of keys) {
+    const parsed = parseRecordKey(key);
+    if (parsed.collection === "watching") {
+      watchingIds.push(parsed.id);
+    } else if (parsed.id) {
+      archivedIds.push(parsed.id);
+    }
+  }
+  const summaryParts = [
+    archivedIds.length ? `${archivedIds.length} 条已归档记录` : "",
+    watchingIds.length ? `${watchingIds.length} 条正在追记录` : "",
+  ].filter(Boolean);
+  const backupHint = archivedIds.length ? "已归档数据覆盖前会创建备份。" : "";
+  if (!window.confirm(`确定删除 ${summaryParts.join("和 ")} 吗？${backupHint}`)) {
     return;
   }
   setBusy(true);
   try {
-    const payload = await api("/api/records", {
-      method: "DELETE",
-      body: JSON.stringify({ ids }),
-    });
-    if (ids.includes(state.selectedId)) {
+    if (archivedIds.length) {
+      const payload = await api("/api/records", {
+        method: "DELETE",
+        body: JSON.stringify({ ids: archivedIds }),
+      });
+      state.archivedRecords = payload.records;
+      state.index = payload.index;
+    }
+    if (watchingIds.length) {
+      const payload = await api("/api/watching", {
+        method: "DELETE",
+        body: JSON.stringify({ ids: watchingIds }),
+      });
+      state.watchingRecords = payload.watchingRecords;
+    }
+    const deletedKeySet = new Set(keys);
+    if (deletedKeySet.has(state.selectedId)) {
       state.selectedId = null;
     }
     state.selectedIds.clear();
-    state.records = payload.records;
-    state.index = payload.index;
+    rebuildCombinedRecords();
     const pending = refreshPendingDrafts();
-    pending.edits = pending.edits.filter((entry) => !ids.includes(entry.id));
+    pending.edits = pending.edits.filter(
+      (entry) => !deletedKeySet.has(entryKey(entry)),
+    );
     state.pendingDrafts = writePendingDrafts(pending);
     state.git = await api("/api/status");
     renderGitStatus();
     renderRows();
     renderEditor();
-    showToast("所选记录已删除并写入备份");
+    renderPendingPanel();
+    showToast(
+      archivedIds.length
+        ? "所选记录已删除并写入备份"
+        : "所选在追记录已删除",
+    );
   } catch (error) {
     showToast(error.message, { error: true });
   } finally {
@@ -874,8 +1277,11 @@ async function syncRemote() {
     renderEditor();
     renderPendingPanel();
     const skipped = payload.skipped ?? [];
+    const updatedCount =
+      (payload.updatedRecords?.length ?? 0) +
+      (payload.updatedWatchingRecords?.length ?? 0);
     const detail = [
-      `已提交 ${payload.updatedRecords?.length ?? 0} 条修改`,
+      `已提交 ${updatedCount} 条修改`,
       `新增 ${payload.addedRecords?.length ?? 0} 条`,
       skipped.length ? `跳过 ${skipped.length} 条` : "",
       payload.commit || payload.sync?.commit
@@ -922,6 +1328,7 @@ for (const [element, key] of [
 
 elements.libraryFilterReset.addEventListener("click", () => {
   const defaults = {
+    collection: "all",
     query: "",
     status: "all",
     ratingMin: "",
@@ -942,6 +1349,10 @@ elements.libraryFilterReset.addEventListener("click", () => {
   elements.libraryCreatedFrom.value = defaults.createdFrom;
   elements.libraryCreatedTo.value = defaults.createdTo;
   elements.librarySort.value = defaults.sort;
+  updateScopeButtonLabels(
+    state.archivedRecords.length,
+    state.watchingRecords.filter((item) => !String(item?.deletedAt ?? "").trim()).length,
+  );
   renderRows();
 });
 
@@ -949,11 +1360,11 @@ elements.selectAll.addEventListener("change", () => {
   const visible = currentPageRecords();
   if (elements.selectAll.checked) {
     for (const record of visible) {
-      state.selectedIds.add(record.id);
+      state.selectedIds.add(recordKey(record));
     }
   } else {
     for (const record of visible) {
-      state.selectedIds.delete(record.id);
+      state.selectedIds.delete(recordKey(record));
     }
   }
   renderRows();
@@ -992,6 +1403,44 @@ elements.libraryPageSizeCustom.addEventListener("change", () => {
   state.page = 1;
   renderRows();
 });
+
+for (const button of document.querySelectorAll('[data-scope-target="library"]')) {
+  button.addEventListener("click", () => {
+    state.collection = button.dataset.scope;
+    state.page = 1;
+    for (const candidate of document.querySelectorAll('[data-scope-target="library"]')) {
+      const active = candidate === button;
+      candidate.classList.toggle("is-active", active);
+      candidate.setAttribute("aria-pressed", String(active));
+    }
+    renderRows();
+  });
+}
+
+elements.watchedEpisodeInput?.addEventListener("input", () => {
+  const parsed = readWatchedEpisodeInput();
+  updateWatchingEpisodeStatus(parsed.value, parsed.valid);
+  if (parsed.valid) {
+    scheduleCurrentDraft();
+  }
+});
+elements.watchedEpisodeInput?.addEventListener("blur", flushCurrentDraft);
+elements.watchedEpisodeDec?.addEventListener("click", () =>
+  stepEditorWatchedEpisode(-1),
+);
+elements.watchedEpisodeInc?.addEventListener("click", () =>
+  stepEditorWatchedEpisode(1),
+);
+elements.watchedEpisodeZero?.addEventListener("click", () =>
+  setEditorWatchedEpisode(0),
+);
+elements.watchedEpisodeClear?.addEventListener("click", () =>
+  setEditorWatchedEpisode(null),
+);
+elements.archiveWatchingButton?.addEventListener(
+  "click",
+  archiveCurrentWatching,
+);
 
 for (const button of document.querySelectorAll('[data-layout-target="library"]')) {
   button.addEventListener("click", () => {
@@ -1056,13 +1505,21 @@ window.addEventListener("anime-editor:discard", () => {
 });
 
 window.addEventListener("anime-pending:open", (event) => {
-  const recordId = event.detail?.recordId;
-  if (!recordId || !state.records.some((record) => record.id === recordId)) {
+  const target = findRecord(event.detail?.recordId, event.detail?.collection ?? null);
+  if (!target) {
     return;
   }
   flushCurrentDraft();
-  state.selectedId = recordId;
-  revealRecordPage(recordId);
+  const key = recordKey(target);
+  state.selectedId = key;
+  if (state.collection !== "all" && state.collection !== recordCollection(target)) {
+    state.collection = "all";
+    updateScopeButtonLabels(
+      state.archivedRecords.length,
+      state.watchingRecords.filter((item) => !String(item?.deletedAt ?? "").trim()).length,
+    );
+  }
+  revealRecordPage(key);
   renderRows();
   renderEditor();
 });
@@ -1082,13 +1539,21 @@ window.addEventListener("anime-pending:changed", (event) => {
 });
 
 window.addEventListener("anime-library:edit", (event) => {
-  const recordId = event.detail?.recordId;
-  if (!recordId || !state.records.some((record) => record.id === recordId)) {
+  const target = findRecord(event.detail?.recordId, event.detail?.collection ?? null);
+  if (!target) {
     return;
   }
-  state.selectedId = recordId;
+  const key = recordKey(target);
+  state.selectedId = key;
   state.dirty = false;
-  revealRecordPage(recordId);
+  if (state.collection !== "all" && state.collection !== recordCollection(target)) {
+    state.collection = "all";
+    updateScopeButtonLabels(
+      state.archivedRecords.length,
+      state.watchingRecords.filter((item) => !String(item?.deletedAt ?? "").trim()).length,
+    );
+  }
+  revealRecordPage(key);
   renderRows();
   renderEditor();
 });
@@ -1098,11 +1563,12 @@ window.addEventListener("anime-library:changed", async (event) => {
     refreshPendingDrafts();
     await loadLibrary({ quiet: true });
     renderPendingPanel();
-    const recordId = event.detail?.selectId;
-    if (recordId && state.records.some((record) => record.id === recordId)) {
-      state.selectedId = recordId;
+    const target = findRecord(event.detail?.selectId, event.detail?.collection ?? null);
+    if (target) {
+      const key = recordKey(target);
+      state.selectedId = key;
       state.dirty = false;
-      revealRecordPage(recordId);
+      revealRecordPage(key);
       renderRows();
       renderEditor();
     }

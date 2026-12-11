@@ -118,6 +118,11 @@
                 <strong id="recordCount">0</strong>
                 <span>条记录</span>
               </div>
+              <div class="layout-switch scope-switch" role="group" aria-label="记录范围">
+                <button class="is-active" data-scope-target="library" data-scope="all" type="button" aria-pressed="true">全部</button>
+                <button data-scope-target="library" data-scope="archived" type="button" aria-pressed="false">已归档</button>
+                <button data-scope-target="library" data-scope="watching" type="button" aria-pressed="false">正在追</button>
+              </div>
               <div class="layout-switch" role="group" aria-label="我的记录视图">
                 <button class="is-active" data-layout-target="library" data-layout="list" type="button">列表</button>
                 <button data-layout-target="library" data-layout="cards" type="button">卡片</button>
@@ -161,6 +166,9 @@
                   <option value="unrated">未评分</option>
                   <option value="reviewed">已有短评</option>
                   <option value="noted">已有备注</option>
+                  <option value="watching">正在追</option>
+                  <option value="plan-to-watch">待看（第 0 集）</option>
+                  <option value="archived">已归档</option>
                 </select>
               </label>
               <div class="filter-range" role="group" aria-label="评分范围">
@@ -302,6 +310,30 @@
               </div>
             </div>
 
+            <div id="watchingEpisodeField" class="field watching-episode-field" hidden>
+              <div class="watching-episode-head">
+                <span>追番进度</span>
+                <span id="watchingEpisodeStatus" class="watching-episode-status">进度未填</span>
+              </div>
+              <div class="watching-episode-controls">
+                <button id="watchedEpisodeDec" class="episode-mini-button" type="button" aria-label="减少一集">−1</button>
+                <input
+                  id="watchedEpisodeInput"
+                  name="watchedEpisode"
+                  type="number"
+                  min="0"
+                  max="9999"
+                  step="1"
+                  inputmode="numeric"
+                  placeholder="集数"
+                  aria-label="追到集数"
+                />
+                <button id="watchedEpisodeInc" class="episode-mini-button" type="button" aria-label="增加一集">+1</button>
+                <button id="watchedEpisodeZero" class="episode-mini-button is-plan-to-watch" type="button">待看</button>
+                <button id="watchedEpisodeClear" class="episode-mini-button" type="button">清空</button>
+              </div>
+            </div>
+
             <label class="field review-field">
               <span>短评 / 评价</span>
               <textarea
@@ -332,6 +364,9 @@
             <div class="editor-actions">
               <button id="saveButton" class="button button-primary" type="submit">
                 加入待提交
+              </button>
+              <button id="archiveWatchingButton" class="button button-archive" type="button" hidden>
+                追完归档
               </button>
             </div>
           </form>

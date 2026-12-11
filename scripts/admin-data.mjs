@@ -5,6 +5,10 @@ import {
   sortRecordsById,
 } from "./library-data.mjs";
 import { createRecordFromCatalog } from "./catalog-data.mjs";
+import {
+  MAX_WATCHED_EPISODE,
+  recordIdentityTokens,
+} from "./watching-data.mjs";
 
 function cleanString(value) {
   return String(value ?? "").trim();
@@ -19,6 +23,25 @@ function sanitizeRating(value) {
     throw new Error("评分必须是 0 到 10 之间的数字");
   }
   return Math.round(rating * 10) / 10;
+}
+
+function sanitizeWatchedEpisodeInput(value) {
+  if (value === null || value === undefined || cleanString(value) === "") {
+    return null;
+  }
+  const raw = typeof value === "number" ? String(value) : cleanString(value);
+  if (!/^\d+$/u.test(raw)) {
+    throw new Error(`追番集数必须是 0 到 ${MAX_WATCHED_EPISODE} 之间的整数`);
+  }
+  const numeric = Number.parseInt(raw, 10);
+  if (
+    !Number.isInteger(numeric) ||
+    numeric < 0 ||
+    numeric > MAX_WATCHED_EPISODE
+  ) {
+    throw new Error(`追番集数必须是 0 到 ${MAX_WATCHED_EPISODE} 之间的整数`);
+  }
+  return numeric;
 }
 
 function validateText(value, label, maximumLength) {
@@ -252,4 +275,178 @@ export function removeLibraryRecords(records, recordIds) {
     throw new Error("选择的番剧不在当前数据中");
   }
   return buildLibraryData(remaining);
+}
+
+export function buildWatchingData(records) {
+  const sortedRecords = sortRecordsById(records ?? []);
+  return {
+    records: sortedRecords,
+    dataText: serializeJsonl(sortedRecords),
+  };
+}
+
+export function updateWatchingRecord(watchingRecords, recordId, changes, now) {
+  const existing = (watchingRecords ?? []).find(
+    (record) => record.id === recordId,
+  );
+  if (!existing) {
+    const error = new Error("没有找到这条正在追的番剧记录");
+    error.status = 404;
+    throw error;
+  }
+
+  const title = cleanString(changes.title ?? existing.title);
+  if (!title) {
+    throw new Error("标题不能为空");
+  }
+  const updated = {
+    ...existing,
+    title: validateText(title, "标题", 200),
+    rating: sanitizeRating(
+      Object.hasOwn(changes, "rating") ? changes.rating : existing.rating,
+    ),
+    watchedEpisode: sanitizeWatchedEpisodeInput(
+      Object.hasOwn(changes, "watchedEpisode")
+        ? changes.watchedEpisode
+        : existing.watchedEpisode,
+    ),
+    review: validateText(
+      Object.hasOwn(changes, "review") ? changes.review : existing.review,
+      "评价",
+      20000,
+    ),
+    note: validateText(
+      Object.hasOwn(changes, "note") ? changes.note : existing.note,
+      "备注",
+      5000,
+    ),
+    updatedAt: nextRecordTimestamp(existing.updatedAt, now),
+  };
+  const nextRecords = watchingRecords.map((record) =>
+    record.id === recordId ? updated : record,
+  );
+  return {
+    ...buildWatchingData(nextRecords),
+    record: updated,
+  };
+}
+
+export function applyWatchingChanges(watchingRecords, edits, now) {
+  let nextRecords = watchingRecords ?? [];
+  const updatedRecords = [];
+  for (const edit of Array.isArray(edits) ? edits : []) {
+    const result = updateWatchingRecord(
+      nextRecords,
+      cleanString(edit?.id),
+      edit?.changes ?? {},
+      now,
+    );
+    nextRecords = result.records;
+    updatedRecords.push(result.record);
+  }
+  return {
+    ...buildWatchingData(nextRecords),
+    updatedRecords,
+  };
+}
+
+export function removeWatchingRecords(watchingRecords, recordIds) {
+  const ids = new Set(
+    (recordIds ?? []).map((id) => cleanString(id)).filter(Boolean),
+  );
+  if (!ids.size) {
+    throw new Error("没有选择要删除的在追番剧");
+  }
+  const current = watchingRecords ?? [];
+  const remaining = current.filter((record) => !ids.has(record.id));
+  if (remaining.length === current.length) {
+    throw new Error("选择的在追番剧不在当前数据中");
+  }
+  return buildWatchingData(remaining);
+}
+
+export function archiveWatchingRecord(
+  animeRecords,
+  watchingRecords,
+  recordId,
+  changes = {},
+  now,
+) {
+  const existing = (watchingRecords ?? []).find(
+    (record) => record.id === recordId,
+  );
+  if (!existing) {
+    const error = new Error("没有找到这条正在追的番剧记录");
+    error.status = 404;
+    throw error;
+  }
+
+  const title = cleanString(changes.title ?? existing.title);
+  if (!title) {
+    throw new Error("标题不能为空");
+  }
+
+  const archived = {
+    ...existing,
+    title: validateText(title, "标题", 200),
+    rating: sanitizeRating(
+      Object.hasOwn(changes, "rating") ? changes.rating : existing.rating,
+    ),
+    review: validateText(
+      Object.hasOwn(changes, "review") ? changes.review : existing.review,
+      "评价",
+      20000,
+    ),
+    note: validateText(
+      Object.hasOwn(changes, "note") ? changes.note : existing.note,
+      "备注",
+      5000,
+    ),
+    updatedAt: nextRecordTimestamp(existing.updatedAt, now),
+  };
+  delete archived.watchedEpisode;
+  if (archived.season === null) {
+    delete archived.season;
+  }
+  if (
+    typeof archived.$schema === "string" &&
+    archived.$schema.includes("watching.schema.json")
+  ) {
+    archived.$schema = archived.$schema.replace(
+      "watching.schema.json",
+      "anime.schema.json",
+    );
+  }
+  delete archived.deletedAt;
+
+  const targetTokens = new Set(recordIdentityTokens(archived));
+  const currentAnime = animeRecords ?? [];
+  const conflict = currentAnime.find(
+    (record) =>
+      !cleanString(record?.deletedAt) &&
+      recordIdentityTokens(record).some((token) => targetTokens.has(token)),
+  );
+  if (conflict) {
+    const error = new Error(
+      `《${conflict.title}》已在已归档档案中（${conflict.id}），请先检查后再删除这条在追记录`,
+    );
+    error.status = 409;
+    throw error;
+  }
+
+  const nextAnime = currentAnime.some((record) => record.id === archived.id)
+    ? currentAnime.map((record) =>
+        record.id === archived.id ? archived : record,
+      )
+    : [...currentAnime, archived];
+  const nextWatching = (watchingRecords ?? []).filter(
+    (record) => record.id !== existing.id,
+  );
+
+  return {
+    ...buildLibraryData(nextAnime),
+    watching: buildWatchingData(nextWatching),
+    record: archived,
+    archivedFromId: existing.id,
+  };
 }

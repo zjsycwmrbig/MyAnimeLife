@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  EPISODE_PAGE_SIZE,
   MAX_WATCHED_EPISODE,
   WATCH_MODES,
+  buildEpisodePageModel,
+  episodePageForValue,
+  extractItemTotalEpisodes,
   formatWatchedEpisode,
+  formatWatchedEpisodeProgress,
   hasNumericRating,
   inferWatchMode,
   isActiveRecord,
@@ -43,7 +48,11 @@ test("sanitizes, parses, and formats watched episode progress", () => {
   assert.throws(() => parseWatchedEpisodeInput(String(MAX_WATCHED_EPISODE + 1)));
 
   assert.equal(formatWatchedEpisode(null), "未记录");
-  assert.equal(formatWatchedEpisode(0), "尚未开看");
+  assert.equal(formatWatchedEpisode(0), "待看");
+  assert.equal(formatWatchedEpisodeProgress(0, null), "待看");
+  assert.equal(formatWatchedEpisodeProgress(0, 12), "待看 · 共 12 集");
+  assert.equal(formatWatchedEpisodeProgress(6, 12), "第 6 / 12 集");
+  assert.equal(formatWatchedEpisodeProgress(null, 24), "未记录 / 共 24 集");
   assert.equal(formatWatchedEpisode(7), "第 7 集");
 });
 
@@ -116,4 +125,41 @@ test("infers watch mode from bangumi-data schedule metadata", () => {
   // Missing metadata -> archived
   assert.equal(inferWatchMode({}, { now }).mode, WATCH_MODES.ARCHIVED);
   assert.equal(inferWatchMode(null, { now }).mode, WATCH_MODES.ARCHIVED);
+});
+
+test("extracts optional total episodes and builds paginated episode windows", () => {
+  assert.equal(extractItemTotalEpisodes({ totalEpisodes: 12 }), 12);
+  assert.equal(extractItemTotalEpisodes({ eps: 24 }), 24);
+  assert.equal(extractItemTotalEpisodes({ totalEpisodes: 0, eps: 13 }), 13);
+  assert.equal(extractItemTotalEpisodes({ totalEpisodes: -1 }), null);
+  assert.equal(extractItemTotalEpisodes({}), null);
+
+  assert.equal(episodePageForValue(null), 0);
+  assert.equal(episodePageForValue(0), 0);
+  assert.equal(episodePageForValue(1), 0);
+  assert.equal(episodePageForValue(EPISODE_PAGE_SIZE), 0);
+  assert.equal(episodePageForValue(EPISODE_PAGE_SIZE + 1), 1);
+
+  const singlePage = buildEpisodePageModel({ totalEpisodes: 12, selectedEpisode: 6 });
+  assert.equal(singlePage.showPagination, false);
+  assert.equal(singlePage.episodes.length, 12);
+  assert.equal(singlePage.episodes[11], 12);
+
+  const longSeries = buildEpisodePageModel({ totalEpisodes: 64, selectedEpisode: 50, page: 2 });
+  assert.equal(longSeries.showPagination, true);
+  assert.equal(longSeries.totalPages, 3);
+  assert.equal(longSeries.start, 49);
+  assert.equal(longSeries.end, 64);
+  assert.equal(longSeries.hasPrev, true);
+  assert.equal(longSeries.hasNext, false);
+
+  const beyondKnown = buildEpisodePageModel({ totalEpisodes: 12, selectedEpisode: 15, page: 0 });
+  assert.equal(beyondKnown.end, 15);
+
+  const unknown = buildEpisodePageModel({ totalEpisodes: null, selectedEpisode: 30, page: 1 });
+  assert.equal(unknown.knownTotal, null);
+  assert.equal(unknown.showPagination, true);
+  assert.equal(unknown.start, 25);
+  assert.equal(unknown.end, 48);
+  assert.equal(unknown.hasNext, true);
 });

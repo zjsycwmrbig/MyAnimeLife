@@ -6,8 +6,10 @@ import { promisify } from "node:util";
 import {
   compileIndexValidator,
   compileRecordValidator,
+  compileWatchingValidator,
   loadLibrary,
   loadSiteConfig,
+  loadWatchingLibrary,
 } from "./build.mjs";
 import {
   buildAnimeIndex,
@@ -18,9 +20,14 @@ import { createRecordFromCatalog } from "./catalog-data.mjs";
 import {
   appendCatalogRecords,
   applyLibraryChanges,
+  applyWatchingChanges,
+  archiveWatchingRecord,
   removeLibraryRecords,
+  removeWatchingRecords,
   updateLibraryRecord,
+  updateWatchingRecord,
 } from "./admin-data.mjs";
+import { WATCHING_JSONL_PATH } from "./watching-data.mjs";
 import {
   applySiteSettings,
   siteSettingsPayload,
@@ -110,6 +117,10 @@ export class LibraryAdminStore {
       configFile: path.join(this.root, "config", "site.json"),
       dataFile: path.join(this.root, config.dataFile),
       indexFile: path.join(this.root, config.indexFile),
+      watchingFile: path.join(
+        this.root,
+        config.watchingFile ?? WATCHING_JSONL_PATH,
+      ),
       bangumiCacheFile: path.join(this.root, bangumiCacheFile),
       backupDirectory: path.join(this.root, config.backupDirectory),
     };
@@ -135,18 +146,27 @@ export class LibraryAdminStore {
 
   async load() {
     const context = await this.context();
-    const [validator, indexValidator] = await Promise.all([
+    const [validator, indexValidator, watchingValidator] = await Promise.all([
       compileRecordValidator(this.root),
       compileIndexValidator(this.root),
+      compileWatchingValidator(this.root),
     ]);
-    const library = await loadLibrary(this.root, {
-      config: context.config,
-      validator,
-      indexValidator,
-    });
+    const [library, watching] = await Promise.all([
+      loadLibrary(this.root, {
+        config: context.config,
+        validator,
+        indexValidator,
+      }),
+      loadWatchingLibrary(this.root, {
+        config: context.config,
+        validator: watchingValidator,
+      }),
+    ]);
     return {
       ...context,
       ...library,
+      watchingRecords: watching.records,
+      watchingText: watching.dataText,
     };
   }
 
@@ -285,6 +305,67 @@ export class LibraryAdminStore {
     };
   }
 
+  async writeWatching(records) {
+    const context = await this.context();
+    const validator = await compileWatchingValidator(this.root);
+    for (const [position, record] of records.entries()) {
+      validator(record, `在追第 ${position + 1} 条记录`);
+    }
+    const dataText = serializeJsonl(records);
+    await writeFileAtomic(context.watchingFile, dataText);
+    return {
+      watchingRecords: records,
+      watchingText: dataText,
+    };
+  }
+
+  async saveWatchingRecord(recordId, changes) {
+    const library = await this.load();
+    const updated = updateWatchingRecord(
+      library.watchingRecords ?? [],
+      recordId,
+      changes,
+      this.now(),
+    );
+    const saved = await this.writeWatching(updated.records);
+    return {
+      ...saved,
+      record: updated.record,
+    };
+  }
+
+  async deleteWatchingRecords(recordIds) {
+    const library = await this.load();
+    const result = removeWatchingRecords(
+      library.watchingRecords ?? [],
+      recordIds,
+    );
+    return this.writeWatching(result.records);
+  }
+
+  async archiveWatchingRecord(recordId, changes = {}) {
+    const library = await this.load();
+    const result = archiveWatchingRecord(
+      library.records,
+      library.watchingRecords ?? [],
+      recordId,
+      changes,
+      this.now(),
+    );
+    const watchingValidator = await compileWatchingValidator(this.root);
+    for (const [position, record] of result.watching.records.entries()) {
+      watchingValidator(record, `在追第 ${position + 1} 条记录`);
+    }
+    const saved = await this.writeLibrary(result.records);
+    await writeFileAtomic(library.watchingFile, result.watching.dataText);
+    return {
+      ...saved,
+      watchingRecords: result.watching.records,
+      record: result.record,
+      archivedFromId: result.archivedFromId,
+    };
+  }
+
   async saveRecord(recordId, changes) {
     const library = await this.load();
     const updated = updateLibraryRecord(
@@ -356,26 +437,51 @@ export class LibraryAdminStore {
     };
   }
 
-  async batchUpdate(edits = [], additions = []) {
+  async batchUpdate(edits = [], additions = [], watchingEdits = []) {
     const library = await this.load();
+    const now = this.now();
     const result = applyLibraryChanges(
       library.records,
       { edits, additions },
-      this.now(),
+      now,
     );
-    if (!result.updatedRecords.length && !result.addedRecords.length) {
+    const watchingResult = watchingEdits.length
+      ? applyWatchingChanges(library.watchingRecords ?? [], watchingEdits, now)
+      : {
+          records: library.watchingRecords ?? [],
+          dataText: library.watchingText ?? "",
+          updatedRecords: [],
+        };
+    const hasLibraryChanges = Boolean(
+      result.updatedRecords.length || result.addedRecords.length,
+    );
+    const hasWatchingChanges = Boolean(watchingResult.updatedRecords.length);
+    if (!hasLibraryChanges && !hasWatchingChanges) {
       return {
         ...result,
+        updatedWatchingRecords: [],
         records: library.records,
         index: library.index,
+        watchingRecords: library.watchingRecords ?? [],
         backupPath: null,
         changed: false,
       };
     }
-    const saved = await this.writeLibrary(result.records);
+    const savedLibrary = hasLibraryChanges
+      ? await this.writeLibrary(result.records)
+      : {
+          records: library.records,
+          index: library.index,
+          backupPath: null,
+        };
+    const savedWatching = hasWatchingChanges
+      ? await this.writeWatching(watchingResult.records)
+      : { watchingRecords: library.watchingRecords ?? [] };
     return {
-      ...saved,
+      ...savedLibrary,
+      ...savedWatching,
       updatedRecords: result.updatedRecords,
+      updatedWatchingRecords: watchingResult.updatedRecords,
       addedRecords: result.addedRecords,
       skipped: result.skipped,
       changed: true,
@@ -394,6 +500,7 @@ export class LibraryAdminStore {
       context.configFile,
       context.dataFile,
       context.indexFile,
+      context.watchingFile,
       context.bangumiCacheFile,
       context.backupDirectory,
     ];
@@ -432,6 +539,7 @@ export class LibraryAdminStore {
       context.configFile,
       context.dataFile,
       context.indexFile,
+      context.watchingFile,
       context.bangumiCacheFile,
       context.backupDirectory,
     ];

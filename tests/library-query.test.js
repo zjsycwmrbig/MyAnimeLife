@@ -172,3 +172,43 @@ test("filters and sorts without mutating the source list", () => {
   ]);
   assert.deepEqual(source.map((entry) => entry.id), sourceIds);
 });
+
+test("filters watching, archived, and plan-to-watch records and searches progress text", () => {
+  const mixed = [
+    ...records.map((entry) => ({ ...entry, isWatching: false })),
+    {
+      ...records[0],
+      id: "bgm-watch-6",
+      title: "连载动画",
+      isWatching: true,
+      watchedEpisode: 6,
+    },
+    {
+      ...records[0],
+      id: "bgm-watch-0",
+      title: "待看动画",
+      isWatching: true,
+      watchedEpisode: 0,
+    },
+  ];
+  assert.deepEqual(
+    queryLibraryRecords(mixed, { collection: "watching" }).map((r) => r.id).sort(),
+    ["bgm-watch-0", "bgm-watch-6"],
+  );
+  assert.deepEqual(
+    queryLibraryRecords(mixed, { collection: "archived" }).length,
+    records.length,
+  );
+  assert.deepEqual(
+    queryLibraryRecords(mixed, { status: "plan-to-watch" }).map((r) => r.id),
+    ["bgm-watch-0"],
+  );
+  assert.deepEqual(
+    queryLibraryRecords(mixed, { query: "待看" }).map((r) => r.id),
+    ["bgm-watch-0"],
+  );
+  assert.deepEqual(
+    queryLibraryRecords(mixed, { query: "EP 6" }).map((r) => r.id),
+    ["bgm-watch-6"],
+  );
+});

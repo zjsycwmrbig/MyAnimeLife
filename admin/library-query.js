@@ -61,6 +61,20 @@ function sourceText(record) {
     .join(" ");
 }
 
+function watchingSearchText(record) {
+  if (!record?.isWatching) {
+    return "";
+  }
+  const episode = record?.watchedEpisode;
+  if (episode === 0) {
+    return "正在追 待看 尚未开看 第0集";
+  }
+  if (Number.isInteger(episode) && episode > 0) {
+    return `正在追 看到第 ${episode} 集 第${episode}集 EP ${episode}`;
+  }
+  return "正在追 进度未填";
+}
+
 function searchText(record) {
   return [
     record?.id,
@@ -70,6 +84,7 @@ function searchText(record) {
     record?.season?.year,
     seasonText(record),
     sourceText(record),
+    watchingSearchText(record),
     record?.match?.matchedTitle,
   ]
     .filter(Boolean)
@@ -90,6 +105,15 @@ function matchesStatus(record, status) {
   }
   if (status === "noted") {
     return hasText(record?.note);
+  }
+  if (status === "watching") {
+    return Boolean(record?.isWatching);
+  }
+  if (status === "plan-to-watch") {
+    return Boolean(record?.isWatching && record?.watchedEpisode === 0);
+  }
+  if (status === "archived") {
+    return !record?.isWatching;
   }
   return true;
 }
@@ -194,9 +218,16 @@ export function filterLibraryRecords(records, criteria = {}) {
     criteria.createdFrom,
     criteria.createdTo,
   );
+  const scope = String(criteria.collection ?? "all");
   const status = String(criteria.status ?? "all");
 
   return (records ?? []).filter((record) => {
+    if (scope === "watching" && !record?.isWatching) {
+      return false;
+    }
+    if (scope === "archived" && record?.isWatching) {
+      return false;
+    }
     if (!matchesStatus(record, status)) {
       return false;
     }

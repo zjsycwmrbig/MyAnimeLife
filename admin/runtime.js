@@ -8,7 +8,7 @@ import { findDuplicateGroups } from "../scripts/duplicate-data.mjs";
 
 const SETTINGS_KEY = "myanimelife.admin.github.settings";
 const TOKEN_KEY = "myanimelife.admin.github.token";
-const LIBRARY_CACHE_VERSION = 3;
+const LIBRARY_CACHE_VERSION = 4;
 const LIBRARY_REVALIDATE_INTERVAL = 30 * 1000;
 
 function cleanString(value) {
@@ -157,7 +157,7 @@ function readPersistentLibraryCache() {
   }
   try {
     const cached = readStorage(localStorage, libraryCacheKey());
-    if (!cached || !Array.isArray(cached.records) || !Array.isArray(cached.index)) {
+    if (!cached || !Array.isArray(cached.records) || !Array.isArray(cached.index) || !Array.isArray(cached.watchingRecords)) {
       return null;
     }
     return {
@@ -186,6 +186,7 @@ function writePersistentLibraryCache(snapshot) {
         config: snapshot.config ?? {},
         records: snapshot.records ?? [],
         index: snapshot.index ?? [],
+        watchingRecords: snapshot.watchingRecords ?? [],
         backupLimit: snapshot.config?.backupLimit ?? 5,
       }),
     );
@@ -462,6 +463,7 @@ async function onlineApi(path, options) {
     return {
       records: library.records,
       index: library.index,
+      watchingRecords: library.watchingRecords ?? [],
       backupLimit: library.backupLimit,
       git: {
         branch: settings.branch,
@@ -614,6 +616,7 @@ async function onlineApi(path, options) {
   if (url.pathname === "/api/library/batch" && method === "POST") {
     const body = parseBody(options);
     const edits = Array.isArray(body.edits) ? body.edits : [];
+    const watchingEdits = Array.isArray(body.watchingEdits) ? body.watchingEdits : [];
     const selections = Array.isArray(body.additions) ? body.additions : [];
     if (selections.length > 100) {
       throw new Error("单次最多添加 100 部番剧");
@@ -643,7 +646,7 @@ async function onlineApi(path, options) {
         return item ? { item, ...selection } : null;
       })
       .filter(Boolean);
-    const result = await store.batchUpdate(edits, additions);
+    const result = await store.batchUpdate(edits, additions, watchingEdits);
     invalidateLibraryCache();
     return {
       ...result,
@@ -664,6 +667,34 @@ async function onlineApi(path, options) {
   }
   if (url.pathname === "/api/records" && method === "DELETE") {
     const result = await store.deleteRecords(parseBody(options).ids);
+    invalidateLibraryCache();
+    return result;
+  }
+  if (
+    url.pathname.startsWith("/api/watching/") &&
+    url.pathname.endsWith("/archive") &&
+    method === "POST"
+  ) {
+    const recordId = decodeURIComponent(
+      url.pathname.slice("/api/watching/".length, -"/archive".length),
+    );
+    const result = await store.archiveWatchingRecord(
+      recordId,
+      parseBody(options),
+    );
+    invalidateLibraryCache();
+    return result;
+  }
+  if (url.pathname.startsWith("/api/watching/") && method === "PUT") {
+    const recordId = decodeURIComponent(
+      url.pathname.slice("/api/watching/".length),
+    );
+    const result = await store.saveWatchingRecord(recordId, parseBody(options));
+    invalidateLibraryCache();
+    return result;
+  }
+  if (url.pathname === "/api/watching" && method === "DELETE") {
+    const result = await store.deleteWatchingRecords(parseBody(options).ids);
     invalidateLibraryCache();
     return result;
   }

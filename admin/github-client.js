@@ -10,9 +10,17 @@ import {
 import {
   appendCatalogRecords,
   applyLibraryChanges,
+  applyWatchingChanges,
+  archiveWatchingRecord,
   removeLibraryRecords,
+  removeWatchingRecords,
   updateLibraryRecord,
+  updateWatchingRecord,
 } from "../scripts/admin-data.mjs";
+import {
+  WATCHING_JSONL_PATH,
+  parseWatchingJsonl,
+} from "../scripts/watching-data.mjs";
 import {
   getTemplateStatus,
   getTemplateUpdateStatus,
@@ -164,6 +172,10 @@ function normalizeConfig(value) {
     indexFile: assertRelativePath(
       config.indexFile ?? ANIME_INDEX_JSONL_PATH,
       "索引文件路径",
+    ),
+    watchingFile: assertRelativePath(
+      config.watchingFile ?? WATCHING_JSONL_PATH,
+      "在追数据文件路径",
     ),
     bangumiCacheFile: assertRelativePath(
       config.bangumiCacheFile ?? BANGUMI_CACHE_JSONL_PATH,
@@ -661,15 +673,20 @@ export class GitHubClient {
         true,
       );
     };
-    const [dataFile, indexFile, bangumiCacheFile, backups] = await Promise.all([
+    const [dataFile, indexFile, watchingFile, bangumiCacheFile, backups] = await Promise.all([
       this.getTextAtRef(config.dataFile, headSha),
       this.getTextAtRef(config.indexFile, headSha),
+      this.getTextAtRef(config.watchingFile, headSha, true),
       loadBangumiCacheFile(),
       options.includeBackups ? this.listBackups(headSha) : [],
     ]);
     const records = sortRecordsById(parseJsonl(dataFile.text, config.dataFile));
     const index = sortRecordsById(
       parseJsonl(indexFile.text, config.indexFile),
+    );
+    const watchingText = watchingFile?.text ?? "";
+    const watchingRecords = sortRecordsById(
+      parseWatchingJsonl(watchingText, config.watchingFile),
     );
     const bangumiCacheText = bangumiCacheFile?.text ?? "";
     const bangumiCache = parseBangumiCacheJsonl(
@@ -689,6 +706,8 @@ export class GitHubClient {
       config,
       records,
       index,
+      watchingRecords,
+      watchingText,
       dataText: dataFile.text,
       indexText: indexFile.text,
       bangumiCache,
@@ -767,18 +786,25 @@ export class GitHubClient {
     };
   }
 
-  async publish(snapshot, library, message) {
-    if (sameLibrary(snapshot, library)) {
+  async publish(snapshot, library, message, options = {}) {
+    const libraryChanged = Boolean(library && !sameLibrary(snapshot, library));
+    const watching = options.watching ?? null;
+    const watchingChanged = Boolean(
+      watching && watching.dataText !== (snapshot.watchingText ?? ""),
+    );
+    if (!libraryChanged && !watchingChanged) {
       return {
         commit: "",
         backupPath: null,
         records: snapshot.records,
         index: snapshot.index,
+        watchingRecords: snapshot.watchingRecords ?? [],
       };
     }
 
     const createdAt = this.now();
-    const hasPreviousData = Boolean(snapshot.dataText || snapshot.indexText);
+    const hasPreviousData =
+      libraryChanged && Boolean(snapshot.dataText || snapshot.indexText);
     const newBackupName = hasPreviousData
       ? backupName(createdAt, snapshot.dataText, snapshot.indexText)
       : null;
@@ -793,31 +819,47 @@ export class GitHubClient {
           2,
         )}\n`
       : null;
-    const retainedBackups = [
-      ...(newBackupName ? [newBackupName] : []),
-      ...(snapshot.backups ?? []).filter((name) => name !== newBackupName),
-    ].sort((left, right) => right.localeCompare(left, "en"));
-    const staleBackups = retainedBackups.slice(snapshot.config.backupLimit);
+    const retainedBackups = newBackupName
+      ? [
+          newBackupName,
+          ...(snapshot.backups ?? []).filter((name) => name !== newBackupName),
+        ].sort((left, right) => right.localeCompare(left, "en"))
+      : [];
+    const staleBackups = newBackupName
+      ? retainedBackups.slice(snapshot.config.backupLimit)
+      : [];
 
-    const [dataBlob, indexBlob, backupBlob] = await Promise.all([
-      this.createBlob(library.dataText),
-      this.createBlob(library.indexText),
+    const [dataBlob, indexBlob, backupBlob, watchingBlob] = await Promise.all([
+      libraryChanged ? this.createBlob(library.dataText) : null,
+      libraryChanged ? this.createBlob(library.indexText) : null,
       backupText ? this.createBlob(backupText) : null,
+      watchingChanged ? this.createBlob(watching.dataText) : null,
     ]);
-    const treeEntries = [
-      {
-        path: snapshot.config.dataFile,
+    const treeEntries = [];
+    if (libraryChanged) {
+      treeEntries.push(
+        {
+          path: snapshot.config.dataFile,
+          mode: "100644",
+          type: "blob",
+          sha: dataBlob,
+        },
+        {
+          path: snapshot.config.indexFile,
+          mode: "100644",
+          type: "blob",
+          sha: indexBlob,
+        },
+      );
+    }
+    if (watchingChanged) {
+      treeEntries.push({
+        path: snapshot.config.watchingFile,
         mode: "100644",
         type: "blob",
-        sha: dataBlob,
-      },
-      {
-        path: snapshot.config.indexFile,
-        mode: "100644",
-        type: "blob",
-        sha: indexBlob,
-      },
-    ];
+        sha: watchingBlob,
+      });
+    }
     if (newBackupName && backupBlob) {
       treeEntries.push({
         path: `${snapshot.config.backupDirectory}/${newBackupName}`,
@@ -881,8 +923,11 @@ export class GitHubClient {
       backupPath: newBackupName
         ? `${snapshot.config.backupDirectory}/${newBackupName}`
         : null,
-      records: library.records,
-      index: library.index,
+      records: libraryChanged ? library.records : snapshot.records,
+      index: libraryChanged ? library.index : snapshot.index,
+      watchingRecords: watchingChanged
+        ? watching.records
+        : (snapshot.watchingRecords ?? []),
     };
   }
 }
@@ -1024,17 +1069,32 @@ export class GitHubAdminStore {
     };
   }
 
-  async batchUpdate(edits = [], additions = []) {
+  async batchUpdate(edits = [], additions = [], watchingEdits = []) {
     this.requireWriteAccess();
-    const snapshot = await this.client.loadSnapshot({ includeBackups: true });
+    const hasLibraryOps = Boolean(edits.length || additions.length);
+    const snapshot = await this.client.loadSnapshot({
+      includeBackups: hasLibraryOps,
+    });
+    const now = this.client.now();
     const result = applyLibraryChanges(
       snapshot.records,
       { edits, additions },
-      this.client.now(),
+      now,
     );
-    if (!result.updatedRecords.length && !result.addedRecords.length) {
+    const watchingResult = watchingEdits.length
+      ? applyWatchingChanges(snapshot.watchingRecords ?? [], watchingEdits, now)
+      : {
+          records: snapshot.watchingRecords ?? [],
+          dataText: snapshot.watchingText ?? "",
+          updatedRecords: [],
+        };
+    const totalUpdated =
+      result.updatedRecords.length + watchingResult.updatedRecords.length;
+    if (!totalUpdated && !result.addedRecords.length) {
       return {
         ...result,
+        updatedWatchingRecords: [],
+        watchingRecords: snapshot.watchingRecords ?? [],
         commit: "",
         backupPath: null,
         records: snapshot.records,
@@ -1045,11 +1105,13 @@ export class GitHubAdminStore {
     const published = await this.client.publish(
       snapshot,
       result,
-      `chore(data): update anime library (修改 ${result.updatedRecords.length} · 新增 ${result.addedRecords.length}): ${commitTitleSummary([...result.updatedRecords, ...result.addedRecords])}`,
+      `chore(data): update anime library (修改 ${totalUpdated} · 新增 ${result.addedRecords.length}): ${commitTitleSummary([...result.updatedRecords, ...watchingResult.updatedRecords, ...result.addedRecords])}`,
+      watchingResult.updatedRecords.length ? { watching: watchingResult } : {},
     );
     return {
       ...published,
       updatedRecords: result.updatedRecords,
+      updatedWatchingRecords: watchingResult.updatedRecords,
       addedRecords: result.addedRecords,
       skipped: result.skipped,
       changed: true,
@@ -1066,6 +1128,65 @@ export class GitHubAdminStore {
       `chore(data): delete ${recordIds.length} anime records`,
     );
     return published;
+  }
+
+  async saveWatchingRecord(recordId, changes) {
+    this.requireWriteAccess();
+    const snapshot = await this.client.loadSnapshot();
+    const result = updateWatchingRecord(
+      snapshot.watchingRecords ?? [],
+      recordId,
+      changes,
+      this.client.now(),
+    );
+    const published = await this.client.publish(
+      snapshot,
+      null,
+      `chore(watching): update ${result.record.title}`,
+      { watching: result },
+    );
+    return {
+      ...published,
+      record: result.record,
+    };
+  }
+
+  async deleteWatchingRecords(recordIds) {
+    this.requireWriteAccess();
+    const snapshot = await this.client.loadSnapshot();
+    const result = removeWatchingRecords(
+      snapshot.watchingRecords ?? [],
+      recordIds,
+    );
+    return this.client.publish(
+      snapshot,
+      null,
+      `chore(watching): delete ${recordIds.length} watching records`,
+      { watching: result },
+    );
+  }
+
+  async archiveWatchingRecord(recordId, changes = {}) {
+    this.requireWriteAccess();
+    const snapshot = await this.client.loadSnapshot({ includeBackups: true });
+    const result = archiveWatchingRecord(
+      snapshot.records,
+      snapshot.watchingRecords ?? [],
+      recordId,
+      changes,
+      this.client.now(),
+    );
+    const published = await this.client.publish(
+      snapshot,
+      result,
+      `chore(data): archive ${result.record.title} (${result.record.id})`,
+      { watching: result.watching },
+    );
+    return {
+      ...published,
+      record: result.record,
+      archivedFromId: result.archivedFromId,
+    };
   }
 
   async status() {

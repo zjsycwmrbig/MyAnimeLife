@@ -5131,3 +5131,151 @@ th:nth-child(4) {
     justify-self: start;
   }
 }
+
+.record-watching-label {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgb(38 120 103 / 12%);
+  color: #1f6b5b;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.record-watching-label.is-plan-to-watch {
+  border: 1px solid rgb(214 169 53 / 50%);
+  background: rgb(214 169 53 / 16%);
+  color: #8a6106;
+}
+
+.record-card-top .record-watching-label {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+.status-badge.is-watching {
+  background: rgb(38 120 103 / 13%);
+  color: #1f6b5b;
+}
+
+.status-badge.is-plan-to-watch {
+  border: 1px solid rgb(214 169 53 / 50%);
+  background: rgb(214 169 53 / 16%);
+  color: #8a6106;
+}
+
+.watching-episode-field {
+  padding: 10px 12px;
+  border: 1px solid var(--line, #d4dad4);
+  border-radius: 8px;
+  background: var(--surface-soft, #f7f8f5);
+  gap: 8px;
+}
+
+.watching-episode-field[hidden] {
+  display: none;
+}
+
+.watching-episode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.watching-episode-status {
+  color: #1f6b5b;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.watching-episode-status.is-plan-to-watch {
+  padding: 1px 8px;
+  border: 1px solid rgb(214 169 53 / 50%);
+  border-radius: 999px;
+  background: rgb(214 169 53 / 16%);
+  color: #8a6106;
+}
+
+.watching-episode-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.watching-episode-controls input {
+  width: 72px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.watching-episode-controls input::-webkit-outer-spin-button,
+.watching-episode-controls input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.episode-mini-button {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong, #b9c2bb);
+  border-radius: 6px;
+  background: var(--surface-strong, #fff);
+  color: var(--ink, #17201b);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.episode-mini-button:hover:not(:disabled) {
+  border-color: #1f6b5b;
+  color: #1f6b5b;
+}
+
+.episode-mini-button.is-plan-to-watch.is-active {
+  border-color: #b7791f;
+  background: #d69e2e;
+  color: #fff;
+}
+
+.episode-mini-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.button-archive {
+  border: 1px solid #1f6b5b;
+  background: rgb(38 120 103 / 10%);
+  color: #1f6b5b;
+}
+
+.button-archive:hover:not(:disabled) {
+  background: #1f6b5b;
+  color: #fff;
+}
+
+.button-archive[hidden] {
+  display: none;
+}
+
+.pending-kind.is-watching {
+  background: rgb(38 120 103 / 14%);
+  color: #1f6b5b;
+}

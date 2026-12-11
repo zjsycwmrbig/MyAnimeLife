@@ -37,14 +37,14 @@
     </section>
 
     {% if watchingRecords.length %}
-      <section id="watching-section" class="watching-shelf" aria-labelledby="watching-title">
-        <div class="watching-shelf-heading">
+      <section id="watching-section" class="collection watching-collection" aria-labelledby="watching-title">
+        <div class="collection-heading">
           <div>
             <p class="section-index">01 / WATCHING</p>
             <h2 id="watching-title">正在追</h2>
           </div>
-          <div class="watching-shelf-actions">
-            <span>共 {{ watchingStats.total }} 部在追</span>
+          <div class="watching-heading-meta">
+            <p class="results-summary">共 {{ watchingStats.total }} 部作品{% if watchingStats.planToWatch %}（含 {{ watchingStats.planToWatch }} 部待看）{% endif %}</p>
             <a class="watching-all-link" href="./watching/">
               <span>查看全部</span>
               {{ icon("chevron-right") }}
@@ -52,16 +52,37 @@
           </div>
         </div>
 
-        <div class="watching-grid" data-watching-grid>
+        <div class="records-grid" data-watching-grid>
           {% for record in watchingRecords %}
-            <article class="watching-card" data-watching-id="{{ record.id }}">
+            <article
+              class="record-card{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}"
+              data-share-record
+              data-share-id="{{ record.id }}"
+              data-share-title="{{ record.title }}"
+              data-share-cover="{{ record.coverUrl or '' }}"
+              data-share-bangumi-id="{{ record.externalIds.bangumi or '' }}"
+              data-share-rating="{{ record.ratingDisplay }}"
+              data-share-review="{{ record.reviewExcerpt }}"
+              data-share-season="{{ record.seasonLabel }}"
+              data-share-year="{{ record.yearLabel }}"
+              data-share-release="{{ record.releaseLabel }}"
+              data-record-id="{{ record.id }}"
+              data-watching-id="{{ record.id }}"
+              data-title="{{ record.title }}"
+              data-rating="{{ record.ratingValue }}"
+              data-year="{{ record.year or '' }}"
+              data-created="{{ record.createdAt }}"
+              data-updated="{{ record.updatedAt }}"
+              data-search="{{ record.searchText }}"
+              data-original-index="{{ loop.index0 }}"
+            >
               <a
-                class="watching-card-cover-link"
+                class="record-cover-link"
                 href="./{{ record.detailPath }}"
-                aria-label="查看《{{ record.title }}》追番进度"
+                aria-label="查看《{{ record.title }}》"
               >
                 <span
-                  class="watching-card-cover record-cover"
+                  class="record-cover"
                   data-bangumi-id="{{ record.externalIds.bangumi or '' }}"
                 >
                   <span class="cover-fallback" aria-hidden="true"></span>
@@ -69,7 +90,7 @@
                     <img
                       src="{{ record.coverUrl }}"
                       alt=""
-                      loading="{{ 'eager' if loop.index <= 4 else 'lazy' }}"
+                      loading="{{ 'eager' if loop.index <= 3 else 'lazy' }}"
                       decoding="async"
                       referrerpolicy="no-referrer"
                     />
@@ -77,40 +98,38 @@
                 </span>
               </a>
 
-              <div class="watching-card-body">
-                <div class="watching-card-topline">
-                  <span class="watching-episode-pill">
-                    <span class="watching-episode-dot" aria-hidden="true"></span>
-                    <span>{{ record.watchedEpisodeLabel }}</span>
-                  </span>
+              <div class="record-card-body">
+                <div class="record-card-topline">
+                  <p class="record-state is-watching{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}">{{ record.watchedEpisodeLabel }}</p>
                   <p class="record-rating{% if not record.hasRating %} is-empty{% endif %}">
                     {{ icon("star") }}
                     <span>{{ record.ratingDisplay }}</span>
                   </p>
                 </div>
 
-                <h3 class="watching-card-title">
+                <h3>
                   <a href="./{{ record.detailPath }}">{{ record.title }}</a>
                 </h3>
-                <p class="watching-card-meta">
+                <p class="record-meta">
                   <span>{{ record.yearLabel or "年份未知" }}</span>
                   {% if record.seasonLabel %}<span>{{ record.seasonLabel }}</span>{% endif %}
+                  <span>{{ record.sourceCount }} 个索引</span>
                 </p>
-                <p class="watching-card-excerpt">{{ record.reviewExcerpt }}</p>
+                <p class="record-excerpt">{{ record.reviewExcerpt }}</p>
 
-                <div class="watching-card-footer">
-                  <span>更新 {{ record.updatedLabel }}</span>
-                  {% if record.externalIds.bangumi %}
-                    <a
-                      href="https://bgm.tv/subject/{{ record.externalIds.bangumi }}"
-                      target="_blank"
-                      rel="noreferrer noopener"
-                    >
-                      Bangumi
-                    </a>
-                  {% else %}
-                    <a href="./{{ record.detailPath }}">详情</a>
-                  {% endif %}
+                <div class="record-card-footer">
+                  <span>{{ "在追 · 待开看" if record.isPlanToWatch else ("更新 " ~ record.updatedLabel) }}</span>
+                  <span>{{ record.releaseLabel or "年代未标注" }}</span>
+                  <button
+                    class="share-trigger record-share-trigger"
+                    data-share-trigger
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-label="分享《{{ record.title }}》"
+                    title="分享图片"
+                  >
+                    {{ icon("share") }}
+                  </button>
                 </div>
               </div>
             </article>

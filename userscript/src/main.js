@@ -6,6 +6,7 @@ import {
 import { createPersonalRecordStore } from "./core/personal-records.js";
 import { createRecognitionCacheStore } from "./core/recognition-cache.js";
 import { createCoverResolver } from "./core/cover-cache.js";
+import { createEpisodeCountResolver } from "./core/episode-cache.js";
 import { createGithubRecordsService } from "./core/github-records.js";
 import { toErrorMessage } from "./core/network.js";
 import { AnimeIndexService } from "./index/index-service.js";
@@ -30,6 +31,7 @@ async function bootstrap({ siteMode }) {
   const personalRecordStore = createPersonalRecordStore();
   const recognitionCache = createRecognitionCacheStore();
   const coverResolver = createCoverResolver();
+  const episodeCountResolver = createEpisodeCountResolver();
   const githubRecords = createGithubRecordsService({ settingsStore });
   const initialSettings = settingsStore.get();
   const indexService = new AnimeIndexService({
@@ -62,6 +64,7 @@ async function bootstrap({ siteMode }) {
     personalRecordStore,
     recognitionCache,
     coverResolver,
+    episodeCountResolver,
     githubRecords,
     siteMode,
     onOpen: () => {

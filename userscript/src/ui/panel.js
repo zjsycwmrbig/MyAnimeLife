@@ -2,6 +2,9 @@ import {
   Archive,
   Bot,
   Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleHelp,
@@ -58,7 +61,11 @@ import {
 import {
   MAX_WATCHED_EPISODE,
   WATCH_MODES,
+  buildEpisodePageModel,
+  episodePageForValue,
+  extractItemTotalEpisodes,
   formatWatchedEpisode,
+  formatWatchedEpisodeProgress,
   hasNumericRating,
   inferWatchMode,
   normalizeWatchMode,
@@ -293,6 +300,7 @@ export class ScoutPanel {
     this.personalRecordStore = options.personalRecordStore;
     this.recognitionCache = options.recognitionCache;
     this.coverResolver = options.coverResolver;
+    this.episodeCountResolver = options.episodeCountResolver;
     this.githubRecords = options.githubRecords;
     this.siteMode =
       options.siteMode === SITE_MODES.PASSIVE
@@ -316,6 +324,11 @@ export class ScoutPanel {
     this.recordInferredMode = WATCH_MODES.ARCHIVED;
     this.recordInferredReason = "";
     this.recordWatchedEpisode = null;
+    this.recordTotalEpisodes = null;
+    this.recordTotalEpisodesSource = "idle";
+    this.episodePickerOpen = false;
+    this.episodePickerPage = 0;
+    this.episodeLoadRequestId = 0;
     this.recordRemoteSource = null;
     this.recordDirty = false;
     this.recordRemoteRecord = null;
@@ -1095,32 +1108,65 @@ export class ScoutPanel {
       ],
     );
     this.episodeValue = element("span", {
-      className: "scout-record-value",
+      className: "scout-record-value scout-episode-value",
       text: "未记录",
     });
     this.episodeDecButton = element(
       "button",
       {
-        className: "scout-episode-step",
+        className: "scout-episode-chip",
         attrs: {
           type: "button",
           "aria-label": "减少一集",
         },
         on: { click: () => this.stepWatchedEpisode(-1) },
       },
-      [icon(Minus)],
+      [icon(Minus), "1"],
     );
+    this.episodeIncLabel = element("span", { text: "1 集" });
     this.episodeIncButton = element(
       "button",
       {
-        className: "scout-episode-step",
+        className: "scout-episode-quick-next",
         attrs: {
           type: "button",
           "aria-label": "增加一集",
         },
         on: { click: () => this.stepWatchedEpisode(1) },
       },
-      [icon(Plus)],
+      [icon(Plus), this.episodeIncLabel],
+    );
+    this.episodePickerToggleLabel = element("span", { text: "选集" });
+    this.episodePickerToggleButton = element(
+      "button",
+      {
+        className: "scout-episode-toggle",
+        attrs: {
+          type: "button",
+          "aria-expanded": "false",
+          "aria-controls": "scout-episode-picker",
+        },
+        on: { click: () => this.toggleEpisodePicker() },
+      },
+      [this.episodePickerToggleLabel, icon(ChevronDown)],
+    );
+    this.episodeClearButton = element(
+      "button",
+      {
+        className: "scout-episode-chip",
+        attrs: { type: "button" },
+        on: { click: () => this.selectWatchedEpisode(null) },
+      },
+      ["未记录"],
+    );
+    this.episodeZeroButton = element(
+      "button",
+      {
+        className: "scout-episode-chip is-plan-to-watch-chip",
+        attrs: { type: "button", title: "记为第 0 集（待看，仍归入正在追）" },
+        on: { click: () => this.selectWatchedEpisode(0) },
+      },
+      ["待看"],
     );
     this.episodeInput = element("input", {
       className: "scout-episode-input",
@@ -1132,12 +1178,83 @@ export class ScoutPanel {
         max: String(MAX_WATCHED_EPISODE),
         step: "1",
         placeholder: "集数",
-        "aria-label": "追到集数",
+        "aria-label": "手动输入追到集数",
       },
       on: {
         input: () => this.handleEpisodeInput(),
       },
     });
+    this.episodeSourceHint = element("span", {
+      className: "scout-episode-source",
+      text: "",
+    });
+    this.episodeGrid = element("div", {
+      className: "scout-episode-grid",
+      attrs: { role: "group", "aria-label": "选择追到集数" },
+    });
+    this.episodePrevPageButton = element(
+      "button",
+      {
+        className: "scout-episode-page-btn",
+        attrs: { type: "button", "aria-label": "上一页集数" },
+        on: { click: () => this.setEpisodePickerPage(this.episodePickerPage - 1) },
+      },
+      [icon(ChevronLeft), "上一页"],
+    );
+    this.episodePageSelect = element("select", {
+      className: "scout-episode-page-select",
+      attrs: { "aria-label": "选择集数分段" },
+      on: {
+        change: () =>
+          this.setEpisodePickerPage(Number.parseInt(this.episodePageSelect.value, 10) || 0),
+      },
+    });
+    this.episodeNextPageButton = element(
+      "button",
+      {
+        className: "scout-episode-page-btn",
+        attrs: { type: "button", "aria-label": "下一页集数" },
+        on: { click: () => this.setEpisodePickerPage(this.episodePickerPage + 1) },
+      },
+      ["下一页", icon(ChevronRight)],
+    );
+    this.episodePager = element(
+      "div",
+      {
+        className: "scout-episode-pager",
+        attrs: { hidden: "" },
+      },
+      [
+        this.episodePrevPageButton,
+        this.episodePageSelect,
+        this.episodeNextPageButton,
+      ],
+    );
+    this.episodePicker = element(
+      "div",
+      {
+        id: "scout-episode-picker",
+        className: "scout-episode-picker",
+        attrs: { hidden: "" },
+      },
+      [
+        element("div", { className: "scout-episode-picker-bar" }, [
+          element("div", { className: "scout-episode-quick-actions" }, [
+            this.episodeZeroButton,
+            this.episodeClearButton,
+            this.episodeDecButton,
+          ]),
+          element("label", { className: "scout-episode-jump" }, [
+            element("span", { text: "第" }),
+            this.episodeInput,
+            element("span", { text: "集" }),
+          ]),
+        ]),
+        this.episodeGrid,
+        this.episodePager,
+        this.episodeSourceHint,
+      ],
+    );
     this.episodeRow = element(
       "div",
       {
@@ -1145,15 +1262,17 @@ export class ScoutPanel {
         attrs: { hidden: "" },
       },
       [
-        element("div", { className: "scout-episode-meta" }, [
-          element("span", { className: "scout-range-label", text: "追到集数" }),
-          this.episodeValue,
+        element("div", { className: "scout-episode-head" }, [
+          element("div", { className: "scout-episode-meta" }, [
+            element("span", { className: "scout-range-label", text: "追番进度" }),
+            this.episodeValue,
+          ]),
+          element("div", { className: "scout-episode-controls" }, [
+            this.episodeIncButton,
+            this.episodePickerToggleButton,
+          ]),
         ]),
-        element("div", { className: "scout-episode-stepper" }, [
-          this.episodeDecButton,
-          this.episodeInput,
-          this.episodeIncButton,
-        ]),
+        this.episodePicker,
       ],
     );
     this.recordRatingValue = element("span", {
@@ -2816,9 +2935,204 @@ export class ScoutPanel {
     this.recordDirty = true;
     this.clearDuplicateWarning();
     this.setRecordStatus("正在缓存本机草稿", "progress");
+    if (normalized === WATCH_MODES.WATCHING) {
+      this.ensureRecordTotalEpisodes(this.recordItem);
+    } else {
+      this.episodePickerOpen = false;
+    }
     this.syncRecordWatchState();
     this.syncRecordGithubState();
     this.scheduleRecognitionDraftSave();
+  }
+
+  seedRecordTotalEpisodes(item) {
+    this.episodeLoadRequestId += 1;
+    const direct = extractItemTotalEpisodes(item);
+    if (direct !== null) {
+      this.recordTotalEpisodes = direct;
+      this.recordTotalEpisodesSource = "index";
+      return;
+    }
+    const peeked = this.episodeCountResolver?.peek?.(item) ?? null;
+    if (peeked) {
+      this.recordTotalEpisodes = peeked.totalEpisodes;
+      this.recordTotalEpisodesSource = peeked.source;
+      return;
+    }
+    this.recordTotalEpisodes = null;
+    this.recordTotalEpisodesSource = item?.sites?.bangumi ? "idle" : "none";
+  }
+
+  ensureRecordTotalEpisodes(item, { force = false } = {}) {
+    if (!item?.id || !this.episodeCountResolver) {
+      return;
+    }
+    if (!force && this.recordTotalEpisodesSource !== "idle") {
+      return;
+    }
+    const requestId = ++this.episodeLoadRequestId;
+    const itemId = item.id;
+    this.recordTotalEpisodesSource = "loading";
+    this.renderEpisodePicker();
+    Promise.resolve(this.episodeCountResolver(item))
+      .then((result) => {
+        if (requestId !== this.episodeLoadRequestId || this.recordItem?.id !== itemId) {
+          return;
+        }
+        this.recordTotalEpisodes = result?.totalEpisodes ?? null;
+        this.recordTotalEpisodesSource = result?.source ?? "empty";
+        this.episodePickerPage = episodePageForValue(this.recordWatchedEpisode);
+        this.syncRecordWatchState({ preserveInput: true });
+      })
+      .catch(() => {
+        if (requestId !== this.episodeLoadRequestId || this.recordItem?.id !== itemId) {
+          return;
+        }
+        this.recordTotalEpisodes = null;
+        this.recordTotalEpisodesSource = "error";
+        this.renderEpisodePicker();
+      });
+  }
+
+  toggleEpisodePicker() {
+    if (!this.recordItem || this.busy || this.recordSaving) {
+      return;
+    }
+    this.episodePickerOpen = !this.episodePickerOpen;
+    if (this.episodePickerOpen) {
+      this.episodePickerPage = episodePageForValue(this.recordWatchedEpisode);
+      this.ensureRecordTotalEpisodes(this.recordItem, {
+        force: this.recordTotalEpisodesSource === "error",
+      });
+    }
+    this.renderEpisodePicker();
+  }
+
+  setEpisodePickerPage(nextPage) {
+    const model = buildEpisodePageModel({
+      totalEpisodes: this.recordTotalEpisodes,
+      selectedEpisode: this.recordWatchedEpisode,
+      page: nextPage,
+    });
+    this.episodePickerPage = model.currentPage;
+    this.renderEpisodePicker();
+  }
+
+  selectWatchedEpisode(nextValue) {
+    if (!this.recordItem || this.busy || this.recordSaving) {
+      return;
+    }
+    const sanitized = sanitizeWatchedEpisode(nextValue, null);
+    this.recordWatchedEpisode = sanitized;
+    this.episodeInput.value = sanitized === null ? "" : String(sanitized);
+    this.episodePickerPage = episodePageForValue(sanitized);
+    this.enterRecordFocusMode();
+    this.recordDirty = true;
+    this.clearDuplicateWarning();
+    this.setRecordStatus("正在缓存本机草稿", "progress");
+    this.syncRecordWatchState();
+    this.syncRecordGithubState();
+    this.scheduleRecognitionDraftSave();
+  }
+
+  episodeSourceDescription(model) {
+    if (this.recordTotalEpisodesSource === "loading") {
+      return "正在从 Bangumi 获取总集数，当前也可直接翻页点选。";
+    }
+    if (this.recordTotalEpisodesSource === "index" && model.knownTotal) {
+      return `索引共 ${model.knownTotal} 集${model.showPagination ? `，共 ${model.totalPages} 页` : ""}`;
+    }
+    if (this.recordTotalEpisodesSource === "bangumi" && model.knownTotal) {
+      return `Bangumi 共 ${model.knownTotal} 集${model.showPagination ? `，共 ${model.totalPages} 页` : ""}`;
+    }
+    if (this.recordTotalEpisodesSource === "error") {
+      return "暂未获取到 Bangumi 总集数，可翻页点选或直接输入。";
+    }
+    return "索引未包含总集数，可翻页点选或直接输入集数。";
+  }
+
+  renderEpisodePicker() {
+    if (!this.episodePicker || !this.episodePickerToggleButton) {
+      return;
+    }
+    const isWatching = this.recordMode === WATCH_MODES.WATCHING;
+    const isOpen = isWatching && this.episodePickerOpen;
+    const disabled = !this.recordItem?.id || !this.personalRecordStore || this.recordSaving;
+    const selected = this.recordWatchedEpisode;
+    const isPlanToWatch = selected === 0;
+    this.episodeRow.classList.toggle("is-picker-open", isOpen);
+    this.episodeRow.classList.toggle("is-plan-to-watch", isPlanToWatch);
+    this.episodeValue.classList.toggle("is-plan-to-watch", isPlanToWatch);
+    if (this.episodeIncLabel) {
+      this.episodeIncLabel.textContent = isPlanToWatch ? "开看第 1 集" : "1 集";
+      this.episodeIncButton.setAttribute(
+        "aria-label",
+        isPlanToWatch ? "开始看第 1 集" : "增加一集",
+      );
+    }
+    this.episodePicker.hidden = !isOpen;
+    this.episodePickerToggleButton.setAttribute(
+      "aria-expanded",
+      isOpen ? "true" : "false",
+    );
+    this.episodePickerToggleLabel.textContent = isOpen ? "收起" : "选集";
+    this.episodePickerToggleButton.disabled = disabled;
+    if (!isOpen) {
+      return;
+    }
+
+    const model = buildEpisodePageModel({
+      totalEpisodes: this.recordTotalEpisodes,
+      selectedEpisode: selected,
+      page: this.episodePickerPage,
+    });
+    this.episodePickerPage = model.currentPage;
+
+    this.episodeClearButton.classList.toggle("is-selected", selected === null);
+    this.episodeClearButton.disabled = disabled;
+    this.episodeZeroButton.classList.toggle("is-selected", isPlanToWatch);
+    this.episodeZeroButton.disabled = disabled;
+
+    const fragment = document.createDocumentFragment();
+    for (const ep of model.episodes) {
+      const isSelected = selected === ep;
+      const isWatched = selected !== null && selected > 0 && ep < selected;
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "scout-episode-tile";
+      if (isSelected) {
+        tile.classList.add("is-selected");
+      } else if (isWatched) {
+        tile.classList.add("is-watched");
+      }
+      tile.textContent = String(ep);
+      tile.dataset.episode = String(ep);
+      tile.disabled = disabled;
+      tile.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      tile.setAttribute("aria-label", `第 ${ep} 集`);
+      tile.addEventListener("click", () => this.selectWatchedEpisode(ep));
+      fragment.append(tile);
+    }
+    this.episodeGrid.replaceChildren(fragment);
+
+    this.episodePager.hidden = !model.showPagination;
+    if (model.showPagination) {
+      const optionsFragment = document.createDocumentFragment();
+      for (const range of model.ranges) {
+        const opt = document.createElement("option");
+        opt.value = String(range.page);
+        opt.textContent = `第 ${range.label} 集`;
+        opt.selected = range.page === model.currentPage;
+        optionsFragment.append(opt);
+      }
+      this.episodePageSelect.replaceChildren(optionsFragment);
+      this.episodePageSelect.value = String(model.currentPage);
+      this.episodePageSelect.disabled = disabled;
+      this.episodePrevPageButton.disabled = disabled || !model.hasPrev;
+      this.episodeNextPageButton.disabled = disabled || !model.hasNext;
+    }
+
+    this.episodeSourceHint.textContent = this.episodeSourceDescription(model);
   }
 
   stepWatchedEpisode(delta) {
@@ -2842,6 +3156,7 @@ export class ScoutPanel {
         : clampNumber(current + delta, 0, MAX_WATCHED_EPISODE);
     this.recordWatchedEpisode = next;
     this.episodeInput.value = String(next);
+    this.episodePickerPage = episodePageForValue(next);
     this.enterRecordFocusMode();
     this.recordDirty = true;
     this.clearDuplicateWarning();
@@ -2861,6 +3176,7 @@ export class ScoutPanel {
     } else {
       try {
         this.recordWatchedEpisode = parseWatchedEpisodeInput(raw);
+        this.episodePickerPage = episodePageForValue(this.recordWatchedEpisode);
       } catch {
         // Keep previous sanitized episode for draft persistence; validate on save.
       }
@@ -2936,33 +3252,46 @@ export class ScoutPanel {
       const episode =
         this.recordRemoteRecord?.record?.watchedEpisode ??
         this.recordWatchedEpisode;
+      const sanitizedEpisode = sanitizeWatchedEpisode(episode, null);
+      const isPlanToWatchBanner = sanitizedEpisode === 0;
       const prefix = this.recordRemoteRecord ? "当前正在追" : "缓存显示正在追";
+      this.watchingBanner.classList.toggle("is-plan-to-watch", isPlanToWatchBanner);
       this.watchingBannerText.textContent =
-        sanitizeWatchedEpisode(episode, null) !== null
-          ? `${prefix} · ${formatWatchedEpisode(episode)}`
+        sanitizedEpisode !== null
+          ? `${prefix} · ${formatWatchedEpisode(sanitizedEpisode)}`
           : prefix;
     }
 
     this.episodeRow.hidden = !isWatching;
+    if (!isWatching) {
+      this.episodePickerOpen = false;
+    } else if (this.recordItem?.id && this.recordTotalEpisodesSource === "idle") {
+      this.ensureRecordTotalEpisodes(this.recordItem);
+    }
     if (!options.preserveInput) {
       this.episodeInput.value =
         this.recordWatchedEpisode === null
           ? ""
           : String(this.recordWatchedEpisode);
-      this.episodeValue.textContent = formatWatchedEpisode(
+      this.episodeValue.textContent = formatWatchedEpisodeProgress(
         this.recordWatchedEpisode,
+        this.recordTotalEpisodes,
       );
       this.episodeInput.removeAttribute("aria-invalid");
     } else {
       try {
         const parsed = parseWatchedEpisodeInput(this.episodeInput.value);
-        this.episodeValue.textContent = formatWatchedEpisode(parsed);
+        this.episodeValue.textContent = formatWatchedEpisodeProgress(
+          parsed,
+          this.recordTotalEpisodes,
+        );
         this.episodeInput.removeAttribute("aria-invalid");
       } catch {
         this.episodeValue.textContent = `请输入 0-${MAX_WATCHED_EPISODE} 整数`;
         this.episodeInput.setAttribute("aria-invalid", "true");
       }
     }
+    this.renderEpisodePicker();
   }
 
   persistRecognitionDraft(options = {}) {
@@ -3161,6 +3490,9 @@ export class ScoutPanel {
         record?.watchedEpisode,
         null,
       );
+      this.episodePickerOpen = false;
+      this.episodePickerPage = episodePageForValue(this.recordWatchedEpisode);
+      this.seedRecordTotalEpisodes(item);
       this.recordRating = record?.rating ?? null;
       this.recordDirty = false;
       this.reviewInput.value = record?.review ?? "";
@@ -3310,6 +3642,7 @@ export class ScoutPanel {
         this.recordSaving ||
         (this.recordWatchedEpisode !== null &&
           this.recordWatchedEpisode >= MAX_WATCHED_EPISODE);
+      this.renderEpisodePicker();
     }
     if (this.quickArchiveButton) {
       this.quickArchiveButton.disabled =
@@ -3521,6 +3854,8 @@ export class ScoutPanel {
         watchedEpisode = parseWatchedEpisodeInput(this.episodeInput?.value);
       } catch (error) {
         this.setRecordStatus(toErrorMessage(error), "error");
+        this.episodePickerOpen = true;
+        this.renderEpisodePicker();
         this.episodeInput?.setAttribute("aria-invalid", "true");
         this.episodeInput?.focus();
         this.showToast(toErrorMessage(error), {
