@@ -305,3 +305,25 @@ test("copies only template files that differ from the target", async () => {
   );
   assert.match(progress[3].message, /admin\/app\.js/u);
 });
+
+test("preserves existing target data/watching.jsonl when omitted from the template tree", () => {
+  const tree = buildTemplateTree(
+    {
+      tree: [
+        { type: "blob", path: "README.md", sha: "tpl-readme", mode: "100644" },
+        { type: "blob", path: "data/anime.jsonl", sha: "tpl-empty", mode: "100644" },
+      ],
+    },
+    {
+      tree: [
+        { type: "blob", path: "README.md", sha: "old-readme", mode: "100644" },
+        { type: "blob", path: "data/anime.jsonl", sha: "user-anime", mode: "100644" },
+        { type: "blob", path: "data/watching.jsonl", sha: "user-watching", mode: "100644" },
+      ],
+    },
+  );
+  const byPath = new Map(tree.map((entry) => [entry.path, entry.sha]));
+  assert.equal(byPath.get("README.md"), "tpl-readme");
+  assert.equal(byPath.get("data/anime.jsonl"), "user-anime");
+  assert.equal(byPath.get("data/watching.jsonl"), "user-watching");
+});

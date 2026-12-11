@@ -506,7 +506,15 @@ export class GitHubClient {
 
   async getBlobBase64For(repository, blobSha) {
     const payload = await this.getBlobFor(repository, blobSha);
-    if (payload?.encoding !== "base64" || !cleanString(payload.content)) {
+    if (
+      payload?.size === 0 &&
+      (payload?.content === "" ||
+        payload?.content === null ||
+        payload?.content === undefined)
+    ) {
+      return "";
+    }
+    if (payload?.encoding !== "base64" || typeof payload?.content !== "string") {
       throw new Error(`无法读取 GitHub 文件内容：${blobSha}`);
     }
     return cleanString(payload.content).replace(/\s+/gu, "");

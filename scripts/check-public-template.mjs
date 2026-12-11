@@ -59,9 +59,7 @@ if (!indexFile) {
 } else if (Number(indexFile.size) !== 0) {
   issues.push(`data/anime-index.jsonl 应为空，当前 ${indexFile.size} 字节`);
 }
-if (!watchingFile) {
-  issues.push("data/watching.jsonl 尚未创建");
-} else if (Number(watchingFile.size) !== 0) {
+if (watchingFile && Number(watchingFile.size) !== 0) {
   issues.push(`data/watching.jsonl 应为空，当前 ${watchingFile.size} 字节`);
 }
 if (!bangumiCacheFile) {

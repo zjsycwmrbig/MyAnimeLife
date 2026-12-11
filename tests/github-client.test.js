@@ -258,6 +258,44 @@ test("reads template file content through the authenticated Git Blob API", async
   assert.equal(request.headers.Authorization, "Bearer github_pat_secret");
 });
 
+test("reads empty 0-byte template blobs through the Git Blob API", async () => {
+  const emptySha = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+  const client = new GitHubClient({
+    repository: "example/personal",
+    token: "github_pat_secret",
+    fetchImpl: async () =>
+      response({
+        sha: emptySha,
+        size: 0,
+        encoding: "base64",
+        content: "",
+      }),
+  });
+
+  assert.equal(await client.getBlobBase64For("example/template", emptySha), "");
+
+  const textFile = await client.getTextFromTree(
+    "example/template",
+    { tree: [{ type: "blob", path: "data/empty.jsonl", sha: emptySha }] },
+    "data/empty.jsonl",
+  );
+  assert.equal(textFile.text, "");
+
+  const invalidClient = new GitHubClient({
+    repository: "example/personal",
+    fetchImpl: async () =>
+      response({
+        size: 12,
+        encoding: "base64",
+        content: null,
+      }),
+  });
+  await assert.rejects(
+    () => invalidClient.getBlobBase64For("example/template", "broken-sha"),
+    /无法读取 GitHub 文件内容：broken-sha/u,
+  );
+});
+
 test("publishes data, index, and rotated backups in one Git Data commit", async () => {
   const oldLibrary = buildLibraryData([
     {
