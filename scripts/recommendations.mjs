@@ -332,6 +332,291 @@ function compareCandidates(source, left, right) {
   });
 }
 
+function lookupCatalogEntry(catalogMetadata, subjectId) {
+  if (catalogMetadata instanceof Map) {
+    return catalogMetadata.get(subjectId) ?? null;
+  }
+  const normalized = normalizeCatalogEntry(catalogMetadata?.items?.[subjectId]);
+  return normalized?.displayTitle ? normalized : null;
+}
+
+function buildOwnedBySubject(records) {
+  const ownedBySubject = new Map();
+  for (const record of records ?? []) {
+    if (record?.deletedAt) {
+      continue;
+    }
+    const subjectId = cleanString(record?.externalIds?.bangumi);
+    if (subjectId && !ownedBySubject.has(subjectId)) {
+      ownedBySubject.set(subjectId, record);
+    }
+  }
+  return ownedBySubject;
+}
+
+function buildCandidateItem({
+  subjectId,
+  sharedCount,
+  dotProduct,
+  commonTags,
+  sourceNorm,
+  candidateNorm,
+  season,
+  document,
+  metadata,
+  ownedRecord,
+}) {
+  const candidateSeason = metadataSeason(metadata);
+  const similarity =
+    sourceNorm && candidateNorm
+      ? dotProduct / (sourceNorm * candidateNorm)
+      : 0;
+  const displayTitle =
+    cleanString(ownedRecord?.title) ||
+    cleanString(metadata?.displayTitle) ||
+    cleanString(metadata?.originalTitle) ||
+    `Bangumi #${subjectId}`;
+  const coverUrl =
+    cleanString(ownedRecord?.coverUrl) ||
+    cleanString(document?.coverUrl) ||
+    cleanString(metadata?.coverUrl) ||
+    null;
+  const tagHeat = commonTags.reduce(
+    (sum, tag) => sum + (Number(tag.count) || 0),
+    0,
+  );
+  return {
+    id: `bgm-${subjectId}`,
+    subjectId,
+    recordId: ownedRecord?.id ?? null,
+    owned: Boolean(ownedRecord),
+    title: displayTitle,
+    originalTitle:
+      cleanString(metadata?.originalTitle) ||
+      cleanString(metadata?.displayTitle) ||
+      null,
+    coverUrl,
+    type: cleanString(metadata?.type) || "unknown",
+    begin: cleanString(metadata?.begin) || null,
+    seasonLabel: cleanString(metadata?.seasonLabel) || null,
+    recordRating: finiteNumberOrNull(ownedRecord?.rating),
+    sharedCount,
+    similarity: Math.round(similarity * 10000) / 10000,
+    commonTags: commonTags
+      .sort(
+        (left, right) =>
+          right.weight - left.weight ||
+          right.count - left.count ||
+          left.name.localeCompare(right.name, "zh-CN"),
+      )
+      .slice(0, 6)
+      .map((tag) => tag.name),
+    score: document?.score ?? null,
+    ratingCount: Number.isInteger(Number(document?.ratingCount))
+      ? Number(document.ratingCount)
+      : 0,
+    tagHeat,
+    rank: document?.rank ?? null,
+    year: metadata?.year ?? null,
+    seasonMatch: sameSeason(season, candidateSeason),
+  };
+}
+
+function buildShardPayload({
+  generatedAt,
+  sourceId,
+  sourceSubjectId,
+  sourceTagCount,
+  items,
+}) {
+  const ownedTotal = items.filter((item) => item.owned).length;
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    generatedAt,
+    sourceId,
+    sourceBangumiId: sourceSubjectId || null,
+    sourceTagCount,
+    total: items.length,
+    ownedTotal,
+    unownedTotal: items.length - ownedTotal,
+    items,
+  };
+}
+
+export function compactPersonalRecommendationCache(entries) {
+  const subjects = {};
+  const sorted = [...(entries ?? [])].sort((left, right) =>
+    cleanString(left?.subjectId).localeCompare(
+      cleanString(right?.subjectId),
+      "en",
+      { numeric: true },
+    ),
+  );
+  for (const entry of sorted) {
+    const subjectId = cleanString(entry?.subjectId);
+    if (!subjectId) {
+      continue;
+    }
+    const tags = normalizeRecommendationTags(entry?.tags).map((tag) => [
+      tag.name,
+      tag.count,
+    ]);
+    const score = finiteNumberOrNull(entry?.score);
+    const ratingCount = Number.isInteger(Number(entry?.ratingCount))
+      ? Math.max(0, Number(entry.ratingCount))
+      : 0;
+    const rank = finiteNumberOrNull(entry?.rank);
+    const coverUrl = cleanString(entry?.coverUrl) || null;
+    if (
+      score === null &&
+      ratingCount === 0 &&
+      rank === null &&
+      !tags.length &&
+      !coverUrl
+    ) {
+      continue;
+    }
+    subjects[subjectId] = coverUrl
+      ? [score, ratingCount, rank, tags, coverUrl]
+      : [score, ratingCount, rank, tags];
+  }
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    subjects,
+  };
+}
+
+export function expandPersonalRecommendationCache(payload) {
+  const subjects = payload?.subjects;
+  if (!subjects || typeof subjects !== "object" || Array.isArray(subjects)) {
+    return [];
+  }
+  const entries = [];
+  for (const [subjectId, row] of Object.entries(subjects)) {
+    const id = cleanString(subjectId);
+    if (!id || !Array.isArray(row)) {
+      continue;
+    }
+    entries.push({
+      subjectId: id,
+      score: finiteNumberOrNull(row[0]),
+      ratingCount: Number(row[1]) || 0,
+      rank: finiteNumberOrNull(row[2]),
+      tags: Array.isArray(row[3]) ? row[3] : [],
+      coverUrl: cleanString(row[4]) || null,
+    });
+  }
+  return entries;
+}
+
+export function computeSimilarRecommendationsForRecord({
+  publicSnapshot,
+  catalogMetadata,
+  personalCacheEntries,
+  records,
+  record,
+  generatedAt,
+}) {
+  const timestamp = cleanString(generatedAt) || new Date().toISOString();
+  const sourceId = cleanString(record?.id);
+  const sourceSubjectId = cleanString(record?.externalIds?.bangumi);
+  if (!sourceSubjectId) {
+    return buildShardPayload({
+      generatedAt: timestamp,
+      sourceId,
+      sourceSubjectId: "",
+      sourceTagCount: 0,
+      items: [],
+    });
+  }
+  const documents = recommendationDocuments(
+    publicSnapshot,
+    personalCacheEntries,
+  );
+  const sourceDocument = documents.get(sourceSubjectId) ?? null;
+  const sourceTags = sourceDocument?.tags ?? [];
+  if (!sourceTags.length) {
+    return buildShardPayload({
+      generatedAt: timestamp,
+      sourceId,
+      sourceSubjectId,
+      sourceTagCount: 0,
+      items: [],
+    });
+  }
+
+  const sourceTagMap = new Map(sourceTags.map((tag) => [tag.key, tag]));
+  const documentFrequency = new Map();
+  const overlapping = [];
+  for (const document of documents.values()) {
+    const isSource = document.subjectId === sourceSubjectId;
+    let matchedTags = null;
+    for (const tag of document.tags) {
+      documentFrequency.set(tag.key, (documentFrequency.get(tag.key) ?? 0) + 1);
+      if (!isSource) {
+        const sourceTag = sourceTagMap.get(tag.key);
+        if (sourceTag) {
+          if (!matchedTags) {
+            matchedTags = [];
+          }
+          matchedTags.push(sourceTag);
+        }
+      }
+    }
+    if (matchedTags) {
+      overlapping.push({ document, matchedTags });
+    }
+  }
+
+  const totalDocuments = Math.max(1, documents.size);
+  const weightFor = (key) =>
+    Math.log((totalDocuments + 1) / ((documentFrequency.get(key) ?? 0) + 1)) +
+    1;
+  const sourceNorm = Math.sqrt(
+    sourceTags.reduce((sum, tag) => {
+      const weight = weightFor(tag.key);
+      return sum + weight * weight;
+    }, 0),
+  );
+  const ownedBySubject = buildOwnedBySubject(records);
+  const season = sourceSeason(record);
+  const items = overlapping
+    .map(({ document, matchedTags }) => {
+      let candidateNormSq = 0;
+      for (const tag of document.tags) {
+        const weight = weightFor(tag.key);
+        candidateNormSq += weight * weight;
+      }
+      let dotProduct = 0;
+      const commonTags = matchedTags.map((tag) => {
+        const weight = weightFor(tag.key);
+        dotProduct += weight * weight;
+        return { name: tag.name, count: tag.count, weight };
+      });
+      return buildCandidateItem({
+        subjectId: document.subjectId,
+        sharedCount: commonTags.length,
+        dotProduct,
+        commonTags,
+        sourceNorm,
+        candidateNorm: Math.sqrt(candidateNormSq),
+        season,
+        document,
+        metadata: lookupCatalogEntry(catalogMetadata, document.subjectId),
+        ownedRecord: ownedBySubject.get(document.subjectId) ?? null,
+      });
+    })
+    .sort((left, right) => compareCandidates(season, left, right));
+
+  return buildShardPayload({
+    generatedAt: timestamp,
+    sourceId,
+    sourceSubjectId,
+    sourceTagCount: sourceTags.length,
+    items,
+  });
+}
+
 function buildSourceRecommendations(options) {
   const {
     record,
@@ -373,80 +658,29 @@ function buildSourceRecommendations(options) {
   const sourceNorm = index.norms.get(sourceSubjectId) ?? 0;
   const season = sourceSeason(record);
   const items = [...shared.values()]
-    .map((candidate) => {
-      const document = documents.get(candidate.subjectId);
-      const metadata = metadataBySubject.get(candidate.subjectId) ?? null;
-      const candidateSeason = metadataSeason(metadata);
-      const candidateNorm = index.norms.get(candidate.subjectId) ?? 0;
-      const similarity =
-        sourceNorm && candidateNorm
-          ? candidate.dotProduct / (sourceNorm * candidateNorm)
-          : 0;
-      const ownedRecord = ownedBySubject.get(candidate.subjectId) ?? null;
-      const displayTitle =
-        cleanString(ownedRecord?.title) ||
-        cleanString(metadata?.displayTitle) ||
-        cleanString(metadata?.originalTitle) ||
-        `Bangumi #${candidate.subjectId}`;
-      const coverUrl =
-        cleanString(ownedRecord?.coverUrl) ||
-        cleanString(document?.coverUrl) ||
-        cleanString(metadata?.coverUrl) ||
-        null;
-      const tagHeat = candidate.commonTags.reduce(
-        (sum, tag) => sum + (Number(tag.count) || 0),
-        0,
-      );
-      return {
-        id: `bgm-${candidate.subjectId}`,
+    .map((candidate) =>
+      buildCandidateItem({
         subjectId: candidate.subjectId,
-        recordId: ownedRecord?.id ?? null,
-        owned: Boolean(ownedRecord),
-        title: displayTitle,
-        originalTitle:
-          cleanString(metadata?.originalTitle) ||
-          cleanString(metadata?.displayTitle) ||
-          null,
-        coverUrl,
-        type: cleanString(metadata?.type) || "unknown",
-        begin: cleanString(metadata?.begin) || null,
-        seasonLabel: cleanString(metadata?.seasonLabel) || null,
-        recordRating: finiteNumberOrNull(ownedRecord?.rating),
         sharedCount: candidate.sharedCount,
-        similarity: Math.round(similarity * 10000) / 10000,
-        commonTags: candidate.commonTags
-          .sort(
-            (left, right) =>
-              right.weight - left.weight ||
-              right.count - left.count ||
-              left.name.localeCompare(right.name, "zh-CN"),
-          )
-          .slice(0, 6)
-          .map((tag) => tag.name),
-        score: document?.score ?? null,
-        ratingCount: Number.isInteger(Number(document?.ratingCount))
-          ? Number(document.ratingCount)
-          : 0,
-        tagHeat,
-        rank: document?.rank ?? null,
-        year: metadata?.year ?? null,
-        seasonMatch: sameSeason(season, candidateSeason),
-      };
-    })
+        dotProduct: candidate.dotProduct,
+        commonTags: candidate.commonTags,
+        sourceNorm,
+        candidateNorm: index.norms.get(candidate.subjectId) ?? 0,
+        season,
+        document: documents.get(candidate.subjectId),
+        metadata: metadataBySubject.get(candidate.subjectId) ?? null,
+        ownedRecord: ownedBySubject.get(candidate.subjectId) ?? null,
+      }),
+    )
     .sort((left, right) => compareCandidates(season, left, right));
 
-  const ownedTotal = items.filter((item) => item.owned).length;
-  return {
-    schemaVersion: SCHEMA_VERSION,
+  return buildShardPayload({
     generatedAt,
     sourceId,
-    sourceBangumiId: sourceSubjectId || null,
+    sourceSubjectId,
     sourceTagCount: sourceTags.length,
-    total: items.length,
-    ownedTotal,
-    unownedTotal: items.length - ownedTotal,
     items,
-  };
+  });
 }
 
 export function createSimilarCatalogEntry(recordId, shard) {
@@ -477,16 +711,10 @@ export function prepareSimilarRecommendations({
       ? catalogMetadata
       : normalizePublicCatalogMetadata(catalogMetadata);
   const index = buildSimilarityIndex(documents);
-  const ownedBySubject = new Map();
   const publicRecords = (records ?? []).filter(
     (record) => !record.deletedAt,
   );
-  for (const record of publicRecords) {
-    const subjectId = cleanString(record.externalIds?.bangumi);
-    if (subjectId && !ownedBySubject.has(subjectId)) {
-      ownedBySubject.set(subjectId, record);
-    }
-  }
+  const ownedBySubject = buildOwnedBySubject(publicRecords);
 
   return {
     schemaVersion: SCHEMA_VERSION,

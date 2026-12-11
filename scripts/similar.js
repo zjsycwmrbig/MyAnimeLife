@@ -4,8 +4,23 @@
     return;
   }
 
-  const endpoint = section.dataset.similarEndpoint;
+  const endpoint = section.dataset.similarEndpoint ?? "";
   const version = section.dataset.similarVersion ?? "";
+  const recordId = section.dataset.similarRecordId ?? "";
+  const subjectId = (section.dataset.similarSubjectId ?? "").trim();
+  const seasonYear = parseOptionalInteger(section.dataset.similarSeasonYear);
+  const seasonNumber = parseOptionalInteger(section.dataset.similarSeasonNumber);
+  const publicEndpoint = section.dataset.similarPublicEndpoint ?? "";
+  const publicVersion = section.dataset.similarPublicVersion ?? "";
+  const catalogEndpoint = section.dataset.similarCatalogEndpoint ?? "";
+  const personalEndpoint = section.dataset.similarPersonalEndpoint ?? "";
+  const personalVersion = section.dataset.similarPersonalVersion ?? "";
+  const libraryEndpoint = section.dataset.similarLibraryEndpoint ?? "";
+  const libraryVersion = section.dataset.similarLibraryVersion ?? "";
+  const workerEndpoint = section.dataset.similarWorkerEndpoint ?? "";
+  const moduleEndpoint = section.dataset.similarModuleEndpoint ?? "";
+  const assetVersion = section.dataset.similarAssetVersion ?? "";
+  const hasClientSources = Boolean(recordId && publicEndpoint && moduleEndpoint);
   const scopeSwitch = section.querySelector("[data-similar-scope-switch]");
   const sortSelect = section.querySelector("[data-similar-sort]");
   const status = section.querySelector("[data-similar-status]");
@@ -28,7 +43,7 @@
   );
 
   if (
-    !endpoint ||
+    (!hasClientSources && !endpoint) ||
     !scopeSwitch ||
     !sortSelect ||
     !status ||
@@ -72,6 +87,155 @@
       element.textContent = text;
     }
     return element;
+  }
+
+  function parseOptionalInteger(value) {
+    const text = String(value ?? "").trim();
+    if (!/^-?\d+$/u.test(text)) {
+      return null;
+    }
+    return Number.parseInt(text, 10);
+  }
+
+  function versionedUrl(relativePath, tag) {
+    if (!relativePath) {
+      return "";
+    }
+    const url = new URL(relativePath, window.location.href);
+    if (tag) {
+      url.searchParams.set("v", tag);
+    }
+    return url.href;
+  }
+
+  async function fetchJsonResource(url, { optional = false } = {}) {
+    if (!url) {
+      return null;
+    }
+    const response = await fetch(url, {
+      headers: { Accept: "application/json" },
+    });
+    if (optional && response.status === 404) {
+      return null;
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    return response.json();
+  }
+
+  function computeInWorker(record, sources, workerUrl) {
+    return new Promise((resolve, reject) => {
+      if (!workerUrl || typeof Worker !== "function") {
+        const error = new Error("Worker unavailable");
+        error.fallbackToMainThread = true;
+        reject(error);
+        return;
+      }
+      let worker;
+      try {
+        worker = new Worker(workerUrl, { type: "module" });
+      } catch (cause) {
+        const error = new Error(cause?.message || "Worker init failed");
+        error.fallbackToMainThread = true;
+        reject(error);
+        return;
+      }
+      const requestId = `${record.id}:${Date.now()}`;
+      let settled = false;
+      const finish = (callback, value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        window.clearTimeout(timer);
+        worker.terminate();
+        callback(value);
+      };
+      const timer = window.setTimeout(() => {
+        finish(reject, new Error("相似推荐计算超时"));
+      }, 30000);
+      worker.addEventListener("message", (event) => {
+        const data = event.data;
+        if (!data || data.requestId !== requestId) {
+          return;
+        }
+        if (data.ok) {
+          finish(resolve, data.payload);
+        } else {
+          finish(reject, new Error(data.error || "相似推荐计算失败"));
+        }
+      });
+      worker.addEventListener("error", (event) => {
+        const error = new Error(event?.message || "Worker error");
+        error.fallbackToMainThread = true;
+        finish(reject, error);
+      });
+      worker.addEventListener("messageerror", () => {
+        const error = new Error("Worker message error");
+        error.fallbackToMainThread = true;
+        finish(reject, error);
+      });
+      worker.postMessage({ type: "compute", requestId, record, sources });
+    });
+  }
+
+  async function computeOnMainThread(record, sources, moduleUrl) {
+    const [engine, publicSnapshot, catalogMetadata, personalCache, library] =
+      await Promise.all([
+        import(moduleUrl),
+        fetchJsonResource(sources.publicUrl, { optional: true }),
+        fetchJsonResource(sources.catalogUrl, { optional: true }),
+        fetchJsonResource(sources.personalUrl, { optional: true }),
+        fetchJsonResource(sources.libraryUrl, { optional: true }),
+      ]);
+    return engine.computeSimilarRecommendationsForRecord({
+      publicSnapshot: publicSnapshot ?? { subjects: {} },
+      catalogMetadata: catalogMetadata ?? { items: {} },
+      personalCacheEntries:
+        engine.expandPersonalRecommendationCache(personalCache),
+      records: Array.isArray(library?.items) ? library.items : [],
+      record,
+      generatedAt: library?.generatedAt ?? publicSnapshot?.generatedAt ?? "",
+    });
+  }
+
+  async function loadClientRecommendations() {
+    if (!subjectId) {
+      return {
+        sourceId: recordId,
+        sourceBangumiId: null,
+        sourceTagCount: 0,
+        total: 0,
+        ownedTotal: 0,
+        unownedTotal: 0,
+        items: [],
+      };
+    }
+    const record = {
+      id: recordId,
+      externalIds: { bangumi: subjectId },
+      season:
+        seasonYear !== null || seasonNumber !== null
+          ? { year: seasonYear, number: seasonNumber }
+          : null,
+    };
+    const sources = {
+      publicUrl: versionedUrl(publicEndpoint, publicVersion),
+      catalogUrl: versionedUrl(catalogEndpoint, publicVersion),
+      personalUrl: versionedUrl(personalEndpoint, personalVersion),
+      libraryUrl: versionedUrl(libraryEndpoint, libraryVersion),
+    };
+    const workerUrl = versionedUrl(workerEndpoint, assetVersion);
+    const moduleUrl = versionedUrl(moduleEndpoint, assetVersion);
+    try {
+      return await computeInWorker(record, sources, workerUrl);
+    } catch (error) {
+      if (!error?.fallbackToMainThread) {
+        throw error;
+      }
+      return computeOnMainThread(record, sources, moduleUrl);
+    }
   }
 
   function numberOrNull(value) {
@@ -583,19 +747,16 @@
       return;
     }
     started = true;
+    if (hasClientSources && !subjectId) {
+      recommendations = await loadClientRecommendations();
+      syncControls();
+      return;
+    }
     renderLoading();
     try {
-      const url = new URL(endpoint, window.location.href);
-      if (version) {
-        url.searchParams.set("v", version);
-      }
-      const response = await fetch(url, {
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const payload = await response.json();
+      const payload = hasClientSources
+        ? await loadClientRecommendations()
+        : await fetchJsonResource(versionedUrl(endpoint, version));
       if (!payload || !Array.isArray(payload.items)) {
         throw new Error("推荐数据格式无效");
       }

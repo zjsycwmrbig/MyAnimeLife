@@ -28,9 +28,8 @@ import {
 } from "./watching-data.mjs";
 import { calculateInsights } from "./insights-data.mjs";
 import {
-  createSimilarCatalogEntry,
+  compactPersonalRecommendationCache,
   normalizePublicCatalogMetadata,
-  prepareSimilarRecommendations,
 } from "./recommendations.mjs";
 import { buildDiscoveryRecommendations } from "./discovery-recommendations.mjs";
 import { PROJECT_VERSION } from "./project-version.mjs";
@@ -770,36 +769,62 @@ async function writeFile(filePath, contents) {
   await fs.writeFile(filePath, contents);
 }
 
-async function writeSimilarRecommendationData(outputDirectory, options) {
-  const similarDirectory = path.join(outputDirectory, "data", "similar");
-  await fs.mkdir(similarDirectory, { recursive: true });
-  const prepared = prepareSimilarRecommendations(options);
-  const catalogEntries = new Map();
-  for (const [recordId, shard] of prepared.iterateShards()) {
-    await writeFile(
-      resolveInside(similarDirectory, `${recordId}.json`),
-      `${JSON.stringify(shard)}\n`,
-    );
-    catalogEntries.set(recordId, createSimilarCatalogEntry(recordId, shard));
+async function collectFilesSorted(directory, baseDirectory = directory) {
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  entries.sort((left, right) => left.name.localeCompare(right.name, "en"));
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectFilesSorted(fullPath, baseDirectory)));
+    } else if (entry.isFile()) {
+      files.push({
+        fullPath,
+        relativePath: path.relative(baseDirectory, fullPath).split(path.sep).join("/"),
+      });
+    }
   }
-  const items = [...catalogEntries.values()].sort((left, right) =>
-    left.recordId.localeCompare(right.recordId, "en", { numeric: true }),
-  );
+  return files;
+}
+
+async function hashDirectories(outputDirectory, relativeDirs, seed = "") {
+  const hash = crypto.createHash("sha256");
+  hash.update(String(seed));
+  for (const relativeDir of relativeDirs) {
+    const directory = path.join(outputDirectory, relativeDir);
+    const files = await collectFilesSorted(directory, outputDirectory);
+    for (const file of files) {
+      hash.update("\0");
+      hash.update(file.relativePath);
+      hash.update("\0");
+      hash.update(await fs.readFile(file.fullPath));
+    }
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+function resolveStableUpdatedAt(candidates, fallbackIso) {
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const value of candidates) {
+    if (!value) {
+      continue;
+    }
+    const parsed = Date.parse(String(value));
+    if (Number.isFinite(parsed) && parsed > latest) {
+      latest = parsed;
+    }
+  }
+  return Number.isFinite(latest) ? new Date(latest).toISOString() : fallbackIso;
+}
+
+async function writePersonalRecommendationCache(outputDirectory, entries) {
+  const payload = compactPersonalRecommendationCache(entries);
+  const text = `${JSON.stringify(payload)}\n`;
   await writeFile(
-    resolveInside(outputDirectory, "data", "similar-catalog.json"),
-    `${JSON.stringify(
-      {
-        schemaVersion: prepared.schemaVersion,
-        generatedAt: prepared.generatedAt,
-        documentCount: prepared.documentCount,
-        metadataCount: prepared.metadataCount,
-        itemCount: items.length,
-        items,
-      },
-      null,
-      2,
-    )}\n`,
+    resolveInside(outputDirectory, "data", "similar-personal-cache.json"),
+    text,
   );
+  return text;
 }
 
 export async function buildSite(options = {}) {
@@ -877,7 +902,20 @@ export async function buildSite(options = {}) {
     bangumiCacheEntries: bangumiCache.entries,
   });
   const stats = insights.summary;
-  const generatedAt = now.toISOString();
+  const buildTimestamp = now.toISOString();
+  const generatedAt = resolveStableUpdatedAt(
+    [
+      ...publicEntries.flatMap((entry) => [entry.updatedAt, entry.createdAt]),
+      ...publicWatchingEntries.flatMap((entry) => [
+        entry.updatedAt,
+        entry.createdAt,
+      ]),
+      ...bangumiCache.entries.map((entry) => entry.fetchedAt),
+      publicBangumiData.snapshot?.generatedAt,
+      publicBangumiData.catalog?.generatedAt,
+    ],
+    buildTimestamp,
+  );
   const catalogMetadata = normalizePublicCatalogMetadata(
     publicBangumiData.catalog,
   );
@@ -886,7 +924,7 @@ export async function buildSite(options = {}) {
     catalogMetadata,
     personalCacheEntries: bangumiCache.entries,
     records: publicEntries,
-    generatedAt,
+    generatedAt: buildTimestamp,
   });
   const outputDirectory = resolveInside(root, config.outputDirectory);
   const environment = createNunjucksEnvironment(template.directory);
@@ -899,33 +937,55 @@ export async function buildSite(options = {}) {
     publicBangumiData.snapshotText,
     publicBangumiData.catalogText,
   );
+  const publicDataVersion = dataVersion(
+    publicBangumiData.snapshotText,
+    publicBangumiData.catalogText,
+  );
+  const libraryOnlyVersion = dataVersion(
+    libraryData.dataText,
+    libraryData.indexText,
+  );
 
   await fs.rm(outputDirectory, { recursive: true, force: true });
   await fs.mkdir(outputDirectory, { recursive: true });
-  await writeSimilarRecommendationData(outputDirectory, {
-    publicSnapshot: publicBangumiData.snapshot,
-    catalogMetadata,
-    personalCacheEntries: bangumiCache.entries,
-    records: publicEntries,
-    generatedAt,
-  });
+  const personalCacheText = await writePersonalRecommendationCache(
+    outputDirectory,
+    bangumiCache.entries,
+  );
+  const personalCacheVersion = dataVersion(personalCacheText);
   await writeFile(
     resolveInside(outputDirectory, "data", "recommendations.json"),
-    `${JSON.stringify(discoveryRecommendations, null, 2)}\n`,
+    `${JSON.stringify(discoveryRecommendations)}\n`,
   );
   await fs.cp(
     path.join(template.directory, template.manifest.assets),
     path.join(outputDirectory, "assets"),
     { recursive: true },
   );
-  await fs.copyFile(
-    path.join(root, "scripts", "share-card.js"),
-    path.join(outputDirectory, "assets", "share.js"),
-  );
+  const browserScripts = [
+    "library-data.mjs",
+    "catalog-data.mjs",
+    "duplicate-data.mjs",
+    "admin-data.mjs",
+    "site-settings.mjs",
+    "insights-data.mjs",
+    "bangumi-cache-data.mjs",
+    "watching-data.mjs",
+    "recommendations.mjs",
+  ];
+  await fs.mkdir(path.join(outputDirectory, "scripts"), { recursive: true });
   await Promise.all([
+    fs.copyFile(
+      path.join(root, "scripts", "share-card.js"),
+      path.join(outputDirectory, "assets", "share.js"),
+    ),
     fs.copyFile(
       path.join(root, "scripts", "similar.js"),
       path.join(outputDirectory, "assets", "similar.js"),
+    ),
+    fs.copyFile(
+      path.join(root, "scripts", "similar-worker.js"),
+      path.join(outputDirectory, "assets", "similar-worker.js"),
     ),
     fs.copyFile(
       path.join(root, "scripts", "similar.css"),
@@ -943,7 +1003,29 @@ export async function buildSite(options = {}) {
       path.join(root, "scripts", "watching.css"),
       path.join(outputDirectory, "assets", "watching.css"),
     ),
+    ...browserScripts.map((file) =>
+      fs.copyFile(
+        path.join(root, "scripts", file),
+        path.join(outputDirectory, "scripts", file),
+      ),
+    ),
   ]);
+  const assetVersion = await hashDirectories(
+    outputDirectory,
+    ["assets", "scripts"],
+    PROJECT_VERSION,
+  );
+  const detailSimilarSources = {
+    publicEndpoint: "../../admin/bangumi-public.json",
+    publicVersion: publicDataVersion,
+    catalogEndpoint: "../../admin/bangumi-public-catalog.json",
+    personalEndpoint: "../../data/similar-personal-cache.json",
+    personalVersion: personalCacheVersion,
+    libraryEndpoint: "../../data/library.json",
+    libraryVersion: libraryOnlyVersion,
+    workerEndpoint: "../../assets/similar-worker.js",
+    moduleEndpoint: "../../scripts/recommendations.mjs",
+  };
 
   const common = {
     site: config.site,
@@ -952,7 +1034,7 @@ export async function buildSite(options = {}) {
     generatedAtLabel,
     dataVersion: libraryDataVersion,
     projectVersion: PROJECT_VERSION,
-    assetVersion: generatedAt.replace(/[^0-9A-Za-z]/gu, ""),
+    assetVersion,
     share: normalizeShareConfig(config.share, config.template),
     dataEndpoint: "data/library.json",
     watchingEndpoint: "data/watching.json",
@@ -1036,8 +1118,7 @@ export async function buildSite(options = {}) {
       homeUrl: "../../",
       assetRoot: "../../assets/",
       record,
-      similarEndpoint: `../../data/similar/${record.id}.json`,
-      similarCatalogEndpoint: "../../data/similar-catalog.json",
+      similarSources: detailSimilarSources,
       repositoryEditUrl: repository.url
         ? `${repository.url}/edit/${repository.branch}/${config.dataFile}`
         : "",
@@ -1082,8 +1163,7 @@ export async function buildSite(options = {}) {
         homeUrl: "../../",
         assetRoot: "../../assets/",
         record,
-        similarEndpoint: "",
-        similarCatalogEndpoint: "",
+        similarSources: null,
         repositoryEditUrl: repository.url
           ? `${repository.url}/edit/${repository.branch}/${watchingRelativePath}`
           : "",
@@ -1128,7 +1208,7 @@ export async function buildSite(options = {}) {
   };
   await writeFile(
     path.join(outputDirectory, "data/library.json"),
-    `${JSON.stringify(library, null, 2)}\n`,
+    `${JSON.stringify(library)}\n`,
   );
   const watchingPayload = {
     schemaVersion: 1,
@@ -1155,32 +1235,13 @@ export async function buildSite(options = {}) {
   };
   await writeFile(
     path.join(outputDirectory, "data/watching.json"),
-    `${JSON.stringify(watchingPayload, null, 2)}\n`,
+    `${JSON.stringify(watchingPayload)}\n`,
   );
   await writeFile(path.join(outputDirectory, ".nojekyll"), "");
   await fs.cp(
     path.join(root, "admin"),
     path.join(outputDirectory, "admin"),
     { recursive: true },
-  );
-  const browserScripts = [
-    "library-data.mjs",
-    "catalog-data.mjs",
-    "duplicate-data.mjs",
-    "admin-data.mjs",
-    "site-settings.mjs",
-    "insights-data.mjs",
-    "bangumi-cache-data.mjs",
-    "watching-data.mjs",
-  ];
-  await fs.mkdir(path.join(outputDirectory, "scripts"), { recursive: true });
-  await Promise.all(
-    browserScripts.map((file) =>
-      fs.copyFile(
-        path.join(root, "scripts", file),
-        path.join(outputDirectory, "scripts", file),
-      ),
-    ),
   );
   await writeFile(
     path.join(outputDirectory, "admin", "config.js"),
@@ -1206,6 +1267,7 @@ export async function buildSite(options = {}) {
     entryCount: records.length,
     watchingCount: watchingRecords.length,
     generatedAt,
+    assetVersion,
     template: config.template,
     warnings: buildWarnings,
   };

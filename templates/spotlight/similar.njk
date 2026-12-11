@@ -1,8 +1,20 @@
 <section
   class="detail-section similar-section"
   data-similar-anime
-  data-similar-endpoint="{{ similarEndpoint }}"
-  data-similar-version="{{ dataVersion }}"
+  data-similar-record-id="{{ record.id }}"
+  data-similar-subject-id="{{ record.externalIds.bangumi or '' }}"
+  data-similar-season-year="{{ record.season.year if record.season and record.season.year is not none else '' }}"
+  data-similar-season-number="{{ record.season.number if record.season and record.season.number is not none else '' }}"
+  data-similar-public-endpoint="{{ similarSources.publicEndpoint if similarSources else '' }}"
+  data-similar-public-version="{{ similarSources.publicVersion if similarSources else '' }}"
+  data-similar-catalog-endpoint="{{ similarSources.catalogEndpoint if similarSources else '' }}"
+  data-similar-personal-endpoint="{{ similarSources.personalEndpoint if similarSources else '' }}"
+  data-similar-personal-version="{{ similarSources.personalVersion if similarSources else '' }}"
+  data-similar-library-endpoint="{{ similarSources.libraryEndpoint if similarSources else '' }}"
+  data-similar-library-version="{{ similarSources.libraryVersion if similarSources else '' }}"
+  data-similar-worker-endpoint="{{ similarSources.workerEndpoint if similarSources else '' }}"
+  data-similar-module-endpoint="{{ similarSources.moduleEndpoint if similarSources else '' }}"
+  data-similar-asset-version="{{ assetVersion }}"
   aria-labelledby="similar-title"
 >
   <div class="section-marker">04</div>

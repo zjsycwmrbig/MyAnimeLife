@@ -2,8 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildSimilarRecommendations,
+  compactPersonalRecommendationCache,
+  computeSimilarRecommendationsForRecord,
   createSimilarCatalogEntry,
   createSimilarCatalogIndex,
+  expandPersonalRecommendationCache,
   normalizePublicCatalogMetadata,
   prepareSimilarRecommendations,
 } from "../scripts/recommendations.mjs";
@@ -247,4 +250,62 @@ test("streams recommendation shards with identical payloads and catalog metadata
   assert.equal(prepared.metadataCount, eager.metadataCount);
   assert.deepEqual([...streamedShards.entries()], [...eager.shards.entries()]);
   assert.deepEqual(streamedEntries, createSimilarCatalogIndex(eager).items);
+});
+
+test("computes single-record recommendations identically to full shard build", () => {
+  const input = fixture();
+  input.personalCacheEntries = [
+    {
+      subjectId: "1",
+      tags: [{ name: "机战", count: 240 }, { name: "经典", count: 150 }],
+    },
+    {
+      subjectId: "3",
+      coverUrl: "https://example.test/custom-3.jpg",
+      tags: [{ name: "经典", count: 120 }],
+    },
+    {
+      subjectId: "999",
+      score: null,
+      ratingCount: 0,
+      rank: null,
+      tags: [],
+    },
+  ];
+  const rawCatalog = {
+    items: {
+      1: ["源作品", "Source", 2020, "TV", "2020-01-01", 1, "第1季", null],
+      2: ["公共标题", "Owned", 2021, "TV", "2021-01-01", 1, "第1季", "https://example.test/2.jpg"],
+      3: ["未收录候选", "Candidate", 2022, "TV", "2022-01-01", 2, "第2季", "https://example.test/3.jpg"],
+      4: ["无关作品", "Other", 2022, "TV", "2022-01-01", 1, "第1季", null],
+    },
+  };
+  const compactCache = compactPersonalRecommendationCache(input.personalCacheEntries);
+  assert.equal("999" in compactCache.subjects, false);
+  const expandedCache = expandPersonalRecommendationCache(compactCache);
+
+  const expected = buildSimilarRecommendations({
+    ...input,
+    personalCacheEntries: input.personalCacheEntries.slice(0, 2),
+  }).shards.get("source-anime");
+  const actual = computeSimilarRecommendationsForRecord({
+    publicSnapshot: input.publicSnapshot,
+    catalogMetadata: rawCatalog,
+    personalCacheEntries: expandedCache,
+    records: input.records,
+    record: input.records[0],
+    generatedAt,
+  });
+  assert.deepEqual(actual, expected);
+
+  const empty = computeSimilarRecommendationsForRecord({
+    publicSnapshot: input.publicSnapshot,
+    catalogMetadata: rawCatalog,
+    personalCacheEntries: expandedCache,
+    records: input.records,
+    record: record("no-bgm", "", { externalIds: {} }),
+    generatedAt,
+  });
+  assert.equal(empty.sourceTagCount, 0);
+  assert.deepEqual(empty.items, []);
 });

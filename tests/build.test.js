@@ -264,9 +264,9 @@ test("ships three independently buildable templates", async () => {
     assert.doesNotMatch(indexHtml, /recommendations\.js\?v=/u);
     assert.match(
       indexHtml,
-      /name="myanimelife-project-version" content="1\.6\.0"/u,
+      /name="myanimelife-project-version" content="1\.6\.1"/u,
     );
-    assert.match(indexHtml, /项目 v1\.6\.0/u);
+    assert.match(indexHtml, /项目 v1\.6\.1/u);
     assert.match(indexHtml, /id="records-pagination"/u);
     assert.match(indexHtml, /aria-label="记录分页"/u);
     assert.match(indexHtml, /id="pagination-size"/u);
@@ -297,9 +297,11 @@ test("ships three independently buildable templates", async () => {
     assert.match(indexHtml, /value="created-desc"/u);
     assert.match(indexHtml, /<option value="10">10<\/option>/u);
     assert.match(indexHtml, /<option value="100">100<\/option>/u);
-    assert.match(indexHtml, /styles\.css\?v=20261025T120000000Z/u);
-    assert.match(indexHtml, /share\.js\?v=20261025T120000000Z/u);
-    assert.match(indexHtml, /app\.js\?v=20261025T120000000Z/u);
+    const assetVersion = result.assetVersion;
+    assert.match(assetVersion, /^[0-9a-f]{16}$/u);
+    assert.match(indexHtml, new RegExp(`styles\\.css\\?v=${assetVersion}`, "u"));
+    assert.match(indexHtml, new RegExp(`share\\.js\\?v=${assetVersion}`, "u"));
+    assert.match(indexHtml, new RegExp(`app\\.js\\?v=${assetVersion}`, "u"));
     assert.match(indexHtml, /class="header-icon-link header-admin-link"/u);
     assert.match(indexHtml, /aria-haspopup="dialog"/u);
 
@@ -325,11 +327,11 @@ test("ships three independently buildable templates", async () => {
     assert.match(recommendationsHtml, /data-recommendation-grid/u);
     assert.match(
       recommendationsHtml,
-      /recommendations\.css\?v=20261025T120000000Z/u,
+      new RegExp(`recommendations\\.css\\?v=${assetVersion}`, "u"),
     );
     assert.match(
       recommendationsHtml,
-      /recommendations\.js\?v=20261025T120000000Z/u,
+      new RegExp(`recommendations\\.js\\?v=${assetVersion}`, "u"),
     );
     assert.match(
       recommendationsHtml,
@@ -357,33 +359,41 @@ test("ships three independently buildable templates", async () => {
     assert.match(detailHtml, /value="score-asc"/u);
     assert.match(detailHtml, /value="popularity-desc"/u);
     assert.match(detailHtml, /value="heat-desc"/u);
-    assert.match(detailHtml, /similar\.css\?v=20261025T120000000Z/u);
-    assert.match(detailHtml, /similar\.js\?v=20261025T120000000Z/u);
-
-    const similarShardRaw = await fs.readFile(
-      path.join(
-        fixtureRoot,
-        "dist",
-        "data",
-        "similar",
-        `${validRecord.id}.json`,
-      ),
+    assert.match(detailHtml, new RegExp(`similar\\.css\\?v=${assetVersion}`, "u"));
+    assert.match(detailHtml, new RegExp(`similar\\.js\\?v=${assetVersion}`, "u"));
+    assert.match(
+      detailHtml,
+      new RegExp(`data-similar-record-id="${validRecord.id}"`, "u"),
+    );
+    assert.match(
+      detailHtml,
+      /data-similar-public-endpoint="\.\.\/\.\.\/admin\/bangumi-public\.json"/u,
+    );
+    assert.match(
+      detailHtml,
+      /data-similar-personal-endpoint="\.\.\/\.\.\/data\/similar-personal-cache\.json"/u,
+    );
+    assert.match(
+      detailHtml,
+      /data-similar-worker-endpoint="\.\.\/\.\.\/assets\/similar-worker\.js"/u,
+    );
+    assert.match(
+      detailHtml,
+      /data-similar-module-endpoint="\.\.\/\.\.\/scripts\/recommendations\.mjs"/u,
+    );
+    await assert.rejects(
+      fs.access(path.join(fixtureRoot, "dist", "data", "similar")),
+    );
+    await assert.rejects(
+      fs.access(path.join(fixtureRoot, "dist", "data", "similar-catalog.json")),
+    );
+    const personalCacheRaw = await fs.readFile(
+      path.join(fixtureRoot, "dist", "data", "similar-personal-cache.json"),
       "utf8",
     );
-    const similarShard = JSON.parse(similarShardRaw);
-    assert.equal(similarShardRaw, `${JSON.stringify(similarShard)}\n`);
-    assert.equal(similarShard.sourceId, validRecord.id);
-    assert.equal(similarShard.sourceTagCount, 0);
-    assert.deepEqual(similarShard.items, []);
-
-    const similarCatalog = JSON.parse(
-      await fs.readFile(
-        path.join(fixtureRoot, "dist", "data", "similar-catalog.json"),
-        "utf8",
-      ),
-    );
-    assert.equal(similarCatalog.itemCount, 1);
-    assert.equal(similarCatalog.items[0].recordId, validRecord.id);
+    const personalCache = JSON.parse(personalCacheRaw);
+    assert.equal(personalCacheRaw, `${JSON.stringify(personalCache)}\n`);
+    assert.deepEqual(personalCache.subjects, {});
 
     const insightsHtml = await fs.readFile(
       path.join(fixtureRoot, "dist", "insights", "index.html"),
@@ -404,7 +414,7 @@ test("ships three independently buildable templates", async () => {
     assert.match(insightsHtml, /aria-haspopup="dialog"/u);
     assert.match(
       insightsHtml,
-      /share\.js\?v=20261025T120000000Z/u,
+      new RegExp(`share\\.js\\?v=${assetVersion}`, "u"),
     );
 
     const compareHtml = await fs.readFile(
@@ -425,8 +435,8 @@ test("ships three independently buildable templates", async () => {
     assert.match(compareHtml, /id="ratingDifferenceList"/u);
     assert.match(compareHtml, /data-compare-tab="taste"/u);
     assert.match(compareHtml, /id="share-comparison-data"/u);
-    assert.match(compareHtml, /share\.js\?v=20261025T120000000Z/u);
-    assert.match(compareHtml, /insights\.js\?v=20261025T120000000Z/u);
+    assert.match(compareHtml, new RegExp(`share\\.js\\?v=${assetVersion}`, "u"));
+    assert.match(compareHtml, new RegExp(`insights\\.js\\?v=${assetVersion}`, "u"));
 
     const shareScript = await fs.readFile(
       path.join(fixtureRoot, "dist", "assets", "share.js"),
@@ -480,8 +490,10 @@ test("ships three independently buildable templates", async () => {
       "scripts/duplicate-data.mjs",
       "scripts/admin-data.mjs",
       "scripts/insights-data.mjs",
+      "scripts/recommendations.mjs",
       "assets/share.js",
       "assets/similar.js",
+      "assets/similar-worker.js",
       "assets/similar.css",
       "assets/recommendations.js",
       "assets/recommendations.css",
@@ -498,7 +510,7 @@ test("ships three independently buildable templates", async () => {
     assert.match(adminHtml, /加入待提交/u);
 
     const modules = [];
-    for (const directory of ["admin", "scripts"]) {
+    for (const directory of ["admin", "scripts", "assets"]) {
       const folder = path.join(fixtureRoot, "dist", directory);
       for (const name of await fs.readdir(folder)) {
         if (/\.(?:js|mjs)$/u.test(name)) {
@@ -521,13 +533,21 @@ test("ships three independently buildable templates", async () => {
       }
     }
 
-    const library = JSON.parse(
-      await fs.readFile(
-        path.join(fixtureRoot, "dist", "data", "library.json"),
-        "utf8",
-      ),
+    const libraryRaw = await fs.readFile(
+      path.join(fixtureRoot, "dist", "data", "library.json"),
+      "utf8",
     );
+    const library = JSON.parse(libraryRaw);
+    assert.equal(libraryRaw, `${JSON.stringify(library)}\n`);
     assert.equal(library.itemCount, 1);
+    const recommendationsRaw = await fs.readFile(
+      path.join(fixtureRoot, "dist", "data", "recommendations.json"),
+      "utf8",
+    );
+    assert.equal(
+      recommendationsRaw,
+      `${JSON.stringify(JSON.parse(recommendationsRaw))}\n`,
+    );
 
     await fs.rm(fixtureRoot, { recursive: true, force: true });
   }
@@ -879,6 +899,46 @@ test("filters active cross-file watching overlaps with a warning and rejects inv
       ]),
     );
     await assert.rejects(() => buildSite({ root: fixtureRoot }));
+  } finally {
+    await fs.rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("keeps assetVersion and detail HTML deterministic across builds with unchanged inputs", async () => {
+  const fixtureRoot = await createBuildFixture("default");
+  await writeLibrary(fixtureRoot, [validRecord]);
+  try {
+    const first = await buildSite({
+      root: fixtureRoot,
+      now: new Date("2026-10-25T12:00:00Z"),
+    });
+    const detailPath = path.join(
+      fixtureRoot,
+      "dist",
+      "anime",
+      validRecord.id,
+      "index.html",
+    );
+    const firstDetailHtml = await fs.readFile(detailPath, "utf8");
+    const firstLibraryRaw = await fs.readFile(
+      path.join(fixtureRoot, "dist", "data", "library.json"),
+      "utf8",
+    );
+
+    const second = await buildSite({
+      root: fixtureRoot,
+      now: new Date("2026-11-02T08:30:00Z"),
+    });
+    const secondDetailHtml = await fs.readFile(detailPath, "utf8");
+    const secondLibraryRaw = await fs.readFile(
+      path.join(fixtureRoot, "dist", "data", "library.json"),
+      "utf8",
+    );
+
+    assert.equal(second.assetVersion, first.assetVersion);
+    assert.equal(second.generatedAt, first.generatedAt);
+    assert.equal(secondDetailHtml, firstDetailHtml);
+    assert.equal(secondLibraryRaw, firstLibraryRaw);
   } finally {
     await fs.rm(fixtureRoot, { recursive: true, force: true });
   }
