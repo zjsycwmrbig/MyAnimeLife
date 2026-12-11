@@ -449,7 +449,18 @@ function buildSourceRecommendations(options) {
   };
 }
 
-export function buildSimilarRecommendations({
+export function createSimilarCatalogEntry(recordId, shard) {
+  return {
+    recordId,
+    sourceBangumiId: cleanString(shard?.sourceBangumiId) || null,
+    sourceTagCount: Number(shard?.sourceTagCount) || 0,
+    total: Number(shard?.total) || 0,
+    ownedTotal: Number(shard?.ownedTotal) || 0,
+    unownedTotal: Number(shard?.unownedTotal) || 0,
+  };
+}
+
+export function prepareSimilarRecommendations({
   publicSnapshot,
   catalogMetadata,
   personalCacheEntries,
@@ -477,29 +488,44 @@ export function buildSimilarRecommendations({
     }
   }
 
-  const shards = new Map();
-  for (const record of publicRecords) {
-    const sourceSubjectId = cleanString(record.externalIds?.bangumi);
-    const sourceDocument = documents.get(sourceSubjectId) ?? null;
-    shards.set(
-      cleanString(record.id),
-      buildSourceRecommendations({
-        record,
-        sourceDocument,
-        documents,
-        index,
-        metadataBySubject,
-        ownedBySubject,
-        generatedAt: timestamp,
-      }),
-    );
-  }
-
   return {
     schemaVersion: SCHEMA_VERSION,
     generatedAt: timestamp,
     documentCount: documents.size,
     metadataCount: metadataBySubject.size,
+    *iterateShards() {
+      for (const record of publicRecords) {
+        const sourceSubjectId = cleanString(record.externalIds?.bangumi);
+        const sourceDocument = documents.get(sourceSubjectId) ?? null;
+        yield [
+          cleanString(record.id),
+          buildSourceRecommendations({
+            record,
+            sourceDocument,
+            documents,
+            index,
+            metadataBySubject,
+            ownedBySubject,
+            generatedAt: timestamp,
+          }),
+        ];
+      }
+    },
+  };
+}
+
+export function buildSimilarRecommendations(options) {
+  const prepared = prepareSimilarRecommendations(options);
+  const shards = new Map();
+  for (const [recordId, shard] of prepared.iterateShards()) {
+    shards.set(recordId, shard);
+  }
+
+  return {
+    schemaVersion: prepared.schemaVersion,
+    generatedAt: prepared.generatedAt,
+    documentCount: prepared.documentCount,
+    metadataCount: prepared.metadataCount,
     shards,
   };
 }
@@ -514,14 +540,7 @@ export function createSimilarCatalogIndex(recommendations) {
     metadataCount: Number(recommendations?.metadataCount) || 0,
     itemCount: shards.size,
     items: [...shards.entries()]
-      .map(([recordId, shard]) => ({
-        recordId,
-        sourceBangumiId: cleanString(shard?.sourceBangumiId) || null,
-        sourceTagCount: Number(shard?.sourceTagCount) || 0,
-        total: Number(shard?.total) || 0,
-        ownedTotal: Number(shard?.ownedTotal) || 0,
-        unownedTotal: Number(shard?.unownedTotal) || 0,
-      }))
+      .map(([recordId, shard]) => createSimilarCatalogEntry(recordId, shard))
       .sort((left, right) =>
         left.recordId.localeCompare(right.recordId, "en", { numeric: true }),
       ),

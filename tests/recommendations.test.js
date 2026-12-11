@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildSimilarRecommendations,
+  createSimilarCatalogEntry,
   createSimilarCatalogIndex,
   normalizePublicCatalogMetadata,
+  prepareSimilarRecommendations,
 } from "../scripts/recommendations.mjs";
 
 const generatedAt = "2026-10-30T12:00:00.000Z";
@@ -223,4 +225,26 @@ test("creates a lightweight catalog index for generated shards", () => {
     ownedTotal: 1,
     unownedTotal: 1,
   });
+});
+
+test("streams recommendation shards with identical payloads and catalog metadata", () => {
+  const input = fixture();
+  const eager = buildSimilarRecommendations(input);
+  const prepared = prepareSimilarRecommendations(input);
+  const streamedShards = new Map();
+  const streamedEntries = [];
+  for (const [recordId, shard] of prepared.iterateShards()) {
+    streamedShards.set(recordId, shard);
+    streamedEntries.push(createSimilarCatalogEntry(recordId, shard));
+  }
+  streamedEntries.sort((left, right) =>
+    left.recordId.localeCompare(right.recordId, "en", { numeric: true }),
+  );
+
+  assert.equal(prepared.schemaVersion, eager.schemaVersion);
+  assert.equal(prepared.generatedAt, eager.generatedAt);
+  assert.equal(prepared.documentCount, eager.documentCount);
+  assert.equal(prepared.metadataCount, eager.metadataCount);
+  assert.deepEqual([...streamedShards.entries()], [...eager.shards.entries()]);
+  assert.deepEqual(streamedEntries, createSimilarCatalogIndex(eager).items);
 });

@@ -264,9 +264,9 @@ test("ships three independently buildable templates", async () => {
     assert.doesNotMatch(indexHtml, /recommendations\.js\?v=/u);
     assert.match(
       indexHtml,
-      /name="myanimelife-project-version" content="1\.5\.1"/u,
+      /name="myanimelife-project-version" content="1\.5\.2"/u,
     );
-    assert.match(indexHtml, /项目 v1\.5\.1/u);
+    assert.match(indexHtml, /项目 v1\.5\.2/u);
     assert.match(indexHtml, /id="records-pagination"/u);
     assert.match(indexHtml, /aria-label="记录分页"/u);
     assert.match(indexHtml, /id="pagination-size"/u);
@@ -360,18 +360,18 @@ test("ships three independently buildable templates", async () => {
     assert.match(detailHtml, /similar\.css\?v=20261025T120000000Z/u);
     assert.match(detailHtml, /similar\.js\?v=20261025T120000000Z/u);
 
-    const similarShard = JSON.parse(
-      await fs.readFile(
-        path.join(
-          fixtureRoot,
-          "dist",
-          "data",
-          "similar",
-          `${validRecord.id}.json`,
-        ),
-        "utf8",
+    const similarShardRaw = await fs.readFile(
+      path.join(
+        fixtureRoot,
+        "dist",
+        "data",
+        "similar",
+        `${validRecord.id}.json`,
       ),
+      "utf8",
     );
+    const similarShard = JSON.parse(similarShardRaw);
+    assert.equal(similarShardRaw, `${JSON.stringify(similarShard)}\n`);
     assert.equal(similarShard.sourceId, validRecord.id);
     assert.equal(similarShard.sourceTagCount, 0);
     assert.deepEqual(similarShard.items, []);

@@ -28,9 +28,9 @@ import {
 } from "./watching-data.mjs";
 import { calculateInsights } from "./insights-data.mjs";
 import {
-  buildSimilarRecommendations,
-  createSimilarCatalogIndex,
+  createSimilarCatalogEntry,
   normalizePublicCatalogMetadata,
+  prepareSimilarRecommendations,
 } from "./recommendations.mjs";
 import { buildDiscoveryRecommendations } from "./discovery-recommendations.mjs";
 import { PROJECT_VERSION } from "./project-version.mjs";
@@ -743,11 +743,14 @@ function createNunjucksEnvironment(templateDirectory) {
 }
 
 function dataVersion(...texts) {
-  return crypto
-    .createHash("sha256")
-    .update(texts.join("\n"))
-    .digest("hex")
-    .slice(0, 16);
+  const hash = crypto.createHash("sha256");
+  for (let index = 0; index < texts.length; index += 1) {
+    if (index > 0) {
+      hash.update("\n");
+    }
+    hash.update(String(texts[index] ?? ""));
+  }
+  return hash.digest("hex").slice(0, 16);
 }
 
 async function writeFile(filePath, contents) {
@@ -755,20 +758,35 @@ async function writeFile(filePath, contents) {
   await fs.writeFile(filePath, contents);
 }
 
-async function writeSimilarRecommendationData(outputDirectory, recommendations) {
+async function writeSimilarRecommendationData(outputDirectory, options) {
   const similarDirectory = path.join(outputDirectory, "data", "similar");
   await fs.mkdir(similarDirectory, { recursive: true });
-  await Promise.all(
-    [...recommendations.shards.entries()].map(([recordId, shard]) =>
-      writeFile(
-        resolveInside(similarDirectory, `${recordId}.json`),
-        `${JSON.stringify(shard, null, 2)}\n`,
-      ),
-    ),
+  const prepared = prepareSimilarRecommendations(options);
+  const catalogEntries = new Map();
+  for (const [recordId, shard] of prepared.iterateShards()) {
+    await writeFile(
+      resolveInside(similarDirectory, `${recordId}.json`),
+      `${JSON.stringify(shard)}\n`,
+    );
+    catalogEntries.set(recordId, createSimilarCatalogEntry(recordId, shard));
+  }
+  const items = [...catalogEntries.values()].sort((left, right) =>
+    left.recordId.localeCompare(right.recordId, "en", { numeric: true }),
   );
   await writeFile(
     resolveInside(outputDirectory, "data", "similar-catalog.json"),
-    `${JSON.stringify(createSimilarCatalogIndex(recommendations), null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        schemaVersion: prepared.schemaVersion,
+        generatedAt: prepared.generatedAt,
+        documentCount: prepared.documentCount,
+        metadataCount: prepared.metadataCount,
+        itemCount: items.length,
+        items,
+      },
+      null,
+      2,
+    )}\n`,
   );
 }
 
@@ -847,23 +865,19 @@ export async function buildSite(options = {}) {
     bangumiCacheEntries: bangumiCache.entries,
   });
   const stats = insights.summary;
-  const recommendations = buildSimilarRecommendations({
-    publicSnapshot: publicBangumiData.snapshot,
-    catalogMetadata: normalizePublicCatalogMetadata(publicBangumiData.catalog),
-    personalCacheEntries: bangumiCache.entries,
-    records: publicEntries,
-    generatedAt: now.toISOString(),
-  });
+  const generatedAt = now.toISOString();
+  const catalogMetadata = normalizePublicCatalogMetadata(
+    publicBangumiData.catalog,
+  );
   const discoveryRecommendations = buildDiscoveryRecommendations({
     publicSnapshot: publicBangumiData.snapshot,
-    catalogMetadata: normalizePublicCatalogMetadata(publicBangumiData.catalog),
+    catalogMetadata,
     personalCacheEntries: bangumiCache.entries,
     records: publicEntries,
-    generatedAt: now.toISOString(),
+    generatedAt,
   });
   const outputDirectory = resolveInside(root, config.outputDirectory);
   const environment = createNunjucksEnvironment(template.directory);
-  const generatedAt = now.toISOString();
   const generatedAtLabel = formatDateTime(generatedAt);
   const libraryDataVersion = dataVersion(
     libraryData.dataText,
@@ -876,7 +890,13 @@ export async function buildSite(options = {}) {
 
   await fs.rm(outputDirectory, { recursive: true, force: true });
   await fs.mkdir(outputDirectory, { recursive: true });
-  await writeSimilarRecommendationData(outputDirectory, recommendations);
+  await writeSimilarRecommendationData(outputDirectory, {
+    publicSnapshot: publicBangumiData.snapshot,
+    catalogMetadata,
+    personalCacheEntries: bangumiCache.entries,
+    records: publicEntries,
+    generatedAt,
+  });
   await writeFile(
     resolveInside(outputDirectory, "data", "recommendations.json"),
     `${JSON.stringify(discoveryRecommendations, null, 2)}\n`,
