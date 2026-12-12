@@ -1,5 +1,6 @@
 import {
   Archive,
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -45,6 +46,11 @@ import {
 } from "../core/settings.js";
 import { normalizeCoverUrl } from "../core/cover-url.js";
 import { seasonLabelFromItem } from "../core/season.js";
+import {
+  formatMangaSourceSummary,
+  normalizeMangaTitle,
+  safeHttpUrl,
+} from "../../../scripts/manga-source-data.mjs";
 import {
   AlreadyArchivedError,
   DuplicateRecordError,
@@ -301,6 +307,7 @@ export class ScoutPanel {
     this.recognitionCache = options.recognitionCache;
     this.coverResolver = options.coverResolver;
     this.episodeCountResolver = options.episodeCountResolver;
+    this.mangaSourceResolver = options.mangaSourceResolver;
     this.githubRecords = options.githubRecords;
     this.siteMode =
       options.siteMode === SITE_MODES.PASSIVE
@@ -360,6 +367,7 @@ export class ScoutPanel {
     this.pageKind = "generic";
     this.presentationPageKind = null;
     this.coverRequestId = 0;
+    this.mangaRequestId = 0;
     this.busy = false;
     this.searchTimer = null;
     this.dragState = null;
@@ -872,6 +880,29 @@ export class ScoutPanel {
     }, [icon(ExternalLink), "打开 Bangumi"]);
     this.bangumiLink.hidden = true;
     this.resultActions.append(this.siteLink, this.bangumiLink);
+
+    this.mangaSourceSummary = element("span", {
+      className: "scout-manga-summary",
+    });
+    this.mangaSourceLinks = element("span", {
+      className: "scout-manga-links",
+    });
+    this.mangaSourceRange = element("div", {
+      className: "scout-manga-range",
+    });
+    this.mangaSourceRange.hidden = true;
+    this.mangaSourceNote = element("div", { className: "scout-manga-note" }, [
+      element("div", { className: "scout-manga-main" }, [
+        element("span", { className: "scout-manga-label" }, [
+          icon(BookOpen),
+          "原作漫画",
+        ]),
+        this.mangaSourceSummary,
+        this.mangaSourceLinks,
+      ]),
+      this.mangaSourceRange,
+    ]);
+    this.mangaSourceNote.hidden = true;
 
     this.resultList = element("div", { className: "scout-list" });
     this.resultListSection = element("section", { className: "scout-section" }, [
@@ -1574,6 +1605,7 @@ export class ScoutPanel {
         this.evidenceStrip,
         this.resultActions,
       ]),
+      this.mangaSourceNote,
     ]);
 
     return element("div", {
@@ -2661,6 +2693,7 @@ export class ScoutPanel {
     }
 
     this.renderSelectedCover(item);
+    this.renderMangaSource(item);
     this.renderResultRows(this.resultList, result.results, {
       emptyText: "本地索引没有返回候选，可尝试手动搜索或 AI 识别。",
       selectedId: item?.id ?? null,
@@ -2711,6 +2744,94 @@ export class ScoutPanel {
       })
       .catch(() => {
         // Cover lookup is optional and must not block recognition.
+      });
+  }
+
+  setMangaSourceInfo(info, item = null) {
+    const summary = info ? formatMangaSourceSummary(info) : null;
+    if (!summary) {
+      this.mangaSourceNote.hidden = true;
+      this.mangaSourceSummary.textContent = "";
+      this.mangaSourceLinks.replaceChildren();
+      this.mangaSourceRange.textContent = "";
+      this.mangaSourceRange.hidden = true;
+      return;
+    }
+
+    const animeTitle = item ? itemDisplayTitle(item) : "";
+    const showMangaTitle =
+      Boolean(info.title) &&
+      normalizeMangaTitle(info.title) !== normalizeMangaTitle(animeTitle);
+    const headlineParts = [];
+    if (showMangaTitle) {
+      headlineParts.push(`《${info.title}》`);
+    }
+    if (summary.summaryText) {
+      headlineParts.push(summary.summaryText);
+    }
+    this.mangaSourceSummary.textContent = headlineParts.join(" · ");
+    this.mangaSourceNote.title = summary.sourceLabel
+      ? `原作漫画信息来源：${summary.sourceLabel}`
+      : "原作漫画进度";
+
+    this.mangaSourceLinks.replaceChildren();
+    for (const [key, label] of [
+      ["bangumi", "Bangumi"],
+      ["anilist", "AniList"],
+      ["mangaupdates", "MU"],
+    ]) {
+      const href = safeHttpUrl(info.links?.[key]);
+      if (!href) {
+        continue;
+      }
+      this.mangaSourceLinks.append(
+        element(
+          "a",
+          {
+            className: "scout-manga-link",
+            attrs: {
+              href,
+              target: "_blank",
+              rel: "noreferrer noopener",
+            },
+            text: label,
+          },
+        ),
+      );
+    }
+    this.mangaSourceLinks.hidden = this.mangaSourceLinks.childElementCount === 0;
+
+    if (summary.adaptationText) {
+      this.mangaSourceRange.textContent = `动画对应：${summary.adaptationText}`;
+      this.mangaSourceRange.hidden = false;
+    } else {
+      this.mangaSourceRange.textContent = "";
+      this.mangaSourceRange.hidden = true;
+    }
+
+    this.mangaSourceNote.hidden = false;
+  }
+
+  renderMangaSource(item) {
+    const requestId = ++this.mangaRequestId;
+    if (!item || !this.mangaSourceResolver) {
+      this.setMangaSourceInfo(null);
+      return;
+    }
+    const peeked = this.mangaSourceResolver.peek?.(item);
+    if (peeked?.hit) {
+      this.setMangaSourceInfo(peeked.info, item);
+      return;
+    }
+    this.setMangaSourceInfo(null);
+    Promise.resolve(this.mangaSourceResolver(item))
+      .then((info) => {
+        if (requestId === this.mangaRequestId) {
+          this.setMangaSourceInfo(info, item);
+        }
+      })
+      .catch(() => {
+        // Source manga lookup is optional and stays hidden on failure.
       });
   }
 

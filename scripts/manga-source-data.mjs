@@ -1,0 +1,892 @@
+const ANILIST_ENDPOINT = "https://graphql.anilist.co";
+const BANGUMI_API_BASE = "https://api.bgm.tv/v0";
+const MANGAUPDATES_API_BASE = "https://api.mangaupdates.com/v1";
+
+const ANILIST_MEDIA_QUERY = `
+query ($id: Int, $idMal: Int) {
+  Media(id: $id, idMal: $idMal, type: ANIME) {
+    id
+    idMal
+    source
+    title {
+      native
+      romaji
+      english
+    }
+    relations {
+      edges {
+        relationType
+        node {
+          id
+          idMal
+          type
+          format
+          status
+          chapters
+          volumes
+          title {
+            native
+            romaji
+            english
+          }
+          siteUrl
+          externalLinks {
+            site
+            url
+          }
+        }
+      }
+    }
+  }
+}
+`.trim();
+
+const VALID_STATUSES = new Set(["FINISHED", "RELEASING", "HIATUS", "CANCELLED"]);
+const VALID_ANILIST_MANGA_FORMATS = new Set(["MANGA", "ONE_SHOT"]);
+const BANGUMI_BOOK_RELATIONS = new Set(["原作", "书籍"]);
+const MANGA_SOURCE_TAGS = new Set(["漫画改", "漫改"]);
+const NON_MANGA_SOURCE_TAGS = new Set([
+  "原创",
+  "轻小说改",
+  "轻改",
+  "小说改",
+  "游戏改",
+  "gal改",
+  "galgame改",
+  "视觉小说改",
+  "网文改",
+  "广播剧改",
+  "舞台剧改",
+]);
+const MANGAUPDATES_EXCLUDED_TYPES = new Set([
+  "novel",
+  "light novel",
+  "doujinshi",
+  "drama cd",
+  "artbook",
+]);
+const NON_MANGA_TITLE_PATTERN =
+  /piano\s*score|band\s*score|music\s*collection|soundtrack|guide\s*book|fan\s*book|art\s*book|anthology|ピアノ|バンド[・\s]*スコア|ミュージック[・\s]*コレクション|サウンドトラック|楽譜|乐谱|公式ガイド|ガイドブック|ファンブック|画集|イラスト集|原画集|設定資料|设定资料|ノベライズ|小説版|小说版|^小説[\s　]|^小说[\s　]|アンソロジー|公式コミックアンソロジー/iu;
+const SPINOFF_TITLE_PATTERN =
+  /spin-?off|film\s*comic|anime\s*comic|外伝|外传|スピンオフ|前日譚|前日谈|短編集|短篇集|総集編|总集编|フィルムコミック|アニメコミック|公式アンソロ/iu;
+const PLACEHOLDER_TEXT_PATTERN = /^(?:n\/?a|none|unknown|tba|tbd|nil|null|[-—–?？.]+)$/iu;
+
+const STATUS_LABELS = {
+  FINISHED: "已完结",
+  RELEASING: "连载中",
+  HIATUS: "休刊中",
+  CANCELLED: "已腰斩",
+};
+
+const SOURCE_LABELS = {
+  bangumi: "Bangumi",
+  anilist: "AniList",
+  mangaupdates: "MangaUpdates",
+};
+
+const MAX_BANGUMI_CANDIDATES = 4;
+
+export function parsePositiveInt(value) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value > 0 ? value : null;
+  }
+  const text = String(value ?? "").trim();
+  if (!/^\d+$/u.test(text)) {
+    return null;
+  }
+  const parsed = Number(text);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function parsePositiveNumber(value) {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) {
+      return null;
+    }
+    return Math.round(value * 100) / 100;
+  }
+  const text = String(value ?? "").trim();
+  if (!/^\d+(?:\.\d{1,2})?$/u.test(text)) {
+    return null;
+  }
+  const parsed = Number(text);
+  return Number.isFinite(parsed) && parsed > 0
+    ? Math.round(parsed * 100) / 100
+    : null;
+}
+
+export function formatChapterNumber(value) {
+  const number = parsePositiveNumber(value);
+  if (number === null) {
+    return "";
+  }
+  return Number.isInteger(number) ? String(number) : String(number);
+}
+
+export function safeHttpUrl(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeMangaTitle(value) {
+  return String(value ?? "")
+    .normalize("NFKC")
+    .toLocaleLowerCase()
+    .replace(
+      /[\s\-–—_·•・:：!！?？,，.。'’"“”‘`()（）[\]【】{}<>《》「」『』~～/\\|+]+/gu,
+      "",
+    )
+    .trim();
+}
+
+function cleanText(value) {
+  const text = String(value ?? "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return text || null;
+}
+
+function decodeBasicEntities(value) {
+  return String(value ?? "")
+    .replace(/&amp;/gu, "&")
+    .replace(/&lt;/gu, "<")
+    .replace(/&gt;/gu, ">")
+    .replace(/&quot;/gu, '"')
+    .replace(/&#0*39;/gu, "'");
+}
+
+function sanitizeAdaptationText(value, maxLength = 200) {
+  const decoded = decodeBasicEntities(value)
+    .replace(/\r?\n+/gu, "；")
+    .replace(/\s+/gu, " ")
+    .replace(/^；+|；+$/gu, "")
+    .trim();
+  if (!decoded || PLACEHOLDER_TEXT_PATTERN.test(decoded)) {
+    return null;
+  }
+  return decoded.length > maxLength
+    ? `${decoded.slice(0, maxLength - 1).trimEnd()}…`
+    : decoded;
+}
+
+function normalizeStatus(value) {
+  const normalized = String(value ?? "")
+    .trim()
+    .toUpperCase();
+  return VALID_STATUSES.has(normalized) ? normalized : null;
+}
+
+function pushUniqueTitles(target, values) {
+  const seen = new Set(target.map((item) => normalizeMangaTitle(item)).filter(Boolean));
+  for (const value of values) {
+    const cleaned = cleanText(value);
+    if (!cleaned) {
+      continue;
+    }
+    const key = normalizeMangaTitle(cleaned);
+    if (!key || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    target.push(cleaned);
+  }
+}
+
+function readInfoboxValue(infobox, keys) {
+  if (!Array.isArray(infobox)) {
+    return null;
+  }
+  const keySet = new Set(keys);
+  for (const entry of infobox) {
+    if (!entry || !keySet.has(String(entry.key ?? "").trim())) {
+      continue;
+    }
+    if (typeof entry.value === "string") {
+      const cleaned = cleanText(entry.value);
+      if (cleaned) {
+        return cleaned;
+      }
+    }
+  }
+  return null;
+}
+
+function parseInfoboxCount(infobox, keys) {
+  const raw = readInfoboxValue(infobox, keys);
+  if (!raw) {
+    return null;
+  }
+  const match = raw.match(
+    /^\s*(\d{1,5})(?:\s*[话話卷册冊回])?(?:\s*[（(].*)?$/u,
+  );
+  return match ? parsePositiveInt(match[1]) : null;
+}
+
+export function isBangumiMangaAdaptation(subject) {
+  const tags = Array.isArray(subject?.tags) ? subject.tags : [];
+  let mangaScore = 0;
+  let otherScore = 0;
+  for (const tag of tags) {
+    const name = String(tag?.name ?? "")
+      .trim()
+      .toLocaleLowerCase();
+    const count = Number(tag?.count ?? 0);
+    if (!name || !Number.isFinite(count) || count <= 0) {
+      continue;
+    }
+    if (MANGA_SOURCE_TAGS.has(name)) {
+      mangaScore = Math.max(mangaScore, count);
+    } else if (NON_MANGA_SOURCE_TAGS.has(name)) {
+      otherScore = Math.max(otherScore, count);
+    }
+  }
+  return mangaScore > 0 && mangaScore > otherScore;
+}
+
+export function extractBangumiMangaCandidateIds(relations, options = {}) {
+  if (!Array.isArray(relations)) {
+    return [];
+  }
+  const animeId = parsePositiveInt(options.animeId);
+  const normalizedAnimeTitles = (options.animeTitles ?? [])
+    .map((title) => normalizeMangaTitle(title))
+    .filter(Boolean);
+  const scored = [];
+  const seenIds = new Set();
+
+  for (const entry of relations) {
+    const id = parsePositiveInt(entry?.id);
+    if (!id || seenIds.has(id)) {
+      continue;
+    }
+    if (Number(entry?.type) !== 1) {
+      continue;
+    }
+    const relation = String(entry?.relation ?? "").trim();
+    if (!BANGUMI_BOOK_RELATIONS.has(relation)) {
+      continue;
+    }
+    const titles = [cleanText(entry?.name), cleanText(entry?.name_cn)].filter(
+      Boolean,
+    );
+    if (titles.some((title) => NON_MANGA_TITLE_PATTERN.test(title))) {
+      continue;
+    }
+    seenIds.add(id);
+
+    let score = relation === "原作" ? 100 : 20;
+    const normalizedCandidates = titles
+      .map((title) => normalizeMangaTitle(title))
+      .filter(Boolean);
+
+    let titleBoost = 0;
+    for (const candidateTitle of normalizedCandidates) {
+      for (const animeTitle of normalizedAnimeTitles) {
+        if (candidateTitle === animeTitle) {
+          titleBoost = Math.max(titleBoost, 80);
+        } else if (
+          candidateTitle.length >= 2 &&
+          animeTitle.length >= 2 &&
+          (animeTitle.includes(candidateTitle) ||
+            candidateTitle.includes(animeTitle))
+        ) {
+          titleBoost = Math.max(titleBoost, 35);
+        }
+      }
+    }
+    score += titleBoost;
+
+    if (titles.some((title) => SPINOFF_TITLE_PATTERN.test(title))) {
+      score -= 60;
+    }
+    if (animeId !== null && id < animeId) {
+      score += 15;
+    }
+
+    scored.push({ id, score });
+  }
+
+  return scored
+    .sort((left, right) => right.score - left.score || left.id - right.id)
+    .slice(0, MAX_BANGUMI_CANDIDATES)
+    .map((item) => item.id);
+}
+
+function extractMangaUpdatesRef(externalLinks) {
+  if (!Array.isArray(externalLinks)) {
+    return null;
+  }
+  for (const link of externalLinks) {
+    const href = safeHttpUrl(link?.url);
+    if (!href) {
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = new URL(href);
+    } catch {
+      continue;
+    }
+    const host = parsed.hostname.toLocaleLowerCase();
+    if (host !== "mangaupdates.com" && !host.endsWith(".mangaupdates.com")) {
+      continue;
+    }
+    const legacyId = parsePositiveInt(parsed.searchParams.get("id"));
+    if (legacyId !== null) {
+      return { id: legacyId, requireTitleMatch: false };
+    }
+    const slugMatch = parsed.pathname.match(/^\/series\/([a-z0-9]{4,12})(?:\/|$)/iu);
+    if (slugMatch) {
+      const decoded = Number.parseInt(slugMatch[1], 36);
+      if (Number.isSafeInteger(decoded) && decoded > 0) {
+        return { id: decoded, requireTitleMatch: true };
+      }
+    }
+  }
+  return null;
+}
+
+function isAllowedMangaUpdatesType(type) {
+  const normalized = String(type ?? "")
+    .trim()
+    .toLocaleLowerCase();
+  if (!normalized) {
+    return true;
+  }
+  return !MANGAUPDATES_EXCLUDED_TYPES.has(normalized);
+}
+
+function matchesNormalizedTitles(candidateTitles, targetSet) {
+  if (targetSet.size === 0) {
+    return false;
+  }
+  for (const title of candidateTitles) {
+    const normalized = normalizeMangaTitle(decodeBasicEntities(title));
+    if (normalized && targetSet.has(normalized)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function matchMangaUpdatesCandidate(results, mangaTitles) {
+  if (!Array.isArray(results) || results.length === 0) {
+    return null;
+  }
+  const targetSet = new Set(
+    (mangaTitles ?? []).map((title) => normalizeMangaTitle(title)).filter(Boolean),
+  );
+  if (targetSet.size === 0) {
+    return null;
+  }
+
+  let associatedMatch = null;
+  for (const entry of results) {
+    const record = entry?.record;
+    const id = parsePositiveInt(record?.series_id);
+    if (!id || !isAllowedMangaUpdatesType(record?.type)) {
+      continue;
+    }
+    if (matchesNormalizedTitles([record?.title], targetSet)) {
+      return id;
+    }
+    if (
+      associatedMatch === null &&
+      matchesNormalizedTitles(
+        [
+          entry?.hit_title,
+          ...(Array.isArray(record?.associated)
+            ? record.associated.map((item) => item?.title)
+            : []),
+        ],
+        targetSet,
+      )
+    ) {
+      associatedMatch = id;
+    }
+  }
+  return associatedMatch;
+}
+
+function pickAniListSourceManga(media) {
+  const edges = Array.isArray(media?.relations?.edges)
+    ? media.relations.edges
+    : [];
+  const matches = edges.filter(
+    (edge) =>
+      edge?.relationType === "SOURCE" &&
+      edge?.node?.type === "MANGA" &&
+      VALID_ANILIST_MANGA_FORMATS.has(edge?.node?.format),
+  );
+  if (matches.length === 0) {
+    return null;
+  }
+  matches.sort((left, right) => {
+    const leftRank = left.node.format === "MANGA" ? 0 : 1;
+    const rightRank = right.node.format === "MANGA" ? 0 : 1;
+    return leftRank - rightRank;
+  });
+  const node = matches[0].node;
+  const id = parsePositiveInt(node.id);
+  return {
+    id,
+    title: {
+      native: cleanText(node.title?.native),
+      romaji: cleanText(node.title?.romaji),
+      english: cleanText(node.title?.english),
+    },
+    status: normalizeStatus(node.status),
+    chapters: parsePositiveInt(node.chapters),
+    volumes: parsePositiveInt(node.volumes),
+    url:
+      safeHttpUrl(node.siteUrl) ??
+      (id ? `https://anilist.co/manga/${id}` : null),
+    mangaUpdatesRef: extractMangaUpdatesRef(node.externalLinks),
+  };
+}
+
+export function hasDisplayableMangaInfo(info) {
+  if (!info || typeof info !== "object") {
+    return false;
+  }
+  return (
+    parsePositiveInt(info.chapters) !== null ||
+    parsePositiveNumber(info.latestChapter) !== null ||
+    parsePositiveInt(info.volumes) !== null ||
+    Boolean(cleanText(info.animeStart)) ||
+    Boolean(cleanText(info.animeEnd))
+  );
+}
+
+export function formatMangaSourceSummary(info) {
+  if (!hasDisplayableMangaInfo(info)) {
+    return null;
+  }
+  const status = normalizeStatus(info.status);
+  const statusLabel = status ? STATUS_LABELS[status] : null;
+  const chapters = parsePositiveInt(info.chapters);
+  const latestChapter = parsePositiveNumber(info.latestChapter);
+  const volumes = parsePositiveInt(info.volumes);
+
+  let chapterLabel = null;
+  if (status === "FINISHED" && chapters !== null) {
+    chapterLabel = `全 ${formatChapterNumber(chapters)} 话`;
+  } else if (latestChapter !== null) {
+    chapterLabel = `更至第 ${formatChapterNumber(latestChapter)} 话`;
+  } else if (chapters !== null) {
+    chapterLabel = `共 ${formatChapterNumber(chapters)} 话`;
+  }
+
+  let volumeLabel = null;
+  if (volumes !== null) {
+    volumeLabel = status === "FINISHED" ? `全 ${volumes} 卷` : `已出 ${volumes} 卷`;
+  }
+
+  const parts = [statusLabel, chapterLabel, volumeLabel].filter(Boolean);
+  const animeStart = cleanText(info.animeStart);
+  const animeEnd = cleanText(info.animeEnd);
+  const adaptationText =
+    animeStart && animeEnd && animeStart !== animeEnd
+      ? `${animeStart} → ${animeEnd}`
+      : animeStart || animeEnd || null;
+
+  const sources = Array.isArray(info.sources) ? info.sources : [];
+  const sourceLabel = sources
+    .map((key) => SOURCE_LABELS[key])
+    .filter(Boolean)
+    .join(" / ");
+
+  return {
+    statusLabel,
+    chapterLabel,
+    volumeLabel,
+    parts,
+    summaryText: parts.join(" · "),
+    adaptationText,
+    sourceLabel,
+  };
+}
+
+export async function defaultFetchJson(url, options = {}) {
+  const controller = new AbortController();
+  const timeoutMs = Number(options.timeout) > 0 ? Number(options.timeout) : 9000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method: options.method ?? "GET",
+      headers: options.headers,
+      body: options.body,
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function resolveMangaSourceResult(input = {}, options = {}) {
+  const requestJson = options.requestJson ?? defaultFetchJson;
+  const bangumiHeaders = {
+    Accept: "application/json",
+    ...(options.bangumiHeaders ?? {}),
+  };
+  const timeout = Number(options.timeout) > 0 ? Number(options.timeout) : 9000;
+
+  const ids = input?.sites ?? input?.externalIds ?? input ?? {};
+  const bangumiId = parsePositiveInt(ids.bangumi ?? input?.bangumiId);
+  const anilistId = parsePositiveInt(
+    ids.anilist ?? ids.aniList ?? input?.anilistId,
+  );
+  const malId = parsePositiveInt(ids.mal ?? input?.malId);
+
+  if (bangumiId === null && anilistId === null && malId === null) {
+    return { info: null, conclusive: true };
+  }
+
+  const animeTitles = [];
+  pushUniqueTitles(animeTitles, [
+    input?.title,
+    input?.displayTitle,
+    ...(Array.isArray(input?.titles) ? input.titles : []),
+    ...(Array.isArray(input?.names) ? input.names : []),
+  ]);
+
+  let anyResponded = false;
+  let confirmedManga = false;
+  let anilistManga = null;
+  let bangumiManga = null;
+  let mangaUpdatesData = null;
+
+  async function safeRequest(url, reqOptions = {}) {
+    try {
+      const data = await requestJson(url, {
+        timeout,
+        maxAttempts: 1,
+        ...reqOptions,
+      });
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error };
+    }
+  }
+
+  // 1. Check AniList GraphQL first when AniList or MAL ID is available.
+  if (anilistId !== null || malId !== null) {
+    const variables = anilistId !== null ? { id: anilistId } : { idMal: malId };
+    const response = await safeRequest(ANILIST_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        query: ANILIST_MEDIA_QUERY,
+        variables,
+      }),
+    });
+    const media = response.ok ? response.data?.data?.Media : null;
+    if (media && typeof media === "object") {
+      anyResponded = true;
+      pushUniqueTitles(animeTitles, [
+        media.title?.native,
+        media.title?.romaji,
+        media.title?.english,
+      ]);
+      const source = String(media.source ?? "")
+        .trim()
+        .toUpperCase();
+      if (source && source !== "MANGA") {
+        return { info: null, conclusive: true };
+      }
+      if (source === "MANGA") {
+        confirmedManga = true;
+        anilistManga = pickAniListSourceManga(media);
+      }
+    } else if (response.ok && response.data?.data?.Media === null) {
+      anyResponded = true;
+    } else if (Number(response.error?.status) === 404) {
+      anyResponded = true;
+    }
+  }
+
+  // 2. Check Bangumi API v0 (guards against tie-in manga and non-manga books).
+  if (bangumiId !== null) {
+    if (!confirmedManga) {
+      const subjectRes = await safeRequest(
+        `${BANGUMI_API_BASE}/subjects/${bangumiId}`,
+        { headers: bangumiHeaders },
+      );
+      if (subjectRes.ok && subjectRes.data && typeof subjectRes.data === "object") {
+        anyResponded = true;
+        pushUniqueTitles(animeTitles, [
+          subjectRes.data.name,
+          subjectRes.data.name_cn,
+        ]);
+        if (!isBangumiMangaAdaptation(subjectRes.data)) {
+          return { info: null, conclusive: true };
+        }
+        confirmedManga = true;
+      } else if (Number(subjectRes.error?.status) === 404) {
+        anyResponded = true;
+      }
+    }
+
+    if (confirmedManga) {
+      const relRes = await safeRequest(
+        `${BANGUMI_API_BASE}/subjects/${bangumiId}/subjects`,
+        { headers: bangumiHeaders },
+      );
+      if (relRes.ok && Array.isArray(relRes.data)) {
+        anyResponded = true;
+        const candidateIds = extractBangumiMangaCandidateIds(relRes.data, {
+          animeId: bangumiId,
+          animeTitles,
+        });
+        for (const candidateId of candidateIds) {
+          const detailRes = await safeRequest(
+            `${BANGUMI_API_BASE}/subjects/${candidateId}`,
+            { headers: bangumiHeaders },
+          );
+          if (!detailRes.ok || !detailRes.data) {
+            continue;
+          }
+          if (String(detailRes.data.platform ?? "").trim() !== "漫画") {
+            continue;
+          }
+          const chapters =
+            parsePositiveInt(detailRes.data.eps) ??
+            parsePositiveInt(detailRes.data.total_episodes) ??
+            parseInfoboxCount(detailRes.data.infobox, ["话数", "話数"]);
+          let volumes =
+            parsePositiveInt(detailRes.data.volumes) ??
+            parseInfoboxCount(detailRes.data.infobox, [
+              "册数",
+              "冊数",
+              "卷数",
+              "单行本册数",
+            ]);
+          if (volumes === null && anilistManga?.volumes == null) {
+            const subRelRes = await safeRequest(
+              `${BANGUMI_API_BASE}/subjects/${candidateId}/subjects`,
+              { headers: bangumiHeaders },
+            );
+            if (subRelRes.ok && Array.isArray(subRelRes.data)) {
+              const tankobonCount = subRelRes.data.filter(
+                (entry) => String(entry?.relation ?? "").trim() === "单行本",
+              ).length;
+              if (tankobonCount > 0) {
+                volumes = tankobonCount;
+              }
+            }
+          }
+          const hasEnd = Boolean(
+            readInfoboxValue(detailRes.data.infobox, [
+              "结束",
+              "连载结束",
+              "结束连载",
+            ]),
+          );
+          const hasStart = Boolean(
+            readInfoboxValue(detailRes.data.infobox, [
+              "开始",
+              "连载开始",
+              "開始連載",
+              "开始连载",
+            ]),
+          );
+          bangumiManga = {
+            id: candidateId,
+            nameCn: cleanText(detailRes.data.name_cn),
+            name: cleanText(detailRes.data.name),
+            status: hasEnd ? "FINISHED" : hasStart ? "RELEASING" : null,
+            chapters,
+            volumes,
+            url: `https://bgm.tv/subject/${candidateId}`,
+          };
+          break;
+        }
+      }
+    }
+  }
+
+  if (!confirmedManga) {
+    return { info: null, conclusive: anyResponded };
+  }
+
+  // 3. Enrich ongoing latest chapter and anime start/end range via MangaUpdates.
+  const mangaTitles = [];
+  pushUniqueTitles(mangaTitles, [
+    anilistManga?.title?.romaji,
+    anilistManga?.title?.english,
+    anilistManga?.title?.native,
+    bangumiManga?.name,
+    bangumiManga?.nameCn,
+  ]);
+  const mangaTitleSet = new Set(
+    mangaTitles.map((title) => normalizeMangaTitle(title)).filter(Boolean),
+  );
+
+  async function fetchVerifiedMangaUpdatesSeries(seriesId, requireTitleMatch) {
+    const detailRes = await safeRequest(
+      `${MANGAUPDATES_API_BASE}/series/${seriesId}`,
+      { headers: { Accept: "application/json" } },
+    );
+    if (!detailRes.ok || !detailRes.data || typeof detailRes.data !== "object") {
+      return null;
+    }
+    const record = detailRes.data;
+    if (!isAllowedMangaUpdatesType(record.type)) {
+      return null;
+    }
+    if (requireTitleMatch) {
+      const recordTitles = [
+        record.title,
+        ...(Array.isArray(record.associated)
+          ? record.associated.map((entry) => entry?.title)
+          : []),
+      ];
+      if (!matchesNormalizedTitles(recordTitles, mangaTitleSet)) {
+        return null;
+      }
+    }
+    const animeStart = sanitizeAdaptationText(record.anime?.start);
+    const animeEndRaw = sanitizeAdaptationText(record.anime?.end);
+    return {
+      id: parsePositiveInt(record.series_id) ?? seriesId,
+      title: cleanText(decodeBasicEntities(record.title ?? "")),
+      latestChapter: parsePositiveNumber(record.latest_chapter),
+      completed:
+        typeof record.completed === "boolean" ? record.completed : null,
+      animeStart,
+      animeEnd: animeEndRaw && animeEndRaw !== animeStart ? animeEndRaw : null,
+      url: safeHttpUrl(record.url),
+    };
+  }
+
+  if (anilistManga?.mangaUpdatesRef) {
+    mangaUpdatesData = await fetchVerifiedMangaUpdatesSeries(
+      anilistManga.mangaUpdatesRef.id,
+      anilistManga.mangaUpdatesRef.requireTitleMatch,
+    );
+  }
+  if (!mangaUpdatesData && mangaTitles.length > 0) {
+    const searchRes = await safeRequest(
+      `${MANGAUPDATES_API_BASE}/series/search`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          search: mangaTitles[0],
+          perpage: 5,
+          type: ["Manga", "Manhwa", "Manhua", "One-shot", "OEL"],
+        }),
+      },
+    );
+    if (searchRes.ok && searchRes.data) {
+      const matchedId = matchMangaUpdatesCandidate(
+        searchRes.data.results,
+        mangaTitles,
+      );
+      if (matchedId !== null) {
+        mangaUpdatesData = await fetchVerifiedMangaUpdatesSeries(matchedId, true);
+      }
+    }
+  }
+
+  // 4. Merge fields and enforce strict display visibility gate.
+  const status =
+    anilistManga?.status ??
+    (mangaUpdatesData?.completed === true ? "FINISHED" : null) ??
+    bangumiManga?.status ??
+    (mangaUpdatesData?.completed === false ? "RELEASING" : null);
+
+  const chapters = anilistManga?.chapters ?? bangumiManga?.chapters ?? null;
+  let latestChapter = mangaUpdatesData?.latestChapter ?? null;
+  if (status === "FINISHED" && chapters !== null) {
+    latestChapter = null;
+  } else if (
+    chapters !== null &&
+    latestChapter !== null &&
+    latestChapter <= chapters
+  ) {
+    latestChapter = null;
+  }
+
+  const volumes = anilistManga?.volumes ?? bangumiManga?.volumes ?? null;
+  const title =
+    bangumiManga?.nameCn ??
+    bangumiManga?.name ??
+    anilistManga?.title?.native ??
+    anilistManga?.title?.english ??
+    anilistManga?.title?.romaji ??
+    mangaUpdatesData?.title ??
+    null;
+  const originalCandidate =
+    bangumiManga?.name ??
+    anilistManga?.title?.native ??
+    anilistManga?.title?.romaji ??
+    null;
+  const originalTitle =
+    originalCandidate &&
+    title &&
+    normalizeMangaTitle(originalCandidate) !== normalizeMangaTitle(title)
+      ? originalCandidate
+      : null;
+
+  const sources = [];
+  if (bangumiManga) {
+    sources.push("bangumi");
+  }
+  if (anilistManga) {
+    sources.push("anilist");
+  }
+  if (mangaUpdatesData) {
+    sources.push("mangaupdates");
+  }
+
+  const info = {
+    title,
+    originalTitle,
+    status,
+    chapters,
+    latestChapter,
+    volumes,
+    animeStart: mangaUpdatesData?.animeStart ?? null,
+    animeEnd: mangaUpdatesData?.animeEnd ?? null,
+    sources,
+    links: {
+      bangumi: safeHttpUrl(bangumiManga?.url),
+      anilist: safeHttpUrl(anilistManga?.url),
+      mangaupdates: safeHttpUrl(mangaUpdatesData?.url),
+    },
+  };
+
+  return {
+    info: hasDisplayableMangaInfo(info) ? info : null,
+    conclusive: anyResponded,
+  };
+}
+
+export async function resolveMangaSourceInfo(input = {}, options = {}) {
+  const result = await resolveMangaSourceResult(input, options);
+  return result.info;
+}

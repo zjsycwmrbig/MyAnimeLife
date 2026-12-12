@@ -972,6 +972,7 @@ export async function buildSite(options = {}) {
     "bangumi-cache-data.mjs",
     "watching-data.mjs",
     "recommendations.mjs",
+    "manga-source-data.mjs",
   ];
   await fs.mkdir(path.join(outputDirectory, "scripts"), { recursive: true });
   await Promise.all([
@@ -1002,6 +1003,14 @@ export async function buildSite(options = {}) {
     fs.copyFile(
       path.join(root, "scripts", "watching.css"),
       path.join(outputDirectory, "assets", "watching.css"),
+    ),
+    fs.copyFile(
+      path.join(root, "scripts", "manga-source.js"),
+      path.join(outputDirectory, "assets", "manga-source.js"),
+    ),
+    fs.copyFile(
+      path.join(root, "scripts", "manga-source.css"),
+      path.join(outputDirectory, "assets", "manga-source.css"),
     ),
     ...browserScripts.map((file) =>
       fs.copyFile(

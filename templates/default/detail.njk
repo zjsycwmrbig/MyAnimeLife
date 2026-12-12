@@ -7,6 +7,9 @@
   {% if not record.isWatching %}
     <link rel="stylesheet" href="{{ assetRoot }}similar.css?v={{ assetVersion }}" />
   {% endif %}
+  {% if record.externalIds and (record.externalIds.bangumi or record.externalIds.anilist or record.externalIds.mal) %}
+    <link rel="stylesheet" href="{{ assetRoot }}manga-source.css?v={{ assetVersion }}" />
+  {% endif %}
 {% endblock %}
 
 {% block content %}
@@ -213,6 +216,43 @@
           </section>
         {% endif %}
 
+        {% if record.externalIds and (record.externalIds.bangumi or record.externalIds.anilist or record.externalIds.mal) %}
+          <section
+            class="detail-section manga-source-section"
+            data-manga-source
+            data-manga-bangumi-id="{{ record.externalIds.bangumi or '' }}"
+            data-manga-anilist-id="{{ record.externalIds.anilist or '' }}"
+            data-manga-mal-id="{{ record.externalIds.mal or '' }}"
+            data-manga-title="{{ record.title }}"
+            data-manga-module="{{ homeUrl }}scripts/manga-source-data.mjs?v={{ assetVersion }}"
+            aria-labelledby="manga-source-title"
+            hidden
+          >
+            <div class="section-marker">MANGA</div>
+            <div class="section-content">
+              <div class="manga-source-heading">
+                <div>
+                  <p class="manga-source-kicker">SOURCE MANGA</p>
+                  <h2 id="manga-source-title">原作漫画进度</h2>
+                </div>
+                <div class="manga-source-links" data-manga-links hidden></div>
+              </div>
+              <div class="manga-source-panel">
+                <div class="manga-source-title-row">
+                  <p class="manga-source-name" data-manga-name></p>
+                  <p class="manga-source-original" data-manga-original hidden></p>
+                </div>
+                <dl class="manga-source-facts" data-manga-facts hidden></dl>
+                <div class="manga-source-range" data-manga-range-wrap hidden>
+                  <span>动画对应</span>
+                  <p data-manga-range></p>
+                </div>
+                <p class="manga-source-attribution" data-manga-attribution hidden></p>
+              </div>
+            </div>
+          </section>
+        {% endif %}
+
         <section class="detail-section" aria-labelledby="review-title">
           <div class="section-marker">01</div>
           <div class="section-content">
@@ -299,5 +339,8 @@
   <script src="{{ assetRoot }}app.js?v={{ assetVersion }}" defer></script>
   {% if not record.isWatching %}
     <script src="{{ assetRoot }}similar.js?v={{ assetVersion }}" defer></script>
+  {% endif %}
+  {% if record.externalIds and (record.externalIds.bangumi or record.externalIds.anilist or record.externalIds.mal) %}
+    <script src="{{ assetRoot }}manga-source.js?v={{ assetVersion }}" defer></script>
   {% endif %}
 {% endblock %}

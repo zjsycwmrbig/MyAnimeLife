@@ -30,6 +30,8 @@ ${matchDirectives}
 // @connect      gist.githubusercontent.com
 // @connect      api.github.com
 // @connect      api.bgm.tv
+// @connect      graphql.anilist.co
+// @connect      api.mangaupdates.com
 // @connect      api.bilibili.com
 // @connect      api.deepseek.com
 // @run-at       document-idle

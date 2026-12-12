@@ -264,9 +264,9 @@ test("ships three independently buildable templates", async () => {
     assert.doesNotMatch(indexHtml, /recommendations\.js\?v=/u);
     assert.match(
       indexHtml,
-      /name="myanimelife-project-version" content="1\.8\.0"/u,
+      /name="myanimelife-project-version" content="1\.9\.0"/u,
     );
-    assert.match(indexHtml, /项目 v1\.8\.0/u);
+    assert.match(indexHtml, /项目 v1\.9\.0/u);
     assert.match(indexHtml, /id="records-pagination"/u);
     assert.match(indexHtml, /aria-label="记录分页"/u);
     assert.match(indexHtml, /id="pagination-size"/u);
@@ -491,7 +491,10 @@ test("ships three independently buildable templates", async () => {
       "scripts/admin-data.mjs",
       "scripts/insights-data.mjs",
       "scripts/recommendations.mjs",
+      "scripts/manga-source-data.mjs",
       "assets/share.js",
+      "assets/manga-source.js",
+      "assets/manga-source.css",
       "assets/similar.js",
       "assets/similar-worker.js",
       "assets/similar.css",

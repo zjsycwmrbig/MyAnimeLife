@@ -2676,3 +2676,89 @@ button.scout-list-row:active {
   font-size: 11px;
   line-height: 1.4;
 }
+
+.scout-manga-note {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--scout-line);
+  border-radius: 7px;
+  background: var(--scout-bg);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.scout-manga-note[hidden] {
+  display: none;
+}
+
+.scout-result-head.has-cover .scout-manga-note {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
+.scout-manga-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+
+.scout-manga-label {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  color: var(--scout-accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.scout-manga-label svg {
+  width: 13px;
+  height: 13px;
+}
+
+.scout-manga-summary {
+  color: var(--scout-ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.scout-manga-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.scout-manga-links[hidden] {
+  display: none;
+}
+
+.scout-manga-link {
+  padding: 1px 6px;
+  border: 1px solid var(--scout-line);
+  border-radius: 4px;
+  background: var(--scout-panel);
+  color: var(--scout-muted);
+  font-size: 10px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.scout-manga-link:hover {
+  border-color: var(--scout-accent);
+  color: var(--scout-accent);
+}
+
+.scout-manga-range {
+  margin-top: 4px;
+  color: var(--scout-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.scout-manga-range[hidden] {
+  display: none;
+}
