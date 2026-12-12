@@ -180,6 +180,9 @@
                 data-manga-anilist-id="{{ record.externalIds.anilist or '' }}"
                 data-manga-mal-id="{{ record.externalIds.mal or '' }}"
                 data-manga-title="{{ record.title }}"
+                data-manga-season="{{ record.seasonLabel }}"
+                data-manga-watching="true"
+                data-manga-watched-episode="{{ record.watchedEpisode }}"
               {% endif %}
             >
               <a
@@ -222,7 +225,7 @@
                   <span>{{ record.sourceCount }} 个索引</span>
                 </p>
                 {% if record.canLookupMangaSource %}
-                  <p class="card-manga-badge" data-manga-badge hidden></p>
+                  <button type="button" class="card-manga-badge" data-manga-badge hidden></button>
                 {% endif %}
                 <p class="record-excerpt">{{ record.reviewExcerpt }}</p>
 

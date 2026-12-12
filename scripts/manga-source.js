@@ -1,11 +1,14 @@
 (() => {
   const CACHE_KEY = "myanimelife.manga-source-cache.v1";
+  const LOCAL_APPEARANCE_KEY = "myanimelife.appearance.preferences";
   const CACHE_LIMIT = 300;
   const FINISHED_CACHE_AGE = 14 * 24 * 60 * 60 * 1000;
   const DEFAULT_CACHE_AGE = 24 * 60 * 60 * 1000;
   const INCONCLUSIVE_MEMORY_AGE = 10 * 60 * 1000;
   const CARD_FETCH_CONCURRENCY = 2;
   const CARD_FETCH_DELAY_MS = 120;
+  const COPIED_RESET_MS = 1800;
+  const SVG_NS = "http://www.w3.org/2000/svg";
   const LINK_LABELS = [
     ["bangumi", "Bangumi 漫画"],
     ["anilist", "AniList"],
@@ -18,10 +21,9 @@
     return;
   }
 
-  const moduleHost =
-    detailSection?.dataset.mangaModule
-      ? detailSection
-      : document.querySelector("[data-manga-module]");
+  const moduleHost = detailSection?.dataset.mangaModule
+    ? detailSection
+    : document.querySelector("[data-manga-module]");
   const moduleEndpoint = moduleHost?.dataset.mangaModule?.trim() || "";
   if (!moduleEndpoint) {
     return;
@@ -29,6 +31,142 @@
 
   const pendingByKey = new Map();
   const inconclusiveAt = new Map();
+  const copiedTimers = new WeakMap();
+  let toastElement = null;
+  let toastTimer = null;
+
+  function createSvgIcon(kind, className) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.8");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    if (className) {
+      svg.setAttribute("class", className);
+    }
+
+    const add = (tag, attrs) => {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const [key, value] of Object.entries(attrs)) {
+        node.setAttribute(key, value);
+      }
+      svg.append(node);
+    };
+
+    if (kind === "book") {
+      add("path", { d: "M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z" });
+      add("path", { d: "M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z" });
+    } else if (kind === "check") {
+      add("polyline", { points: "20 6 9 17 4 12" });
+    } else {
+      add("rect", { x: "9", y: "9", width: "11", height: "11", rx: "2" });
+      add("path", {
+        d: "M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3",
+      });
+    }
+    return svg;
+  }
+
+  function readPromptConfig(helpers) {
+    let embedded = null;
+    try {
+      const script = document.querySelector("#manga-prompt-config");
+      if (script?.textContent) {
+        embedded = JSON.parse(script.textContent);
+      }
+    } catch {
+      embedded = null;
+    }
+
+    let localOverride = null;
+    try {
+      const raw = window.localStorage.getItem(LOCAL_APPEARANCE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.mangaPrompt && typeof parsed.mangaPrompt === "object") {
+          localOverride = parsed.mangaPrompt;
+        }
+      }
+    } catch {
+      localOverride = null;
+    }
+
+    return helpers.normalizeMangaPromptConfig(localOverride ?? embedded);
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall back to execCommand when Clipboard API is restricted.
+      }
+    }
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.top = "-9999px";
+      textarea.style.opacity = "0";
+      document.body.append(textarea);
+      textarea.focus();
+      textarea.select();
+      const ok = document.execCommand("copy");
+      textarea.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  function showCopyToast(message) {
+    if (!toastElement) {
+      toastElement = document.createElement("div");
+      toastElement.className = "manga-copy-toast";
+      toastElement.setAttribute("role", "status");
+      toastElement.setAttribute("aria-live", "polite");
+      document.body.append(toastElement);
+    }
+    toastElement.textContent = message;
+    toastElement.classList.add("is-visible");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastElement?.classList.remove("is-visible");
+    }, 2200);
+  }
+
+  function copyFeedbackLabel(meta) {
+    const title = meta.title ? `《${meta.title}》` : "";
+    if (meta.isWatching) {
+      if (meta.watchedEpisode === 0) {
+        return `已复制${title}（待看）追漫提示词`;
+      }
+      if (Number.isInteger(meta.watchedEpisode) && meta.watchedEpisode > 0) {
+        return `已复制${title}（第 ${meta.watchedEpisode} 集）追漫提示词`;
+      }
+      return `已复制${title}（正在追）追漫提示词`;
+    }
+    return `已复制${title}（已看完）追漫提示词`;
+  }
+
+  function flashButtonCopied(button, restore) {
+    const prevTimer = copiedTimers.get(button);
+    if (prevTimer) {
+      window.clearTimeout(prevTimer);
+    }
+    button.classList.add("is-copied");
+    const timer = window.setTimeout(() => {
+      button.classList.remove("is-copied");
+      restore();
+      copiedTimers.delete(button);
+    }, COPIED_RESET_MS);
+    copiedTimers.set(button, timer);
+  }
 
   function buildKey(meta) {
     if (!meta.bangumiId && !meta.anilistId && !meta.malId) {
@@ -37,12 +175,27 @@
     return `bgm:${meta.bangumiId}|al:${meta.anilistId}|mal:${meta.malId}`;
   }
 
+  function parseOptionalEpisode(raw) {
+    const text = String(raw ?? "").trim();
+    if (!/^\d+$/u.test(text)) {
+      return null;
+    }
+    const parsed = Number.parseInt(text, 10);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+
   function readElementMeta(element) {
+    const isWatching = element.dataset.mangaWatching === "true";
     return {
       bangumiId: element.dataset.mangaBangumiId?.trim() || "",
       anilistId: element.dataset.mangaAnilistId?.trim() || "",
       malId: element.dataset.mangaMalId?.trim() || "",
       title: element.dataset.mangaTitle?.trim() || "",
+      seasonLabel: element.dataset.mangaSeason?.trim() || "",
+      isWatching,
+      watchedEpisode: isWatching
+        ? parseOptionalEpisode(element.dataset.mangaWatchedEpisode)
+        : null,
     };
   }
 
@@ -65,7 +218,8 @@
         Object.entries(cache)
           .sort(
             (left, right) =>
-              Number(right[1]?.updatedAt ?? 0) - Number(left[1]?.updatedAt ?? 0),
+              Number(right[1]?.updatedAt ?? 0) -
+              Number(left[1]?.updatedAt ?? 0),
           )
           .slice(0, CACHE_LIMIT),
       );
@@ -151,7 +305,14 @@
     container.append(wrapper);
   }
 
-  function renderDetailSection(section, info, fallbackTitle, helpers) {
+  function setCopyButtonContent(button, copied) {
+    button.replaceChildren(
+      createSvgIcon(copied ? "check" : "copy"),
+      document.createTextNode(copied ? "已复制提示词" : "复制提示词"),
+    );
+  }
+
+  function renderDetailSection(section, info, meta, helpers) {
     const summary = helpers.formatMangaSourceSummary(info);
     if (!summary) {
       section.hidden = true;
@@ -160,14 +321,16 @@
 
     const titleEl = section.querySelector("[data-manga-name]");
     const originalEl = section.querySelector("[data-manga-original]");
+    const factsTrigger = section.querySelector("[data-manga-facts-trigger]");
     const factsEl = section.querySelector("[data-manga-facts]");
     const rangeWrap = section.querySelector("[data-manga-range-wrap]");
     const rangeEl = section.querySelector("[data-manga-range]");
     const linksEl = section.querySelector("[data-manga-links]");
+    const copyBtn = section.querySelector("[data-manga-copy-prompt]");
     const sourceEl = section.querySelector("[data-manga-attribution]");
 
     if (titleEl) {
-      titleEl.textContent = info.title || fallbackTitle || "原作漫画";
+      titleEl.textContent = info.title || meta.title || "原作漫画";
     }
     if (originalEl) {
       if (info.originalTitle) {
@@ -190,7 +353,12 @@
       if (summary.volumeLabel) {
         appendFact(factsEl, "单行本卷数", summary.volumeLabel);
       }
-      factsEl.hidden = factsEl.childElementCount === 0;
+      const isEmpty = factsEl.childElementCount === 0;
+      if (factsTrigger) {
+        factsTrigger.hidden = isEmpty;
+      } else {
+        factsEl.hidden = isEmpty;
+      }
     }
 
     if (rangeWrap && rangeEl) {
@@ -225,35 +393,106 @@
       sourceEl.textContent = summary.sourceLabel
         ? `数据按需获取自 ${summary.sourceLabel}`
         : "";
-      sourceEl.hidden = !summary.sourceLabel;
+    }
+
+    const handleCopy = async () => {
+      const prompt = helpers.buildMangaPrompt(
+        {
+          title: meta.title,
+          seasonLabel: meta.seasonLabel,
+          isWatching: meta.isWatching,
+          watchedEpisode: meta.watchedEpisode,
+          mangaInfo: info,
+        },
+        readPromptConfig(helpers),
+      );
+      const copied = await copyText(prompt);
+      if (!copied) {
+        showCopyToast("复制失败，请检查浏览器剪贴板权限");
+        return;
+      }
+      if (copyBtn) {
+        setCopyButtonContent(copyBtn, true);
+        flashButtonCopied(copyBtn, () => setCopyButtonContent(copyBtn, false));
+      }
+      if (factsTrigger) {
+        flashButtonCopied(factsTrigger, () => {});
+      }
+      showCopyToast(copyFeedbackLabel(meta));
+    };
+
+    if (copyBtn) {
+      setCopyButtonContent(copyBtn, false);
+      copyBtn.onclick = handleCopy;
+    }
+    if (factsTrigger) {
+      factsTrigger.onclick = handleCopy;
     }
 
     section.hidden = false;
   }
 
-  function renderCardBadge(card, info, helpers) {
+  function populateBadgeDom(badge, text, copied) {
+    const textNode = document.createElement("span");
+    textNode.className = "card-manga-text";
+    textNode.textContent = text;
+    badge.replaceChildren(
+      createSvgIcon("book", "card-manga-icon"),
+      textNode,
+      createSvgIcon(copied ? "check" : "copy", "card-manga-action-icon"),
+    );
+  }
+
+  function renderCardBadge(card, meta, info, helpers) {
     const badge = card.querySelector("[data-manga-badge]");
     if (!badge) {
       return;
     }
     const formatted = info ? helpers.formatMangaCardLabel(info) : null;
     if (!formatted) {
-      badge.textContent = "";
+      badge.replaceChildren();
       badge.removeAttribute("title");
+      badge.removeAttribute("aria-label");
+      badge.onclick = null;
       badge.hidden = true;
       return;
     }
-    badge.textContent = formatted.label;
-    if (formatted.tooltip) {
-      badge.title = formatted.tooltip;
-    } else {
-      badge.removeAttribute("title");
-    }
+    populateBadgeDom(badge, formatted.label, false);
+    const fullTooltip = formatted.tooltip
+      ? `${formatted.tooltip}｜点击复制追漫提示词`
+      : "点击复制追漫提示词";
+    badge.title = fullTooltip;
+    badge.setAttribute("aria-label", `${formatted.label}，点击复制追漫提示词`);
+    badge.onclick = async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const prompt = helpers.buildMangaPrompt(
+        {
+          title: meta.title,
+          seasonLabel: meta.seasonLabel,
+          isWatching: meta.isWatching,
+          watchedEpisode: meta.watchedEpisode,
+          mangaInfo: info,
+        },
+        readPromptConfig(helpers),
+      );
+      const copied = await copyText(prompt);
+      if (!copied) {
+        showCopyToast("复制失败，请检查浏览器剪贴板权限");
+        return;
+      }
+      populateBadgeDom(badge, "已复制提示词", true);
+      flashButtonCopied(badge, () =>
+        populateBadgeDom(badge, formatted.label, false),
+      );
+      showCopyToast(copyFeedbackLabel(meta));
+    };
     badge.hidden = false;
   }
 
   function hydrateCards(cards, helpers) {
     const cardsByKey = new Map();
+    const metaByCard = new WeakMap();
     const metaByKey = new Map();
     const queuedKeys = new Set();
     const queue = [];
@@ -267,7 +506,7 @@
       const group = cardsByKey.get(key) ?? [];
       for (const card of group) {
         card.dataset.mangaResolved = "true";
-        renderCardBadge(card, info, helpers);
+        renderCardBadge(card, metaByCard.get(card), info, helpers);
       }
     }
 
@@ -344,7 +583,7 @@
       const cached = getCachedEntry(key, Date.now());
       if (cached.hit) {
         card.dataset.mangaResolved = "true";
-        renderCardBadge(card, cached.info, helpers);
+        renderCardBadge(card, metaByCard.get(card), cached.info, helpers);
         return;
       }
       if (!isCardVisible(card)) {
@@ -364,6 +603,7 @@
         continue;
       }
       card.dataset.mangaKey = key;
+      metaByCard.set(card, meta);
       if (!cardsByKey.has(key)) {
         cardsByKey.set(key, []);
         metaByKey.set(key, meta);
@@ -408,7 +648,7 @@
       if (key) {
         const info = await resolveWithCache(key, meta, helpers);
         if (info) {
-          renderDetailSection(detailSection, info, meta.title, helpers);
+          renderDetailSection(detailSection, info, meta, helpers);
         }
       }
     }

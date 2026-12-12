@@ -41,6 +41,16 @@
       "siteUrl": ""
     }
   },
+  "mangaPrompt": {
+    "noSpoilers": true,
+    "includeDifferences": true,
+    "includeLatestGap": true,
+    "includeSourceMeta": true,
+    "extraInstruction": "",
+    "watchingTemplate": "",
+    "completedTemplate": "",
+    "planToWatchTemplate": ""
+  },
   "dataFile": "data/anime.jsonl",
   "indexFile": "data/anime-index.jsonl",
   "watchingFile": "data/watching.jsonl",

@@ -94,6 +94,16 @@ test("updates presentation settings without touching repository or data paths", 
         siteUrl: "",
       },
     },
+    mangaPrompt: {
+      noSpoilers: true,
+      includeDifferences: true,
+      includeLatestGap: true,
+      includeSourceMeta: true,
+      extraInstruction: "",
+      watchingTemplate: "",
+      completedTemplate: "",
+      planToWatchTemplate: "",
+    },
   });
 });
 
@@ -197,5 +207,35 @@ test("normalizes and validates watching notification settings", () => {
         notifications: { watching: { siteUrl: "javascript:alert(1)" } },
       }),
     /站点访问地址/u,
+  );
+});
+
+test("normalizes and validates manga prompt settings", () => {
+  const next = applySiteSettings(config, {
+    mangaPrompt: {
+      noSpoilers: false,
+      includeDifferences: true,
+      includeLatestGap: false,
+      includeSourceMeta: true,
+      extraInstruction: "  请附带单行本卷号  ",
+      watchingTemplate: "看到{progress}",
+    },
+  });
+  assert.deepEqual(next.mangaPrompt, {
+    noSpoilers: false,
+    includeDifferences: true,
+    includeLatestGap: false,
+    includeSourceMeta: true,
+    extraInstruction: "请附带单行本卷号",
+    watchingTemplate: "看到{progress}",
+    completedTemplate: "",
+    planToWatchTemplate: "",
+  });
+  assert.throws(
+    () =>
+      applySiteSettings(config, {
+        mangaPrompt: { extraInstruction: "a".repeat(401) },
+      }),
+    /不能超过 400 个字符/u,
   );
 });

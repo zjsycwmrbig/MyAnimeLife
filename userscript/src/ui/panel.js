@@ -10,6 +10,7 @@ import {
   CircleCheck,
   CircleHelp,
   CloudDownload,
+  Copy,
   Database,
   ExternalLink,
   Github,
@@ -47,6 +48,8 @@ import {
 import { normalizeCoverUrl } from "../core/cover-url.js";
 import { seasonLabelFromItem } from "../core/season.js";
 import {
+  DEFAULT_MANGA_PROMPT_CONFIG,
+  buildMangaPrompt,
   formatMangaSourceSummary,
   normalizeMangaTitle,
   safeHttpUrl,
@@ -368,6 +371,9 @@ export class ScoutPanel {
     this.presentationPageKind = null;
     this.coverRequestId = 0;
     this.mangaRequestId = 0;
+    this.currentMangaInfo = null;
+    this.currentMangaItem = null;
+    this.mangaCopyTimer = null;
     this.busy = false;
     this.searchTimer = null;
     this.dragState = null;
@@ -884,6 +890,32 @@ export class ScoutPanel {
     this.mangaSourceSummary = element("span", {
       className: "scout-manga-summary",
     });
+    this.mangaSourceCopyBadge = element("span", {
+      className: "scout-manga-copy-hint",
+    }, [icon(Copy), "复制提示词"]);
+    this.mangaSourceTrigger = element(
+      "button",
+      {
+        className: "scout-manga-trigger",
+        attrs: {
+          type: "button",
+          title: "点击复制 AI 追漫提示词",
+        },
+        on: {
+          click: () => {
+            void this.copyCurrentMangaPrompt();
+          },
+        },
+      },
+      [
+        element("span", { className: "scout-manga-label" }, [
+          icon(BookOpen),
+          "原作",
+        ]),
+        this.mangaSourceSummary,
+        this.mangaSourceCopyBadge,
+      ],
+    );
     this.mangaSourceLinks = element("span", {
       className: "scout-manga-links",
     });
@@ -893,11 +925,7 @@ export class ScoutPanel {
     this.mangaSourceRange.hidden = true;
     this.mangaSourceNote = element("div", { className: "scout-manga-note" }, [
       element("div", { className: "scout-manga-main" }, [
-        element("span", { className: "scout-manga-label" }, [
-          icon(BookOpen),
-          "原作漫画",
-        ]),
-        this.mangaSourceSummary,
+        this.mangaSourceTrigger,
         this.mangaSourceLinks,
       ]),
       this.mangaSourceRange,
@@ -1878,6 +1906,63 @@ export class ScoutPanel {
       this.githubSetupSummary,
     ]);
 
+    this.mangaPromptNoSpoilers = element("input", {
+      type: "checkbox",
+      name: "mangaPrompt.noSpoilers",
+    });
+    this.mangaPromptIncludeDifferences = element("input", {
+      type: "checkbox",
+      name: "mangaPrompt.includeDifferences",
+    });
+    this.mangaPromptIncludeLatestGap = element("input", {
+      type: "checkbox",
+      name: "mangaPrompt.includeLatestGap",
+    });
+    this.mangaPromptIncludeSourceMeta = element("input", {
+      type: "checkbox",
+      name: "mangaPrompt.includeSourceMeta",
+    });
+    this.mangaPromptExtraInstruction = element("textarea", {
+      className: "scout-textarea",
+      attrs: {
+        rows: "2",
+        maxlength: "400",
+        placeholder: "例如：优先标注日版单行本卷号，用简短要点回答",
+      },
+    });
+    this.mangaPromptWatchingTemplate = element("textarea", {
+      className: "scout-textarea",
+      attrs: {
+        rows: "3",
+        maxlength: "1600",
+        placeholder: "留空使用默认在追提示词",
+      },
+    });
+    this.mangaPromptCompletedTemplate = element("textarea", {
+      className: "scout-textarea",
+      attrs: {
+        rows: "3",
+        maxlength: "1600",
+        placeholder: "留空使用默认已看完提示词",
+      },
+    });
+    this.mangaPromptPlanTemplate = element("textarea", {
+      className: "scout-textarea",
+      attrs: {
+        rows: "3",
+        maxlength: "1600",
+        placeholder: "留空使用默认待看提示词",
+      },
+    });
+    this.mangaPromptResetButton = button(
+      "恢复默认提示词",
+      RotateCcw,
+      () => {
+        this.populateMangaPromptSettings(DEFAULT_MANGA_PROMPT_CONFIG);
+        this.showToast("已恢复默认追漫提示词，点击保存后生效");
+      },
+    );
+
     this.settingsFooterStatus = element("span", {
       className: "scout-footer-status",
       text: "设置保存在油猴扩展中",
@@ -2071,6 +2156,34 @@ export class ScoutPanel {
             text: "同步地址必须填写你从模板生成的个人数据仓库，不能填写公开模板仓库。Fork 会复制公开分支和旧提交，无法只排除数据文件，因此不推荐。",
           }),
         ]),
+        element("section", { className: "scout-section" }, [
+          element("h3", { className: "scout-section-title" }, [
+            icon(BookOpen),
+            "追漫提示词",
+          ]),
+          this.switchRow("要求严格防剧透", this.mangaPromptNoSpoilers),
+          this.switchRow("询问跳过章节与改编改动", this.mangaPromptIncludeDifferences),
+          this.switchRow("询问后续剩余篇幅", this.mangaPromptIncludeLatestGap),
+          this.switchRow("附带已查到的漫画话卷参考", this.mangaPromptIncludeSourceMeta),
+          this.field("补充要求（可选）", this.mangaPromptExtraInstruction),
+          element("details", { className: "scout-manga-details" }, [
+            element("summary", { text: "自定义模板（高级，留空用默认）" }),
+            element("p", {
+              className: "scout-note",
+              text: "可用占位符：{title} {season} {progress} {watchedEpisode} {mangaTitle} {mangaSummary} {adaptationRange} {sourceMeta} {requirements} {extraInstruction}",
+            }),
+            this.field("正在追模板", this.mangaPromptWatchingTemplate),
+            this.field("已看完模板", this.mangaPromptCompletedTemplate),
+            this.field("待看（第 0 集）模板", this.mangaPromptPlanTemplate),
+          ]),
+          element("div", { className: "scout-actions" }, [
+            this.mangaPromptResetButton,
+          ]),
+          element("p", {
+            className: "scout-note",
+            text: "点击识别结果中的原作漫画进度条即可复制提示词；切换到「正在追」时会自动携带当前已选集数。",
+          }),
+        ]),
         element("footer", { className: "scout-footer" }, [
           this.settingsFooterStatus,
           element("div", { className: "scout-footer-actions" }, [
@@ -2124,6 +2237,7 @@ export class ScoutPanel {
     this.githubBranch.value = settings.github.branch;
     this.githubToken.value = settings.github.token;
     this.githubLastSyncedAt = settings.github.lastSyncedAt;
+    this.populateMangaPromptSettings(settings.mangaPrompt);
     if (!preserveGithubConnection) {
       this.githubConnectionStatus.textContent = this.githubLastSyncedAt
         ? `上次 GitHub 保存：${formatRecordTime(this.githubLastSyncedAt)}`
@@ -2260,6 +2374,95 @@ export class ScoutPanel {
     }
   }
 
+  populateMangaPromptSettings(promptSettings = DEFAULT_MANGA_PROMPT_CONFIG) {
+    const config = {
+      ...DEFAULT_MANGA_PROMPT_CONFIG,
+      ...(promptSettings && typeof promptSettings === "object" ? promptSettings : {}),
+    };
+    this.mangaPromptNoSpoilers.checked = Boolean(config.noSpoilers);
+    this.mangaPromptIncludeDifferences.checked = Boolean(config.includeDifferences);
+    this.mangaPromptIncludeLatestGap.checked = Boolean(config.includeLatestGap);
+    this.mangaPromptIncludeSourceMeta.checked = Boolean(config.includeSourceMeta);
+    this.mangaPromptExtraInstruction.value = String(config.extraInstruction ?? "");
+    this.mangaPromptWatchingTemplate.value = String(config.watchingTemplate ?? "");
+    this.mangaPromptCompletedTemplate.value = String(config.completedTemplate ?? "");
+    this.mangaPromptPlanTemplate.value = String(config.planToWatchTemplate ?? "");
+  }
+
+  collectMangaPromptSettings() {
+    return {
+      noSpoilers: this.mangaPromptNoSpoilers.checked,
+      includeDifferences: this.mangaPromptIncludeDifferences.checked,
+      includeLatestGap: this.mangaPromptIncludeLatestGap.checked,
+      includeSourceMeta: this.mangaPromptIncludeSourceMeta.checked,
+      extraInstruction: this.mangaPromptExtraInstruction.value,
+      watchingTemplate: this.mangaPromptWatchingTemplate.value,
+      completedTemplate: this.mangaPromptCompletedTemplate.value,
+      planToWatchTemplate: this.mangaPromptPlanTemplate.value,
+    };
+  }
+
+  async copyCurrentMangaPrompt() {
+    if (!this.currentMangaInfo || !this.currentMangaItem) {
+      return;
+    }
+    const isWatching = this.recordMode === WATCH_MODES.WATCHING;
+    const watchedEpisode = isWatching ? (this.recordWatchedEpisode ?? 0) : null;
+    const title = itemDisplayTitle(this.currentMangaItem);
+    const prompt = buildMangaPrompt(
+      {
+        title,
+        seasonLabel: seasonLabelFromItem(this.currentMangaItem),
+        isWatching,
+        watchedEpisode,
+        mangaInfo: this.currentMangaInfo,
+      },
+      this.settingsStore.get().mangaPrompt,
+    );
+    let copied = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(prompt);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = prompt;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.top = "-9999px";
+        document.body.append(textarea);
+        textarea.focus();
+        textarea.select();
+        copied = document.execCommand("copy");
+        textarea.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      this.showToast("复制失败，请检查剪贴板权限", { tone: "error" });
+      return;
+    }
+    this.mangaSourceTrigger.classList.add("is-copied");
+    this.mangaSourceCopyBadge.replaceChildren(icon(Check), "已复制");
+    clearTimeout(this.mangaCopyTimer);
+    this.mangaCopyTimer = setTimeout(() => {
+      this.mangaSourceTrigger.classList.remove("is-copied");
+      this.mangaSourceCopyBadge.replaceChildren(icon(Copy), "复制提示词");
+    }, 1800);
+    const progressSuffix = isWatching
+      ? watchedEpisode === 0
+        ? "待看"
+        : `第 ${watchedEpisode} 集`
+      : "已看完";
+    this.showToast(`已复制《${title}》（${progressSuffix}）追漫提示词`);
+  }
+
   collectGithubSettings() {
     return {
       enabled: this.githubEnabled.checked,
@@ -2306,6 +2509,7 @@ export class ScoutPanel {
         maxContextChars: Number(this.maxContextChars.value),
       },
       github: this.collectGithubSettings(),
+      mangaPrompt: this.collectMangaPromptSettings(),
     });
     this.populateSettings(settings, {
       preserveGithubConnection: true,
@@ -2749,7 +2953,12 @@ export class ScoutPanel {
 
   setMangaSourceInfo(info, item = null) {
     const summary = info ? formatMangaSourceSummary(info) : null;
+    clearTimeout(this.mangaCopyTimer);
+    this.mangaSourceTrigger.classList.remove("is-copied");
+    this.mangaSourceCopyBadge.replaceChildren(icon(Copy), "复制提示词");
     if (!summary) {
+      this.currentMangaInfo = null;
+      this.currentMangaItem = null;
       this.mangaSourceNote.hidden = true;
       this.mangaSourceSummary.textContent = "";
       this.mangaSourceLinks.replaceChildren();
@@ -2757,6 +2966,8 @@ export class ScoutPanel {
       this.mangaSourceRange.hidden = true;
       return;
     }
+    this.currentMangaInfo = info;
+    this.currentMangaItem = item;
 
     const animeTitle = item ? itemDisplayTitle(item) : "";
     const showMangaTitle =
@@ -2770,9 +2981,9 @@ export class ScoutPanel {
       headlineParts.push(summary.summaryText);
     }
     this.mangaSourceSummary.textContent = headlineParts.join(" · ");
-    this.mangaSourceNote.title = summary.sourceLabel
-      ? `原作漫画信息来源：${summary.sourceLabel}`
-      : "原作漫画进度";
+    this.mangaSourceTrigger.title = summary.sourceLabel
+      ? `点击复制 AI 追漫提示词（来源：${summary.sourceLabel}）`
+      : "点击复制 AI 追漫提示词";
 
     this.mangaSourceLinks.replaceChildren();
     for (const [key, label] of [

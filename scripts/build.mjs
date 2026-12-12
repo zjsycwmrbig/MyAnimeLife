@@ -34,7 +34,7 @@ import {
 } from "./recommendations.mjs";
 import { buildDiscoveryRecommendations } from "./discovery-recommendations.mjs";
 import { PROJECT_VERSION } from "./project-version.mjs";
-import { normalizeShareConfig } from "./site-settings.mjs";
+import { normalizeMangaPromptConfig, normalizeShareConfig } from "./site-settings.mjs";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const defaultRoot = path.resolve(scriptDirectory, "..");
@@ -1056,6 +1056,7 @@ export async function buildSite(options = {}) {
     projectVersion: PROJECT_VERSION,
     assetVersion,
     share: normalizeShareConfig(config.share, config.template),
+    mangaPrompt: normalizeMangaPromptConfig(config.mangaPrompt),
     dataEndpoint: "data/library.json",
     watchingEndpoint: "data/watching.json",
     watchingRecords,
@@ -1275,6 +1276,7 @@ export async function buildSite(options = {}) {
           template: config.template,
           share: normalizeShareConfig(config.share, config.template),
           insights: config.insights ?? {},
+          mangaPrompt: normalizeMangaPromptConfig(config.mangaPrompt),
         },
       },
       null,

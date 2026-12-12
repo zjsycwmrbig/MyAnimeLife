@@ -1,3 +1,9 @@
+import {
+  DEFAULT_MANGA_PROMPT_CONFIG,
+  normalizeMangaPromptConfig,
+} from "./manga-source-data.mjs";
+
+export { DEFAULT_MANGA_PROMPT_CONFIG, normalizeMangaPromptConfig };
 export const DISPLAY_TEMPLATE_IDS = ["default", "compact", "spotlight"];
 export const SHARE_TEMPLATE_IDS = DISPLAY_TEMPLATE_IDS;
 export const SHARE_ACCENT_IDS = ["coral", "teal", "blue", "amber"];
@@ -354,6 +360,7 @@ export function siteSettingsPayload(config) {
     notifications: {
       watching: normalizeWatchingNotificationsConfig(config.notifications?.watching),
     },
+    mangaPrompt: normalizeMangaPromptConfig(config.mangaPrompt),
   };
 }
 
@@ -402,6 +409,18 @@ export function applySiteSettings(config, input) {
     notificationsInput.watching,
     config.notifications?.watching,
   );
+  const mangaPrompt =
+    input.mangaPrompt === undefined
+      ? normalizeMangaPromptConfig(config.mangaPrompt)
+      : normalizeMangaPromptConfig(
+          {
+            ...normalizeMangaPromptConfig(config.mangaPrompt),
+            ...(input.mangaPrompt && typeof input.mangaPrompt === "object"
+              ? input.mangaPrompt
+              : {}),
+          },
+          { strict: true },
+        );
 
   const next = {
     ...config,
@@ -437,6 +456,7 @@ export function applySiteSettings(config, input) {
       ...(config.notifications ?? {}),
       watching: watchingNotifications,
     },
+    mangaPrompt,
   };
   return next;
 }

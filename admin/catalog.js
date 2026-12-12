@@ -35,9 +35,12 @@ import {
 import { applyAdminAppearance } from "./appearance.js";
 import { replaceChildrenSafe } from "./dom.js";
 import {
+  DEFAULT_MANGA_PROMPT_CONFIG,
+  normalizeMangaPromptConfig,
   normalizeTagRadarConfig,
   normalizeWatchingNotificationsConfig,
 } from "../scripts/site-settings.mjs";
+import { buildMangaPrompt } from "../scripts/manga-source-data.mjs";
 import { calculateTagRadar } from "../scripts/insights-data.mjs";
 
 const MAX_BATCH_SIZE = 100;
@@ -348,6 +351,20 @@ const elements = {
   watchingNotifyTestOutput: document.querySelector("#watchingNotifyTestOutput"),
   watchingNotifySecretHint: document.querySelector("#watchingNotifySecretHint"),
   watchingNotifySecretList: document.querySelector("#watchingNotifySecretList"),
+  mangaPromptNoSpoilers: document.querySelector("#mangaPromptNoSpoilers"),
+  mangaPromptIncludeDifferences: document.querySelector("#mangaPromptIncludeDifferences"),
+  mangaPromptIncludeLatestGap: document.querySelector("#mangaPromptIncludeLatestGap"),
+  mangaPromptIncludeSourceMeta: document.querySelector("#mangaPromptIncludeSourceMeta"),
+  mangaPromptExtraInstruction: document.querySelector("#mangaPromptExtraInstruction"),
+  mangaPromptWatchingTemplate: document.querySelector("#mangaPromptWatchingTemplate"),
+  mangaPromptCompletedTemplate: document.querySelector("#mangaPromptCompletedTemplate"),
+  mangaPromptPlanTemplate: document.querySelector("#mangaPromptPlanTemplate"),
+  mangaPromptPreview: document.querySelector("#mangaPromptPreview"),
+  mangaPromptPreviewButtons: [
+    ...document.querySelectorAll("[data-manga-preview-mode]"),
+  ],
+  mangaPromptCopyPreview: document.querySelector("#mangaPromptCopyPreview"),
+  mangaPromptReset: document.querySelector("#mangaPromptReset"),
   settingsNav: [...document.querySelectorAll("[data-settings-nav]")],
   settingsSections: [
     ...document.querySelectorAll("[data-settings-section]"),
@@ -916,6 +933,100 @@ function selectedWatchingNotifyChannel() {
   );
 }
 
+const MANGA_PROMPT_PREVIEW_SAMPLES = {
+  watching: {
+    title: "葬送的芙莉莲",
+    seasonLabel: "第 1 季",
+    isWatching: true,
+    watchedEpisode: 12,
+    mangaInfo: {
+      title: "葬送的芙莉莲",
+      status: "RELEASING",
+      latestChapter: 147,
+      volumes: 15,
+      animeStart: "Vol 1, Chap 1",
+      animeEnd: "Vol 7, Chap 60",
+    },
+  },
+  completed: {
+    title: "葬送的芙莉莲",
+    seasonLabel: "第 1 季",
+    isWatching: false,
+    watchedEpisode: null,
+    mangaInfo: {
+      title: "葬送的芙莉莲",
+      status: "RELEASING",
+      latestChapter: 147,
+      volumes: 15,
+      animeStart: "Vol 1, Chap 1",
+      animeEnd: "Vol 7, Chap 60",
+    },
+  },
+  "plan-to-watch": {
+    title: "葬送的芙莉莲",
+    seasonLabel: "第 1 季",
+    isWatching: true,
+    watchedEpisode: 0,
+    mangaInfo: {
+      title: "葬送的芙莉莲",
+      status: "RELEASING",
+      latestChapter: 147,
+      volumes: 15,
+      animeStart: "Vol 1, Chap 1",
+      animeEnd: "Vol 7, Chap 60",
+    },
+  },
+};
+
+let mangaPromptPreviewMode = "watching";
+
+function readMangaPromptForm() {
+  return normalizeMangaPromptConfig({
+    noSpoilers: Boolean(elements.mangaPromptNoSpoilers?.checked),
+    includeDifferences: Boolean(elements.mangaPromptIncludeDifferences?.checked),
+    includeLatestGap: Boolean(elements.mangaPromptIncludeLatestGap?.checked),
+    includeSourceMeta: Boolean(elements.mangaPromptIncludeSourceMeta?.checked),
+    extraInstruction: elements.mangaPromptExtraInstruction?.value ?? "",
+    watchingTemplate: elements.mangaPromptWatchingTemplate?.value ?? "",
+    completedTemplate: elements.mangaPromptCompletedTemplate?.value ?? "",
+    planToWatchTemplate: elements.mangaPromptPlanTemplate?.value ?? "",
+  });
+}
+
+function renderMangaPromptPreview() {
+  if (!elements.mangaPromptPreview) {
+    return;
+  }
+  const sample =
+    MANGA_PROMPT_PREVIEW_SAMPLES[mangaPromptPreviewMode] ??
+    MANGA_PROMPT_PREVIEW_SAMPLES.watching;
+  elements.mangaPromptPreview.textContent = buildMangaPrompt(
+    sample,
+    readMangaPromptForm(),
+  );
+  for (const button of elements.mangaPromptPreviewButtons) {
+    const active = button.dataset.mangaPreviewMode === mangaPromptPreviewMode;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function renderMangaPromptSettings(rawConfig) {
+  if (!elements.mangaPromptNoSpoilers) {
+    return;
+  }
+  const config = normalizeMangaPromptConfig(rawConfig);
+  elements.mangaPromptNoSpoilers.checked = config.noSpoilers;
+  elements.mangaPromptIncludeDifferences.checked = config.includeDifferences;
+  elements.mangaPromptIncludeLatestGap.checked = config.includeLatestGap;
+  elements.mangaPromptIncludeSourceMeta.checked = config.includeSourceMeta;
+  elements.mangaPromptExtraInstruction.value = config.extraInstruction;
+  elements.mangaPromptWatchingTemplate.value = config.watchingTemplate;
+  elements.mangaPromptCompletedTemplate.value = config.completedTemplate;
+  elements.mangaPromptPlanTemplate.value = config.planToWatchTemplate;
+  renderMangaPromptPreview();
+}
+
 function readWatchingNotifyForm() {
   return {
     enabled: Boolean(elements.watchingNotifyEnabled?.checked),
@@ -1445,12 +1556,12 @@ function activateSettingsSection(sectionName, options = {}) {
 
 function renderLocalAppearance() {
   const local = readLocalAppearance();
-  const active = Boolean(local?.share || local?.insights?.tagRadar);
+  const active = Boolean(local?.share || local?.insights?.tagRadar || local?.mangaPrompt);
   elements.localAppearanceBadge.textContent = active ? "已启用" : "未启用";
   elements.localAppearanceBadge.classList.toggle("is-success", active);
   setLocalAppearanceStatus(
     active
-      ? `当前分享样式与标签雷达来自本机缓存${local.savedAt ? ` · ${formatDate(local.savedAt)}` : ""}`
+      ? `当前分享样式、标签雷达与追漫提示词来自本机缓存${local.savedAt ? ` · ${formatDate(local.savedAt)}` : ""}`
       : "当前使用仓库配置。",
     active ? "success" : "",
   );
@@ -1506,6 +1617,7 @@ function renderSiteSettings(settings) {
   selectRadio(elements.shareAccentInputs, settings.share?.accent ?? "coral");
   renderTagRadarSettings(settings.insights?.tagRadar);
   renderWatchingNotifySettings(settings.notifications?.watching);
+  renderMangaPromptSettings(settings.mangaPrompt);
   const local = readLocalAppearance();
   if (local?.share) {
     selectRadio(
@@ -1519,6 +1631,9 @@ function renderSiteSettings(settings) {
   }
   if (local?.insights?.tagRadar) {
     renderTagRadarSettings(local.insights.tagRadar);
+  }
+  if (local?.mangaPrompt) {
+    renderMangaPromptSettings(local.mangaPrompt);
   }
   applyAdminAppearance(settings, local);
   state.settingsLoaded = true;
@@ -1606,6 +1721,7 @@ function readAppearanceForm() {
     insights: {
       tagRadar: readTagRadarForm(),
     },
+    mangaPrompt: readMangaPromptForm(),
     savedAt: new Date().toISOString(),
   };
 }
@@ -1621,7 +1737,7 @@ function saveLocalAppearance() {
       applyAdminAppearance(state.remoteSettings, appearance);
     }
     renderLocalAppearance();
-    showToast("分享样式已保存到本机");
+    showToast("本机偏好缓存已保存");
   } catch {
     setLocalAppearanceStatus("浏览器不允许保存本机缓存。", "error");
     showToast("无法保存本机样式缓存", { error: true });
@@ -1644,6 +1760,7 @@ function clearLocalAppearance() {
         state.remoteSettings.share?.accent ?? "coral",
       );
       renderTagRadarSettings(state.remoteSettings.insights?.tagRadar);
+      renderMangaPromptSettings(state.remoteSettings.mangaPrompt);
       applyAdminAppearance(state.remoteSettings, null);
     }
     renderLocalAppearance();
@@ -1683,6 +1800,7 @@ async function saveSiteSettings(event) {
     notifications: {
       watching: readWatchingNotifyForm(),
     },
+    mangaPrompt: readMangaPromptForm(),
   };
   state.settingsBusy = true;
   renderSettingsAccess();
@@ -3820,6 +3938,10 @@ elements.catalogOperationLogClear?.addEventListener("click", () =>
 );
 elements.siteSettingsForm.addEventListener("submit", saveSiteSettings);
 elements.siteSettingsForm.addEventListener("change", (event) => {
+  if (event.target.closest("#setting-manga-prompt")) {
+    renderMangaPromptPreview();
+    return;
+  }
   if (!event.target.closest("[data-local-appearance-control]")) {
     if (
       event.target === elements.tagRadarEnabled ||
@@ -3852,6 +3974,10 @@ elements.siteSettingsForm.addEventListener("input", (event) => {
     renderWatchingNotifyGuide(
       normalizeWatchingNotificationsConfig(readWatchingNotifyForm()),
     );
+    return;
+  }
+  if (event.target.closest("#setting-manga-prompt")) {
+    renderMangaPromptPreview();
   }
 });
 for (const link of elements.settingsNav) {
@@ -3952,6 +4078,28 @@ elements.watchingNotifyTestDryRun?.addEventListener("click", () => {
 });
 elements.watchingNotifyTestSend?.addEventListener("click", () => {
   void triggerWatchingReminderTest({ dryRun: false });
+});
+for (const button of elements.mangaPromptPreviewButtons) {
+  button.addEventListener("click", () => {
+    mangaPromptPreviewMode = button.dataset.mangaPreviewMode || "watching";
+    renderMangaPromptPreview();
+  });
+}
+elements.mangaPromptReset?.addEventListener("click", () => {
+  renderMangaPromptSettings(DEFAULT_MANGA_PROMPT_CONFIG);
+  showToast("已恢复默认追漫提示词，别忘了保存");
+});
+elements.mangaPromptCopyPreview?.addEventListener("click", async () => {
+  const text = elements.mangaPromptPreview?.textContent || "";
+  if (!text) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("已复制示例提示词");
+  } catch {
+    showToast("复制失败，请手动选中预览文本", { error: true });
+  }
 });
 
 elements.catalogSearch.addEventListener("input", () => {
@@ -4326,3 +4474,5 @@ restorePendingAdditions();
 state.dirty = pendingCount() > 0;
 renderBatchEditor();
 void loadSiteSettings({ force: true, silent: true });
+
+renderMangaPromptPreview();

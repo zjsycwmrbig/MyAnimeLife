@@ -3136,3 +3136,10 @@ body {
     height: 34px;
   }
 }
+
+.record-card .card-manga-badge {
+  margin-top: 5px;
+  padding: 1.5px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+}

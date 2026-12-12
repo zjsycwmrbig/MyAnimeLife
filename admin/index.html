@@ -978,11 +978,22 @@
                 </span>
               </a>
               <a
+                id="settingsTabMangaPrompt"
+                href="#setting-manga-prompt"
+                data-settings-nav="manga-prompt"
+              >
+                <span>06</span>
+                <span class="settings-nav-copy">
+                  <strong>追漫提示词</strong>
+                  <small>点击漫画进度时复制</small>
+                </span>
+              </a>
+              <a
                 id="settingsTabLocalCache"
                 href="#setting-local-cache"
                 data-settings-nav="local-cache"
               >
-                <span>06</span>
+                <span>07</span>
                 <span class="settings-nav-copy">
                   <strong>本机缓存</strong>
                   <small>只保存在当前浏览器</small>
@@ -1491,6 +1502,146 @@
               </section>
 
               <section
+                id="setting-manga-prompt"
+                class="settings-section settings-manga-prompt-section"
+                data-settings-section="manga-prompt"
+                role="region"
+                aria-labelledby="settingsTabMangaPrompt"
+                tabindex="-1"
+              >
+                <div class="settings-section-heading">
+                  <div>
+                    <p class="eyebrow">MANGA PROMPT</p>
+                    <h2>追漫提示词</h2>
+                  </div>
+                  <button
+                    id="mangaPromptReset"
+                    class="button button-quiet"
+                    type="button"
+                    data-local-appearance-control="true"
+                  >
+                    恢复默认
+                  </button>
+                </div>
+                <p class="settings-section-intro">
+                  在档案卡片或详情页点击原作漫画进度时，自动组装一段面向大模型的中文提问并复制到剪贴板：正在追的番剧会自动带上当前看到第几集（待看则说明第 0 集），已归档番剧则默认按动画完结后衔接漫画提问。
+                </p>
+
+                <div class="manga-prompt-toggles">
+                  <label class="setting-toggle notify-option-toggle">
+                    <input id="mangaPromptNoSpoilers" type="checkbox" data-local-appearance-control="true" checked />
+                    <span>要求严格防剧透</span>
+                  </label>
+                  <label class="setting-toggle notify-option-toggle">
+                    <input id="mangaPromptIncludeDifferences" type="checkbox" data-local-appearance-control="true" checked />
+                    <span>询问跳过章节与改编改动</span>
+                  </label>
+                  <label class="setting-toggle notify-option-toggle">
+                    <input id="mangaPromptIncludeLatestGap" type="checkbox" data-local-appearance-control="true" checked />
+                    <span>询问后续剩余篇幅</span>
+                  </label>
+                  <label class="setting-toggle notify-option-toggle">
+                    <input id="mangaPromptIncludeSourceMeta" type="checkbox" data-local-appearance-control="true" checked />
+                    <span>附带已查到的漫画话卷参考</span>
+                  </label>
+                </div>
+
+                <label class="field manga-prompt-extra-field">
+                  <span>补充要求（可选）</span>
+                  <textarea
+                    id="mangaPromptExtraInstruction"
+                    rows="2"
+                    maxlength="400"
+                    data-local-appearance-control="true"
+                    placeholder="例如：优先标注日版单行本卷号，并用简短要点回答"
+                  ></textarea>
+                  <small>会追加在默认提示词末尾，最多 400 个字符。可随站点设置写入 GitHub，或先点下方「保存到本机」立即生效。</small>
+                </label>
+
+                <div class="manga-prompt-preview-card">
+                  <div class="manga-prompt-preview-head">
+                    <div class="manga-prompt-preview-tabs" role="group" aria-label="预览场景">
+                      <button
+                        type="button"
+                        class="manga-preview-mode is-active"
+                        data-manga-preview-mode="watching"
+                        data-local-appearance-control="true"
+                        aria-pressed="true"
+                      >
+                        正在追示例
+                      </button>
+                      <button
+                        type="button"
+                        class="manga-preview-mode"
+                        data-manga-preview-mode="completed"
+                        data-local-appearance-control="true"
+                        aria-pressed="false"
+                      >
+                        已看完示例
+                      </button>
+                      <button
+                        type="button"
+                        class="manga-preview-mode"
+                        data-manga-preview-mode="plan-to-watch"
+                        data-local-appearance-control="true"
+                        aria-pressed="false"
+                      >
+                        待看示例
+                      </button>
+                    </div>
+                    <button
+                      id="mangaPromptCopyPreview"
+                      class="button button-quiet"
+                      type="button"
+                      data-local-appearance-control="true"
+                    >
+                      复制示例
+                    </button>
+                  </div>
+                  <pre id="mangaPromptPreview" class="manga-prompt-preview-text"></pre>
+                </div>
+
+                <details class="tag-advanced-settings manga-prompt-advanced">
+                  <summary>自定义提示词模板（高级，留空则使用默认）</summary>
+                  <div class="manga-prompt-templates">
+                    <p class="notify-guide-copy">
+                      可用占位符：<code>{title}</code>、<code>{season}</code>、<code>{progress}</code>、<code>{watchedEpisode}</code>、<code>{mangaTitle}</code>、<code>{mangaSummary}</code>、<code>{adaptationRange}</code>、<code>{sourceMeta}</code>、<code>{requirements}</code>、<code>{extraInstruction}</code>。
+                    </p>
+                    <label class="field">
+                      <span>正在追模板</span>
+                      <textarea
+                        id="mangaPromptWatchingTemplate"
+                        rows="3"
+                        maxlength="1600"
+                        data-local-appearance-control="true"
+                        placeholder="留空使用默认在追提示词"
+                      ></textarea>
+                    </label>
+                    <label class="field">
+                      <span>已看完模板</span>
+                      <textarea
+                        id="mangaPromptCompletedTemplate"
+                        rows="3"
+                        maxlength="1600"
+                        data-local-appearance-control="true"
+                        placeholder="留空使用默认已看完提示词"
+                      ></textarea>
+                    </label>
+                    <label class="field">
+                      <span>待看（第 0 集）模板</span>
+                      <textarea
+                        id="mangaPromptPlanTemplate"
+                        rows="3"
+                        maxlength="1600"
+                        data-local-appearance-control="true"
+                        placeholder="留空使用默认待看提示词"
+                      ></textarea>
+                    </label>
+                  </div>
+                </details>
+              </section>
+
+              <section
                 id="setting-local-cache"
                 class="settings-section"
                 data-settings-section="local-cache"
@@ -1506,7 +1657,7 @@
                   <span id="localAppearanceBadge" class="status-badge">未启用</span>
                 </div>
                 <p class="local-style-cache-copy">
-                  保存后只对当前浏览器生效，不会写入 GitHub。分享样式和标签雷达参数会优先读取这里的设置；清除后恢复仓库配置。
+                  保存后只对当前浏览器生效，不会写入 GitHub。分享样式、标签雷达参数和追漫提示词会优先读取这里的设置；清除后恢复仓库配置。
                 </p>
                 <div class="local-style-cache-actions">
                   <button id="siteSettingsLocalSave" class="button button-quiet" data-local-appearance-control="true" type="button">

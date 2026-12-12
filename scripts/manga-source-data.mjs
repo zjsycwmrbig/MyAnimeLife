@@ -540,7 +540,7 @@ export function formatMangaCardLabel(info) {
 
   const parts = [];
   if (status === "FINISHED") {
-    parts.push("漫画完结");
+    parts.push("完结");
     if (chapters !== null) {
       parts.push(`全${formatChapterNumber(chapters)}话`);
     }
@@ -548,7 +548,7 @@ export function formatMangaCardLabel(info) {
       parts.push(chapters === null ? `全${volumes}卷` : `${volumes}卷`);
     }
   } else if (status === "HIATUS" || status === "CANCELLED") {
-    parts.push(status === "HIATUS" ? "漫画休刊" : "漫画腰斩");
+    parts.push(status === "HIATUS" ? "休刊" : "腰斩");
     if (latestChapter !== null) {
       parts.push(`更至${formatChapterNumber(latestChapter)}话`);
     } else if (chapters !== null) {
@@ -558,17 +558,17 @@ export function formatMangaCardLabel(info) {
       parts.push(`${volumes}卷`);
     }
   } else if (latestChapter !== null) {
-    parts.push(`漫画更至${formatChapterNumber(latestChapter)}话`);
+    parts.push(`更至${formatChapterNumber(latestChapter)}话`);
     if (volumes !== null) {
       parts.push(`${volumes}卷`);
     }
   } else if (chapters !== null) {
-    parts.push(`漫画${formatChapterNumber(chapters)}话`);
+    parts.push(`共${formatChapterNumber(chapters)}话`);
     if (volumes !== null) {
       parts.push(`${volumes}卷`);
     }
   } else if (volumes !== null) {
-    parts.push(status === "RELEASING" ? "漫画连载" : "原作漫画");
+    parts.push(status === "RELEASING" ? "连载" : "原作");
     parts.push(`${volumes}卷`);
   }
 
@@ -576,7 +576,7 @@ export function formatMangaCardLabel(info) {
     parts.length > 0
       ? parts.join(" · ")
       : summary.adaptationText
-        ? `漫画对应 · ${summary.adaptationText}`
+        ? `对应 ${summary.adaptationText}`
         : null;
   if (!label) {
     return null;
@@ -975,4 +975,257 @@ export async function resolveMangaSourceResult(input = {}, options = {}) {
 export async function resolveMangaSourceInfo(input = {}, options = {}) {
   const result = await resolveMangaSourceResult(input, options);
   return result.info;
+}
+
+export const DEFAULT_MANGA_PROMPT_CONFIG = Object.freeze({
+  noSpoilers: true,
+  includeDifferences: true,
+  includeLatestGap: true,
+  includeSourceMeta: true,
+  extraInstruction: "",
+  watchingTemplate: "",
+  completedTemplate: "",
+  planToWatchTemplate: "",
+});
+
+export const MANGA_PROMPT_PLACEHOLDERS = Object.freeze([
+  "{title}",
+  "{season}",
+  "{progress}",
+  "{watchedEpisode}",
+  "{mangaTitle}",
+  "{mangaSummary}",
+  "{adaptationRange}",
+  "{sourceMeta}",
+  "{requirements}",
+  "{extraInstruction}",
+]);
+
+function normalizePromptText(value, maxLength, label, strict) {
+  const normalized = String(value ?? "")
+    .replace(/\r\n?/gu, "\n")
+    .trim();
+  if (!normalized) {
+    return "";
+  }
+  const chars = [...normalized];
+  if (chars.length > maxLength) {
+    if (strict) {
+      throw new Error(`${label}不能超过 ${maxLength} 个字符`);
+    }
+    return chars.slice(0, maxLength).join("").trim();
+  }
+  return normalized;
+}
+
+export function normalizeMangaPromptConfig(value, options = {}) {
+  const strict = options.strict === true;
+  const input = value && typeof value === "object" ? value : {};
+  const boolOrDefault = (field) =>
+    input[field] === undefined
+      ? DEFAULT_MANGA_PROMPT_CONFIG[field]
+      : Boolean(input[field]);
+
+  return {
+    noSpoilers: boolOrDefault("noSpoilers"),
+    includeDifferences: boolOrDefault("includeDifferences"),
+    includeLatestGap: boolOrDefault("includeLatestGap"),
+    includeSourceMeta: boolOrDefault("includeSourceMeta"),
+    extraInstruction: normalizePromptText(
+      input.extraInstruction,
+      400,
+      "追漫提示词补充要求",
+      strict,
+    ),
+    watchingTemplate: normalizePromptText(
+      input.watchingTemplate,
+      1600,
+      "在追提示词模板",
+      strict,
+    ),
+    completedTemplate: normalizePromptText(
+      input.completedTemplate,
+      1600,
+      "看完提示词模板",
+      strict,
+    ),
+    planToWatchTemplate: normalizePromptText(
+      input.planToWatchTemplate,
+      1600,
+      "待看提示词模板",
+      strict,
+    ),
+  };
+}
+
+function parseNonNegativeInt(value) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 0 ? value : null;
+  }
+  const text = String(value ?? "").trim();
+  if (!/^\d+$/u.test(text)) {
+    return null;
+  }
+  const parsed = Number.parseInt(text, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function buildMangaPrompt(context = {}, rawConfig = null) {
+  const config = normalizeMangaPromptConfig(rawConfig);
+  const title = cleanText(context.title) ?? "这部动画";
+  const season = cleanText(context.seasonLabel ?? context.season) ?? "";
+  const titleWithSeason =
+    season && !normalizeMangaTitle(title).includes(normalizeMangaTitle(season))
+      ? `《${title}》（${season}）`
+      : `《${title}》`;
+
+  const isWatching = Boolean(context.isWatching);
+  const watchedEpisode = isWatching
+    ? parseNonNegativeInt(context.watchedEpisode)
+    : null;
+  const mode = !isWatching
+    ? "completed"
+    : watchedEpisode === 0
+      ? "plan-to-watch"
+      : "watching";
+
+  const progress =
+    mode === "completed"
+      ? "已看完"
+      : mode === "plan-to-watch"
+        ? "待看（第 0 集）"
+        : watchedEpisode !== null
+          ? `已看到第 ${watchedEpisode} 集`
+          : "正在追番中";
+
+  const mangaInfo = context.mangaInfo ?? context.info ?? null;
+  const summary = mangaInfo ? formatMangaSourceSummary(mangaInfo) : null;
+  const mangaTitle = cleanText(mangaInfo?.title) ?? title;
+  const mangaSummary = summary?.summaryText ?? "";
+  const adaptationRange = summary?.adaptationText ?? "";
+
+  const metaPieces = [];
+  if (mangaSummary) {
+    metaPieces.push(`原作漫画《${mangaTitle}》（${mangaSummary}）`);
+  }
+  if (adaptationRange) {
+    metaPieces.push(`公开改编参考：${adaptationRange}`);
+  }
+  const sourceMeta =
+    metaPieces.length > 0 ? `参考信息：${metaPieces.join("；")}。` : "";
+
+  const questions = [];
+  if (mode === "plan-to-watch") {
+    questions.push(
+      "这部动画大致改编自原作漫画的哪一段区间（起止卷/话）？如果想搭配原作或直接看漫画，建议从第 1 话开始吗？",
+    );
+    if (config.includeDifferences) {
+      questions.push(
+        "动画相比原作整体改编忠实度如何，有没有公认值得补看的跳过章节、番外或重要改动？",
+      );
+    }
+    if (config.includeLatestGap) {
+      questions.push(
+        "结合漫画目前的连载或完结进度，动画之外大概还有多少卷/话的内容？",
+      );
+    }
+  } else if (mode === "watching") {
+    questions.push(
+      watchedEpisode !== null
+        ? `动画第 ${watchedEpisode} 集结束后，大致对应原作漫画的第几卷、第几话？如果想从这里接着看漫画，建议从哪一话开始？`
+        : "这部动画目前对应的原作漫画卷/话大致该如何对照？如果想衔接看漫画，建议从哪里开始？",
+    );
+    if (config.includeDifferences) {
+      questions.push(
+        "到目前这个进度为止，动画相比原作有没有跳过值得补看的章节、番外或较重要的剧情改动？",
+      );
+    }
+    if (config.includeLatestGap) {
+      questions.push(
+        "结合漫画目前的连载或完结进度，我当前进度之后大概还有多少卷/话的内容？",
+      );
+    }
+  } else {
+    questions.push(
+      "这部动画结局对应原作漫画的第几卷、第几话？如果想从结局接着往后看漫画，建议从哪一话开始？",
+    );
+    if (config.includeDifferences) {
+      questions.push(
+        "在动画覆盖的范围内，相比原作有没有跳过值得补看的章节、番外或较重要的剧情改动？",
+      );
+    }
+    if (config.includeLatestGap) {
+      questions.push(
+        "结合漫画目前的连载或完结进度，动画结局之后大概还有多少卷/话的内容？",
+      );
+    }
+  }
+
+  const spoilerLine = config.noSpoilers
+    ? mode === "plan-to-watch"
+      ? "注意：请严格避免剧透动画和漫画的具体剧情。"
+      : mode === "watching"
+        ? watchedEpisode !== null
+          ? `注意：请严格避免剧透第 ${watchedEpisode} 集之后的任何漫画剧情。`
+          : "注意：请严格避免剧透当前观看进度之后的任何漫画剧情。"
+        : "注意：请严格避免剧透动画结局之后的任何漫画剧情。"
+    : "";
+
+  const numberedQuestions = questions
+    .map((question, index) => `${index + 1}. ${question}`)
+    .join("\n");
+  const requirements = [numberedQuestions, spoilerLine]
+    .filter(Boolean)
+    .join("\n");
+
+  const customTemplate =
+    mode === "plan-to-watch"
+      ? config.planToWatchTemplate
+      : mode === "watching"
+        ? config.watchingTemplate
+        : config.completedTemplate;
+
+  if (customTemplate) {
+    const tokens = {
+      title,
+      season,
+      progress,
+      watchedEpisode: watchedEpisode !== null ? String(watchedEpisode) : "",
+      mangaTitle,
+      mangaSummary,
+      adaptationRange,
+      sourceMeta: config.includeSourceMeta ? sourceMeta : "",
+      requirements,
+      extraInstruction: config.extraInstruction,
+    };
+    return customTemplate
+      .replace(/\{([a-zA-Z]+)\}/gu, (match, key) =>
+        Object.hasOwn(tokens, key) ? tokens[key] : match,
+      )
+      .replace(/\n{3,}/gu, "\n\n")
+      .trim();
+  }
+
+  const intro =
+    mode === "plan-to-watch"
+      ? `我准备开始看动画${titleWithSeason}（目前待看，第 0 集）。`
+      : mode === "watching"
+        ? watchedEpisode !== null
+          ? `我正在追动画${titleWithSeason}，目前已看到第 ${watchedEpisode} 集。`
+          : `我正在追动画${titleWithSeason}。`
+        : `我已经看完了动画${titleWithSeason}。`;
+
+  const lines = [intro];
+  if (config.includeSourceMeta && sourceMeta) {
+    lines.push(sourceMeta);
+  }
+  lines.push("请告诉我：");
+  lines.push(numberedQuestions);
+  if (spoilerLine) {
+    lines.push(spoilerLine);
+  }
+  if (config.extraInstruction) {
+    lines.push(`补充要求：${config.extraInstruction}`);
+  }
+  return lines.join("\n");
 }

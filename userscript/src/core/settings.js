@@ -1,3 +1,8 @@
+import {
+  DEFAULT_MANGA_PROMPT_CONFIG,
+  normalizeMangaPromptConfig,
+} from "../../../scripts/manga-source-data.mjs";
+
 const SETTINGS_KEY = "bangumi-scout.settings.v1";
 
 export const INDEX_SOURCES = Object.freeze({
@@ -38,6 +43,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     token: "",
     branch: "main",
     lastSyncedAt: "",
+  },
+  mangaPrompt: {
+    ...DEFAULT_MANGA_PROMPT_CONFIG,
   },
   ui: {
     launcherVisible: true,
@@ -123,6 +131,8 @@ export function sanitizeSettings(input) {
   settings.github.lastSyncedAt = String(
     settings.github.lastSyncedAt ?? "",
   ).trim();
+
+  settings.mangaPrompt = normalizeMangaPromptConfig(settings.mangaPrompt);
 
   settings.ui.launcherVisible = Boolean(settings.ui.launcherVisible);
   settings.ui.panelWidth = Math.round(

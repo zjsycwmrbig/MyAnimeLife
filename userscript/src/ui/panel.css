@@ -2679,12 +2679,12 @@ button.scout-list-row:active {
 
 .scout-manga-note {
   margin-top: 10px;
-  padding: 8px 10px;
+  padding: 6px 8px;
   border: 1px solid var(--scout-line);
-  border-radius: 7px;
-  background: var(--scout-bg);
+  border-radius: 8px;
+  background: var(--scout-panel);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.4;
 }
 
 .scout-manga-note[hidden] {
@@ -2700,7 +2700,33 @@ button.scout-list-row:active {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px 8px;
+  gap: 4px 6px;
+}
+
+.scout-manga-trigger {
+  display: inline-flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  min-width: 0;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--scout-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.scout-manga-trigger:hover,
+.scout-manga-trigger:focus-visible {
+  background: var(--scout-bg);
+}
+
+.scout-manga-trigger.is-copied {
+  background: rgb(22 132 91 / 10%);
 }
 
 .scout-manga-label {
@@ -2708,27 +2734,57 @@ button.scout-list-row:active {
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
-  color: var(--scout-accent);
+  color: var(--scout-good);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .scout-manga-label svg {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
 }
 
 .scout-manga-summary {
   color: var(--scout-ink);
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
+.scout-manga-copy-hint {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--scout-muted);
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.72;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+
+.scout-manga-copy-hint svg {
+  width: 10.5px;
+  height: 10.5px;
+}
+
+.scout-manga-trigger:hover .scout-manga-copy-hint,
+.scout-manga-trigger:focus-visible .scout-manga-copy-hint {
+  opacity: 1;
+  color: var(--scout-ink);
+}
+
+.scout-manga-trigger.is-copied .scout-manga-copy-hint {
+  opacity: 1;
+  color: var(--scout-good);
+}
+
 .scout-manga-links {
   display: inline-flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
   margin-left: auto;
 }
 
@@ -2737,28 +2793,62 @@ button.scout-list-row:active {
 }
 
 .scout-manga-link {
-  padding: 1px 6px;
+  padding: 2px 6px;
   border: 1px solid var(--scout-line);
-  border-radius: 4px;
-  background: var(--scout-panel);
+  border-radius: 999px;
+  background: transparent;
   color: var(--scout-muted);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
   text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease;
 }
 
 .scout-manga-link:hover {
-  border-color: var(--scout-accent);
-  color: var(--scout-accent);
+  border-color: var(--scout-ink);
+  color: var(--scout-ink);
 }
 
 .scout-manga-range {
-  margin-top: 4px;
+  margin-top: 3px;
+  padding: 0 5px;
   color: var(--scout-muted);
-  font-size: 11px;
+  font-size: 10.5px;
   overflow-wrap: anywhere;
 }
 
 .scout-manga-range[hidden] {
   display: none;
+}
+
+.scout-textarea {
+  width: 100%;
+  min-height: 58px;
+  padding: 7px 9px;
+  border: 1px solid var(--scout-line);
+  border-radius: 6px;
+  background: var(--scout-panel);
+  color: var(--scout-ink);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.scout-manga-details {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--scout-line);
+  border-radius: 7px;
+  background: var(--scout-bg);
+}
+
+.scout-manga-details > summary {
+  color: var(--scout-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.scout-manga-details[open] > summary {
+  margin-bottom: 8px;
 }

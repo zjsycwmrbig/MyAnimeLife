@@ -55,7 +55,7 @@ test("settings page uses a scroll-spy outline for one continuous form", async ()
   assert.doesNotMatch(html, /role="tab"/u);
   assert.doesNotMatch(html, /role="tabpanel"/u);
   assert.match(html, /id="settingsTabTags"/u);
-  for (const section of ["site", "display", "share", "tags", "notifications", "local-cache"]) {
+  for (const section of ["site", "display", "share", "tags", "notifications", "manga-prompt", "local-cache"]) {
     assert.match(html, new RegExp(`data-settings-nav="${section}"`, "u"));
     assert.match(html, new RegExp(`data-settings-section="${section}"`, "u"));
     const sectionTag = html.match(

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildMangaPrompt,
   classifyBangumiSourceHint,
   extractBangumiMangaCandidateIds,
   formatMangaCardLabel,
@@ -428,7 +429,7 @@ test("classifies Bangumi source hints and formats compact card badges", () => {
     animeEnd: "Vol 27, Chap 108",
     sources: ["bangumi"],
   });
-  assert.equal(finished.label, "漫画完结 · 全108话 · 27卷");
+  assert.equal(finished.label, "完结 · 全108话 · 27卷");
   assert.match(finished.tooltip, /原作漫画《钢之炼金术师》/u);
   assert.match(finished.tooltip, /Vol 1, Chap 1 → Vol 27, Chap 108/u);
 
@@ -440,7 +441,7 @@ test("classifies Bangumi source hints and formats compact card badges", () => {
     volumes: 15,
     sources: ["bangumi", "mangaupdates"],
   });
-  assert.equal(ongoingLatest.label, "漫画更至147话 · 15卷");
+  assert.equal(ongoingLatest.label, "更至147话 · 15卷");
 
   const ongoingVolumesOnly = formatMangaCardLabel({
     title: "孤独摇滚！",
@@ -450,5 +451,76 @@ test("classifies Bangumi source hints and formats compact card badges", () => {
     volumes: 8,
     sources: ["bangumi"],
   });
-  assert.equal(ongoingVolumesOnly.label, "漫画连载 · 8卷");
+  assert.equal(ongoingVolumesOnly.label, "连载 · 8卷");
+});
+
+test("builds watching, plan-to-watch, completed, and custom LLM manga prompts", () => {
+  const sampleManga = {
+    title: "葬送的芙莉莲",
+    status: "RELEASING",
+    latestChapter: 147,
+    volumes: 15,
+    animeStart: "Vol 1, Chap 1",
+    animeEnd: "Vol 7, Chap 60",
+  };
+
+  const watchingPrompt = buildMangaPrompt({
+    title: "葬送的芙莉莲",
+    seasonLabel: "第 1 季",
+    isWatching: true,
+    watchedEpisode: 12,
+    mangaInfo: sampleManga,
+  });
+  assert.match(watchingPrompt, /我正在追动画《葬送的芙莉莲》（第 1 季），目前已看到第 12 集。/u);
+  assert.match(watchingPrompt, /第 12 集结束后/u);
+  assert.match(watchingPrompt, /严格避免剧透第 12 集之后/u);
+  assert.match(watchingPrompt, /更至第 147 话/u);
+
+  const planPrompt = buildMangaPrompt({
+    title: "葬送的芙莉莲",
+    isWatching: true,
+    watchedEpisode: 0,
+    mangaInfo: sampleManga,
+  });
+  assert.match(planPrompt, /目前待看，第 0 集/u);
+  assert.match(planPrompt, /严格避免剧透动画和漫画的具体剧情/u);
+
+  const completedPrompt = buildMangaPrompt(
+    {
+      title: "钢之炼金术师",
+      isWatching: false,
+      mangaInfo: {
+        title: "钢之炼金术师",
+        status: "FINISHED",
+        chapters: 108,
+        volumes: 27,
+      },
+    },
+    {
+      noSpoilers: false,
+      includeDifferences: false,
+      includeLatestGap: true,
+      includeSourceMeta: false,
+      extraInstruction: "请用表格回答",
+    },
+  );
+  assert.match(completedPrompt, /我已经看完了动画《钢之炼金术师》。/u);
+  assert.doesNotMatch(completedPrompt, /参考信息：/u);
+  assert.doesNotMatch(completedPrompt, /跳过值得补看/u);
+  assert.doesNotMatch(completedPrompt, /剧透/u);
+  assert.match(completedPrompt, /补充要求：请用表格回答/u);
+
+  // Single-pass interpolation ensures literal brace tokens inside title are not re-expanded.
+  const customPrompt = buildMangaPrompt(
+    {
+      title: "测试{progress}",
+      isWatching: true,
+      watchedEpisode: 5,
+      mangaInfo: sampleManga,
+    },
+    {
+      watchingTemplate: "作品：{title}｜进度：{progress}｜第{watchedEpisode}集",
+    },
+  );
+  assert.equal(customPrompt, "作品：测试{progress}｜进度：已看到第 5 集｜第5集");
 });

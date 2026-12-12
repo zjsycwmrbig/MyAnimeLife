@@ -224,6 +224,9 @@
             data-manga-anilist-id="{{ record.externalIds.anilist or '' }}"
             data-manga-mal-id="{{ record.externalIds.mal or '' }}"
             data-manga-title="{{ record.title }}"
+            data-manga-season="{{ record.seasonLabel }}"
+            data-manga-watching="{{ 'true' if record.isWatching else 'false' }}"
+            data-manga-watched-episode="{{ record.watchedEpisode if record.isWatching else '' }}"
             data-manga-module="{{ homeUrl }}scripts/manga-source-data.mjs?v={{ assetVersion }}"
             aria-labelledby="manga-source-title"
             hidden
@@ -235,19 +238,40 @@
                   <p class="manga-source-kicker">SOURCE MANGA</p>
                   <h2 id="manga-source-title">原作漫画进度</h2>
                 </div>
-                <div class="manga-source-links" data-manga-links hidden></div>
+                <div class="manga-source-actions">
+                  <button
+                    type="button"
+                    class="manga-prompt-copy-btn"
+                    data-manga-copy-prompt
+                  >
+                    {{ icon("copy") }}
+                    <span>复制提示词</span>
+                  </button>
+                  <div class="manga-source-links" data-manga-links hidden></div>
+                </div>
               </div>
               <div class="manga-source-panel">
                 <div class="manga-source-title-row">
                   <p class="manga-source-name" data-manga-name></p>
                   <p class="manga-source-original" data-manga-original hidden></p>
                 </div>
-                <dl class="manga-source-facts" data-manga-facts hidden></dl>
+                <button
+                  type="button"
+                  class="manga-source-facts-trigger"
+                  data-manga-facts-trigger
+                  title="点击复制 AI 追漫提示词"
+                  hidden
+                >
+                  <dl class="manga-source-facts" data-manga-facts></dl>
+                </button>
                 <div class="manga-source-range" data-manga-range-wrap hidden>
                   <span>动画对应</span>
                   <p data-manga-range></p>
                 </div>
-                <p class="manga-source-attribution" data-manga-attribution hidden></p>
+                <div class="manga-source-foot">
+                  <p class="manga-source-attribution" data-manga-attribution></p>
+                  <p class="manga-source-hint">点击上方进度可复制追漫提示词</p>
+                </div>
               </div>
             </div>
           </section>
