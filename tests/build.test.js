@@ -264,9 +264,9 @@ test("ships three independently buildable templates", async () => {
     assert.doesNotMatch(indexHtml, /recommendations\.js\?v=/u);
     assert.match(
       indexHtml,
-      /name="myanimelife-project-version" content="1\.9\.0"/u,
+      /name="myanimelife-project-version" content="1\.9\.1"/u,
     );
-    assert.match(indexHtml, /项目 v1\.9\.0/u);
+    assert.match(indexHtml, /项目 v1\.9\.1/u);
     assert.match(indexHtml, /id="records-pagination"/u);
     assert.match(indexHtml, /aria-label="记录分页"/u);
     assert.match(indexHtml, /id="pagination-size"/u);
@@ -751,6 +751,11 @@ test("renders watching records across all built-in templates without altering li
       assert.match(indexHtml, /id="watching-section" class="collection watching-collection"/u);
       assert.doesNotMatch(indexHtml, /class="nav-count"/u);
       assert.doesNotMatch(indexHtml, /class="watching-card"/u);
+      assert.match(indexHtml, /class="watching-shelf-grid"/u);
+      assert.match(indexHtml, /class="watching-shelf-card/u);
+      assert.match(indexHtml, /data-manga-card/u);
+      assert.match(indexHtml, /data-manga-badge hidden/u);
+      assert.match(indexHtml, /assets\/manga-source\.js\?v=/u);
       assert.match(indexHtml, /十月新番示例/u);
       assert.match(indexHtml, /待看新番示例/u);
       assert.match(indexHtml, /is-plan-to-watch/u);

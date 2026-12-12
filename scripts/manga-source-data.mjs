@@ -233,11 +233,11 @@ function parseInfoboxCount(infobox, keys) {
   return match ? parsePositiveInt(match[1]) : null;
 }
 
-export function isBangumiMangaAdaptation(subject) {
-  const tags = Array.isArray(subject?.tags) ? subject.tags : [];
+export function classifyBangumiSourceHint(tags) {
+  const list = Array.isArray(tags) ? tags : [];
   let mangaScore = 0;
   let otherScore = 0;
-  for (const tag of tags) {
+  for (const tag of list) {
     const name = String(tag?.name ?? "")
       .trim()
       .toLocaleLowerCase();
@@ -251,7 +251,17 @@ export function isBangumiMangaAdaptation(subject) {
       otherScore = Math.max(otherScore, count);
     }
   }
-  return mangaScore > 0 && mangaScore > otherScore;
+  if (mangaScore > 0 && mangaScore > otherScore) {
+    return "manga";
+  }
+  if (otherScore > 0 && otherScore >= mangaScore) {
+    return "non-manga";
+  }
+  return "unknown";
+}
+
+export function isBangumiMangaAdaptation(subject) {
+  return classifyBangumiSourceHint(subject?.tags) === "manga";
 }
 
 export function extractBangumiMangaCandidateIds(relations, options = {}) {
@@ -515,6 +525,82 @@ export function formatMangaSourceSummary(info) {
     summaryText: parts.join(" · "),
     adaptationText,
     sourceLabel,
+  };
+}
+
+export function formatMangaCardLabel(info) {
+  const summary = formatMangaSourceSummary(info);
+  if (!summary) {
+    return null;
+  }
+  const status = normalizeStatus(info.status);
+  const chapters = parsePositiveInt(info.chapters);
+  const latestChapter = parsePositiveNumber(info.latestChapter);
+  const volumes = parsePositiveInt(info.volumes);
+
+  const parts = [];
+  if (status === "FINISHED") {
+    parts.push("漫画完结");
+    if (chapters !== null) {
+      parts.push(`全${formatChapterNumber(chapters)}话`);
+    }
+    if (volumes !== null) {
+      parts.push(chapters === null ? `全${volumes}卷` : `${volumes}卷`);
+    }
+  } else if (status === "HIATUS" || status === "CANCELLED") {
+    parts.push(status === "HIATUS" ? "漫画休刊" : "漫画腰斩");
+    if (latestChapter !== null) {
+      parts.push(`更至${formatChapterNumber(latestChapter)}话`);
+    } else if (chapters !== null) {
+      parts.push(`${formatChapterNumber(chapters)}话`);
+    }
+    if (volumes !== null) {
+      parts.push(`${volumes}卷`);
+    }
+  } else if (latestChapter !== null) {
+    parts.push(`漫画更至${formatChapterNumber(latestChapter)}话`);
+    if (volumes !== null) {
+      parts.push(`${volumes}卷`);
+    }
+  } else if (chapters !== null) {
+    parts.push(`漫画${formatChapterNumber(chapters)}话`);
+    if (volumes !== null) {
+      parts.push(`${volumes}卷`);
+    }
+  } else if (volumes !== null) {
+    parts.push(status === "RELEASING" ? "漫画连载" : "原作漫画");
+    parts.push(`${volumes}卷`);
+  }
+
+  const label =
+    parts.length > 0
+      ? parts.join(" · ")
+      : summary.adaptationText
+        ? `漫画对应 · ${summary.adaptationText}`
+        : null;
+  if (!label) {
+    return null;
+  }
+
+  const title = cleanText(info.title);
+  const tooltipParts = [title ? `原作漫画《${title}》` : "原作漫画"];
+  if (summary.summaryText) {
+    tooltipParts.push(summary.summaryText);
+  }
+  const primaryLine = tooltipParts.join(" · ");
+  const extraParts = [];
+  if (summary.adaptationText) {
+    extraParts.push(`动画对应：${summary.adaptationText}`);
+  }
+  if (summary.sourceLabel) {
+    extraParts.push(`来源：${summary.sourceLabel}`);
+  }
+  return {
+    label,
+    tooltip:
+      extraParts.length > 0
+        ? `${primaryLine}｜${extraParts.join(" · ")}`
+        : primaryLine,
   };
 }
 

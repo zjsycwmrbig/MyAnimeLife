@@ -3,6 +3,12 @@
 
 {% block bodyClass %}index-page{% endblock %}
 
+{% block head %}
+  {% if watchingRecords.length or records.length %}
+    <link rel="stylesheet" href="{{ assetRoot }}manga-source.css?v={{ assetVersion }}" />
+  {% endif %}
+{% endblock %}
+
 {% block content %}
   <div class="page-shell">
     <section class="archive-intro" aria-labelledby="archive-title">
@@ -52,85 +58,61 @@
           </div>
         </div>
 
-        <div class="records-grid" data-watching-grid>
+        <div
+          class="watching-shelf-grid"
+          data-watching-grid
+          data-manga-module="{{ homeUrl }}scripts/manga-source-data.mjs?v={{ assetVersion }}"
+        >
           {% for record in watchingRecords %}
             <article
-              class="record-card{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}"
-              data-share-record
-              data-share-id="{{ record.id }}"
-              data-share-title="{{ record.title }}"
-              data-share-cover="{{ record.coverUrl or '' }}"
-              data-share-bangumi-id="{{ record.externalIds.bangumi or '' }}"
-              data-share-rating="{{ record.ratingDisplay }}"
-              data-share-review="{{ record.reviewExcerpt }}"
-              data-share-season="{{ record.seasonLabel }}"
-              data-share-year="{{ record.yearLabel }}"
-              data-share-release="{{ record.releaseLabel }}"
-              data-record-id="{{ record.id }}"
+              class="watching-shelf-card{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}"
               data-watching-id="{{ record.id }}"
               data-title="{{ record.title }}"
-              data-rating="{{ record.ratingValue }}"
-              data-year="{{ record.year or '' }}"
-              data-created="{{ record.createdAt }}"
-              data-updated="{{ record.updatedAt }}"
-              data-search="{{ record.searchText }}"
-              data-original-index="{{ loop.index0 }}"
+              {% if record.canLookupMangaSource %}
+                data-manga-card
+                data-manga-bangumi-id="{{ record.externalIds.bangumi or '' }}"
+                data-manga-anilist-id="{{ record.externalIds.anilist or '' }}"
+                data-manga-mal-id="{{ record.externalIds.mal or '' }}"
+                data-manga-title="{{ record.title }}"
+              {% endif %}
             >
-              <a
-                class="record-cover-link"
-                href="./{{ record.detailPath }}"
-                aria-label="查看《{{ record.title }}》"
+              <span
+                class="watching-shelf-cover"
+                data-bangumi-id="{{ record.externalIds.bangumi or '' }}"
               >
-                <span
-                  class="record-cover"
-                  data-bangumi-id="{{ record.externalIds.bangumi or '' }}"
-                >
-                  <span class="cover-fallback" aria-hidden="true"></span>
-                  {% if record.coverUrl %}
-                    <img
-                      src="{{ record.coverUrl }}"
-                      alt=""
-                      loading="{{ 'eager' if loop.index <= 3 else 'lazy' }}"
-                      decoding="async"
-                      referrerpolicy="no-referrer"
-                    />
-                  {% endif %}
-                </span>
-              </a>
+                <span class="cover-fallback" aria-hidden="true"></span>
+                {% if record.coverUrl %}
+                  <img
+                    src="{{ record.coverUrl }}"
+                    alt=""
+                    loading="{{ 'eager' if loop.index <= 6 else 'lazy' }}"
+                    decoding="async"
+                    referrerpolicy="no-referrer"
+                  />
+                {% endif %}
+              </span>
 
-              <div class="record-card-body">
-                <div class="record-card-topline">
-                  <p class="record-state is-watching{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}">{{ record.watchedEpisodeLabel }}</p>
-                  <p class="record-rating{% if not record.hasRating %} is-empty{% endif %}">
-                    {{ icon("star") }}
-                    <span>{{ record.ratingDisplay }}</span>
-                  </p>
+              <div class="watching-shelf-body">
+                <div class="watching-shelf-topline">
+                  <span class="watching-shelf-progress{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}">{{ record.watchedEpisodeLabel }}</span>
+                  {% if record.hasRating %}
+                    <p class="watching-shelf-rating" aria-label="暂评分 {{ record.ratingDisplay }}">
+                      {{ icon("star") }}
+                      <span>{{ record.ratingDisplay }}</span>
+                    </p>
+                  {% endif %}
                 </div>
 
-                <h3>
+                <h3 class="watching-shelf-title">
                   <a href="./{{ record.detailPath }}">{{ record.title }}</a>
                 </h3>
-                <p class="record-meta">
-                  <span>{{ record.yearLabel or "年份未知" }}</span>
-                  {% if record.seasonLabel %}<span>{{ record.seasonLabel }}</span>{% endif %}
-                  <span>{{ record.sourceCount }} 个索引</span>
+                <p class="watching-shelf-meta">
+                  {% if record.releaseLabel %}<span>{{ record.releaseLabel }}</span>{% endif %}
+                  <span>{{ "待开看" if record.isPlanToWatch else ("更新 " ~ record.updatedLabel) }}</span>
                 </p>
-                <p class="record-excerpt">{{ record.reviewExcerpt }}</p>
-
-                <div class="record-card-footer">
-                  <span>{{ "在追 · 待开看" if record.isPlanToWatch else ("更新 " ~ record.updatedLabel) }}</span>
-                  <span>{{ record.releaseLabel or "年代未标注" }}</span>
-                  <button
-                    class="share-trigger record-share-trigger"
-                    data-share-trigger
-                    type="button"
-                    aria-haspopup="dialog"
-                    aria-label="分享《{{ record.title }}》"
-                    title="分享图片"
-                  >
-                    {{ icon("share") }}
-                  </button>
-                </div>
+                {% if record.canLookupMangaSource %}
+                  <p class="card-manga-badge is-compact" data-manga-badge hidden></p>
+                {% endif %}
               </div>
             </article>
           {% endfor %}
@@ -251,7 +233,7 @@
           </div>
         </div>
 
-        <div id="records-grid" class="records-grid" data-page-size="25">
+        <div id="records-grid" class="records-grid" data-page-size="25" data-manga-module="{{ homeUrl }}scripts/manga-source-data.mjs?v={{ assetVersion }}">
           {% for record in records %}
             <article
               class="record-card"
@@ -273,6 +255,13 @@
               data-updated="{{ record.updatedAt }}"
               data-search="{{ record.searchText }}"
               data-original-index="{{ loop.index0 }}"
+              {% if record.canLookupMangaSource %}
+                data-manga-card
+                data-manga-bangumi-id="{{ record.externalIds.bangumi or '' }}"
+                data-manga-anilist-id="{{ record.externalIds.anilist or '' }}"
+                data-manga-mal-id="{{ record.externalIds.mal or '' }}"
+                data-manga-title="{{ record.title }}"
+              {% endif %}
             >
               <a
                 class="record-cover-link"
@@ -313,6 +302,9 @@
                   {% if record.seasonLabel %}<span>{{ record.seasonLabel }}</span>{% endif %}
                   <span>{{ record.sourceCount }} 个索引</span>
                 </p>
+                {% if record.canLookupMangaSource %}
+                  <p class="card-manga-badge" data-manga-badge hidden></p>
+                {% endif %}
                 <p class="record-excerpt">{{ record.reviewExcerpt }}</p>
 
                 <div class="record-card-footer">
@@ -415,4 +407,7 @@
 {% block scripts %}
   <script src="{{ assetRoot }}share.js?v={{ assetVersion }}" defer></script>
   <script src="{{ assetRoot }}app.js?v={{ assetVersion }}" defer></script>
+  {% if watchingRecords.length or records.length %}
+    <script src="{{ assetRoot }}manga-source.js?v={{ assetVersion }}" defer></script>
+  {% endif %}
 {% endblock %}

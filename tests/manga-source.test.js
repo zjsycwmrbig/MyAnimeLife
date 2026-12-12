@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  classifyBangumiSourceHint,
   extractBangumiMangaCandidateIds,
+  formatMangaCardLabel,
   formatMangaSourceSummary,
   hasDisplayableMangaInfo,
   isBangumiMangaAdaptation,
@@ -403,4 +405,50 @@ test("marks total network outage as inconclusive and hides manga with zero progr
     },
   );
   assert.equal(unsafeLinks.links.anilist, "https://anilist.co/manga/456");
+});
+
+test("classifies Bangumi source hints and formats compact card badges", () => {
+  assert.equal(classifyBangumiSourceHint([{ name: "漫画改", count: 500 }]), "manga");
+  assert.equal(
+    classifyBangumiSourceHint([
+      { name: "原创", count: 800 },
+      { name: "漫画改", count: 10 },
+    ]),
+    "non-manga",
+  );
+  assert.equal(classifyBangumiSourceHint([{ name: "奇幻", count: 400 }]), "unknown");
+
+  const finished = formatMangaCardLabel({
+    title: "钢之炼金术师",
+    status: "FINISHED",
+    chapters: 108,
+    latestChapter: null,
+    volumes: 27,
+    animeStart: "Vol 1, Chap 1",
+    animeEnd: "Vol 27, Chap 108",
+    sources: ["bangumi"],
+  });
+  assert.equal(finished.label, "漫画完结 · 全108话 · 27卷");
+  assert.match(finished.tooltip, /原作漫画《钢之炼金术师》/u);
+  assert.match(finished.tooltip, /Vol 1, Chap 1 → Vol 27, Chap 108/u);
+
+  const ongoingLatest = formatMangaCardLabel({
+    title: "葬送的芙莉莲",
+    status: "RELEASING",
+    chapters: null,
+    latestChapter: 147,
+    volumes: 15,
+    sources: ["bangumi", "mangaupdates"],
+  });
+  assert.equal(ongoingLatest.label, "漫画更至147话 · 15卷");
+
+  const ongoingVolumesOnly = formatMangaCardLabel({
+    title: "孤独摇滚！",
+    status: "RELEASING",
+    chapters: null,
+    latestChapter: null,
+    volumes: 8,
+    sources: ["bangumi"],
+  });
+  assert.equal(ongoingVolumesOnly.label, "漫画连载 · 8卷");
 });

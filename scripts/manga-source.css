@@ -174,3 +174,36 @@
     padding-right: 16px;
   }
 }
+
+.card-manga-badge {
+  display: inline-block;
+  align-self: flex-start;
+  grid-column: 1;
+  max-width: 100%;
+  overflow: hidden;
+  margin: 7px 0 0;
+  padding: 2px 7px;
+  border: 1px solid rgb(200 74 50 / 26%);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: 4px;
+  background: rgb(200 74 50 / 8%);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-strong));
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.38;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-manga-badge[hidden] {
+  display: none;
+}
+
+.card-manga-badge.is-compact {
+  margin: 2px 0 0;
+  padding: 1px 6px;
+  font-size: 10px;
+  line-height: 1.32;
+}

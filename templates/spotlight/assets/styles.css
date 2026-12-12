@@ -3286,3 +3286,7 @@ a:focus-visible {
     height: 34px;
   }
 }
+
+.record-card .card-manga-badge {
+  order: 2;
+}

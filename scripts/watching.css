@@ -70,6 +70,7 @@
   border-radius: 999px;
   background: rgb(214 169 53 / 15%);
   color: #8a6106;
+  color: color-mix(in srgb, var(--gold) 68%, var(--ink));
   line-height: 1.45;
 }
 
@@ -99,6 +100,7 @@
   border: 1px solid rgb(214 169 53 / 50%);
   background: rgb(214 169 53 / 16%);
   color: #8a6106;
+  color: color-mix(in srgb, var(--gold) 68%, var(--ink));
 }
 
 .detail-progress span {
@@ -111,6 +113,7 @@
 
 .detail-progress.is-plan-to-watch span {
   color: #8a6106;
+  color: color-mix(in srgb, var(--gold) 68%, var(--ink));
 }
 
 @media (max-width: 760px) {
@@ -134,5 +137,205 @@
   .detail-progress {
     padding: 0;
     border-left: 0;
+  }
+}
+
+.watching-shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.watching-shelf-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: stretch;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--teal);
+  border-radius: 7px;
+  background: var(--surface);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 140ms ease;
+}
+
+.watching-shelf-card.is-plan-to-watch {
+  border-left-color: var(--gold);
+}
+
+.watching-shelf-card:hover {
+  border-color: var(--line-strong);
+  border-left-color: var(--teal);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 8%);
+  transform: translateY(-1px);
+}
+
+.watching-shelf-card.is-plan-to-watch:hover {
+  border-left-color: var(--gold);
+}
+
+.watching-shelf-cover {
+  position: relative;
+  display: block;
+  width: 52px;
+  min-height: 74px;
+  height: 100%;
+  overflow: hidden;
+  background: #263b32;
+}
+
+.watching-shelf-cover .cover-fallback {
+  padding: 6px;
+}
+
+.watching-shelf-cover .cover-fallback::before {
+  display: none;
+}
+
+.watching-shelf-cover .cover-fallback span {
+  font-size: 9px;
+  line-height: 1.2;
+}
+
+.watching-shelf-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.watching-shelf-cover.has-image-error img {
+  display: none;
+}
+
+.watching-shelf-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 8px 11px;
+}
+
+.watching-shelf-topline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.watching-shelf-progress {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(38 120 103 / 14%);
+  color: var(--teal);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.38;
+  white-space: nowrap;
+}
+
+.watching-shelf-progress.is-plan-to-watch {
+  border: 1px solid rgb(214 169 53 / 44%);
+  background: rgb(214 169 53 / 15%);
+  color: #8a6106;
+  color: color-mix(in srgb, var(--gold) 68%, var(--ink));
+}
+
+.watching-shelf-rating {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  margin: 0;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.watching-shelf-rating .icon {
+  width: 11px;
+  height: 11px;
+  fill: currentColor;
+  stroke-width: 1.3;
+}
+
+.watching-shelf-title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.32;
+}
+
+.watching-shelf-title a {
+  display: block;
+  overflow: hidden;
+  color: inherit;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watching-shelf-title a::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.watching-shelf-title a:hover {
+  color: var(--accent-dark);
+}
+
+.watching-shelf-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.watching-shelf-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.watching-shelf-meta span + span {
+  flex: 0 0 auto;
+}
+
+.watching-shelf-meta span + span::before {
+  margin-right: 5px;
+  color: var(--line-strong);
+  content: "·";
+}
+
+.watching-shelf-card .card-manga-badge {
+  position: relative;
+  z-index: 1;
+}
+
+@media (max-width: 600px) {
+  .watching-shelf-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    margin-top: 12px;
   }
 }

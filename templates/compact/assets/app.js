@@ -888,7 +888,7 @@
   function recoverMissingCovers() {
     const frames = [...
       document.querySelectorAll(
-        ".record-cover[data-bangumi-id], .detail-cover[data-bangumi-id]",
+        ".record-cover[data-bangumi-id], .watching-shelf-cover[data-bangumi-id], .detail-cover[data-bangumi-id]",
       ),
     ].filter((frame) => frame.dataset.bangumiId && !frame.querySelector("img"));
 

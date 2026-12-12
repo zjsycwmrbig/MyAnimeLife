@@ -3,28 +3,48 @@
   const CACHE_LIMIT = 300;
   const FINISHED_CACHE_AGE = 14 * 24 * 60 * 60 * 1000;
   const DEFAULT_CACHE_AGE = 24 * 60 * 60 * 1000;
+  const INCONCLUSIVE_MEMORY_AGE = 10 * 60 * 1000;
+  const CARD_FETCH_CONCURRENCY = 2;
+  const CARD_FETCH_DELAY_MS = 120;
   const LINK_LABELS = [
     ["bangumi", "Bangumi 漫画"],
     ["anilist", "AniList"],
     ["mangaupdates", "MangaUpdates"],
   ];
 
-  const section = document.querySelector("[data-manga-source]");
-  if (!section) {
+  const detailSection = document.querySelector("[data-manga-source]");
+  const cardNodes = [...document.querySelectorAll("[data-manga-card]")];
+  if (!detailSection && cardNodes.length === 0) {
     return;
   }
 
-  const bangumiId = section.dataset.mangaBangumiId?.trim() || "";
-  const anilistId = section.dataset.mangaAnilistId?.trim() || "";
-  const malId = section.dataset.mangaMalId?.trim() || "";
-  const title = section.dataset.mangaTitle?.trim() || "";
-  const moduleEndpoint = section.dataset.mangaModule?.trim() || "";
-
-  if ((!bangumiId && !anilistId && !malId) || !moduleEndpoint) {
+  const moduleHost =
+    detailSection?.dataset.mangaModule
+      ? detailSection
+      : document.querySelector("[data-manga-module]");
+  const moduleEndpoint = moduleHost?.dataset.mangaModule?.trim() || "";
+  if (!moduleEndpoint) {
     return;
   }
 
-  const cacheKey = `bgm:${bangumiId}|al:${anilistId}|mal:${malId}`;
+  const pendingByKey = new Map();
+  const inconclusiveAt = new Map();
+
+  function buildKey(meta) {
+    if (!meta.bangumiId && !meta.anilistId && !meta.malId) {
+      return null;
+    }
+    return `bgm:${meta.bangumiId}|al:${meta.anilistId}|mal:${meta.malId}`;
+  }
+
+  function readElementMeta(element) {
+    return {
+      bangumiId: element.dataset.mangaBangumiId?.trim() || "",
+      anilistId: element.dataset.mangaAnilistId?.trim() || "",
+      malId: element.dataset.mangaMalId?.trim() || "",
+      title: element.dataset.mangaTitle?.trim() || "",
+    };
+  }
 
   function readCache() {
     try {
@@ -58,28 +78,67 @@
   function getCachedEntry(key, nowMs) {
     const cache = readCache();
     const entry = cache[key];
-    if (!entry || typeof entry !== "object") {
-      return { hit: false, info: null };
+    if (entry && typeof entry === "object") {
+      const updatedAt = Number(entry.updatedAt);
+      if (Number.isFinite(updatedAt)) {
+        const info =
+          entry.info && typeof entry.info === "object" ? entry.info : null;
+        const maxAge =
+          info && info.status === "FINISHED" && Number.isInteger(info.chapters)
+            ? FINISHED_CACHE_AGE
+            : DEFAULT_CACHE_AGE;
+        if (nowMs - updatedAt < maxAge) {
+          return { hit: true, info };
+        }
+      }
     }
-    const updatedAt = Number(entry.updatedAt);
-    if (!Number.isFinite(updatedAt)) {
-      return { hit: false, info: null };
+    const failedAt = inconclusiveAt.get(key);
+    if (failedAt !== undefined && nowMs - failedAt < INCONCLUSIVE_MEMORY_AGE) {
+      return { hit: true, info: null };
     }
-    const info = entry.info && typeof entry.info === "object" ? entry.info : null;
-    const maxAge =
-      info && info.status === "FINISHED" && Number.isInteger(info.chapters)
-        ? FINISHED_CACHE_AGE
-        : DEFAULT_CACHE_AGE;
-    if (nowMs - updatedAt >= maxAge) {
-      return { hit: false, info: null };
-    }
-    return { hit: true, info };
+    return { hit: false, info: null };
   }
 
   function setCachedEntry(key, info, nowMs) {
     const cache = readCache();
     cache[key] = { info: info ?? null, updatedAt: nowMs };
     writeCache(cache);
+  }
+
+  function resolveWithCache(key, meta, helpers) {
+    const cached = getCachedEntry(key, Date.now());
+    if (cached.hit) {
+      return Promise.resolve(cached.info);
+    }
+    if (pendingByKey.has(key)) {
+      return pendingByKey.get(key);
+    }
+    const request = helpers
+      .resolveMangaSourceResult(meta)
+      .then((result) => {
+        const nowMs = Date.now();
+        if (result.info) {
+          inconclusiveAt.delete(key);
+          setCachedEntry(key, result.info, nowMs);
+          return result.info;
+        }
+        if (result.conclusive) {
+          inconclusiveAt.delete(key);
+          setCachedEntry(key, null, nowMs);
+        } else {
+          inconclusiveAt.set(key, nowMs);
+        }
+        return null;
+      })
+      .catch(() => {
+        inconclusiveAt.set(key, Date.now());
+        return null;
+      })
+      .finally(() => {
+        pendingByKey.delete(key);
+      });
+    pendingByKey.set(key, request);
+    return request;
   }
 
   function appendFact(container, label, value) {
@@ -92,7 +151,7 @@
     container.append(wrapper);
   }
 
-  function renderMangaSource(info, helpers) {
+  function renderDetailSection(section, info, fallbackTitle, helpers) {
     const summary = helpers.formatMangaSourceSummary(info);
     if (!summary) {
       section.hidden = true;
@@ -108,7 +167,7 @@
     const sourceEl = section.querySelector("[data-manga-attribution]");
 
     if (titleEl) {
-      titleEl.textContent = info.title || title || "原作漫画";
+      titleEl.textContent = info.title || fallbackTitle || "原作漫画";
     }
     if (originalEl) {
       if (info.originalTitle) {
@@ -172,33 +231,196 @@
     section.hidden = false;
   }
 
+  function renderCardBadge(card, info, helpers) {
+    const badge = card.querySelector("[data-manga-badge]");
+    if (!badge) {
+      return;
+    }
+    const formatted = info ? helpers.formatMangaCardLabel(info) : null;
+    if (!formatted) {
+      badge.textContent = "";
+      badge.removeAttribute("title");
+      badge.hidden = true;
+      return;
+    }
+    badge.textContent = formatted.label;
+    if (formatted.tooltip) {
+      badge.title = formatted.tooltip;
+    } else {
+      badge.removeAttribute("title");
+    }
+    badge.hidden = false;
+  }
+
+  function hydrateCards(cards, helpers) {
+    const cardsByKey = new Map();
+    const metaByKey = new Map();
+    const queuedKeys = new Set();
+    const queue = [];
+    let activeCount = 0;
+
+    function isCardVisible(card) {
+      return !card.hidden && card.isConnected;
+    }
+
+    function applyKeyResult(key, info) {
+      const group = cardsByKey.get(key) ?? [];
+      for (const card of group) {
+        card.dataset.mangaResolved = "true";
+        renderCardBadge(card, info, helpers);
+      }
+    }
+
+    function pumpQueue() {
+      while (activeCount < CARD_FETCH_CONCURRENCY && queue.length > 0) {
+        const key = queue.shift();
+        queuedKeys.delete(key);
+        const group = cardsByKey.get(key) ?? [];
+        if (!group.some(isCardVisible)) {
+          continue;
+        }
+        const cached = getCachedEntry(key, Date.now());
+        if (cached.hit) {
+          applyKeyResult(key, cached.info);
+          continue;
+        }
+        activeCount += 1;
+        resolveWithCache(key, metaByKey.get(key), helpers)
+          .then((info) => {
+            applyKeyResult(key, info);
+          })
+          .finally(() => {
+            window.setTimeout(() => {
+              activeCount -= 1;
+              pumpQueue();
+            }, CARD_FETCH_DELAY_MS);
+          });
+      }
+    }
+
+    function enqueueCard(card) {
+      const key = card.dataset.mangaKey;
+      if (!key || !isCardVisible(card)) {
+        return;
+      }
+      const cached = getCachedEntry(key, Date.now());
+      if (cached.hit) {
+        applyKeyResult(key, cached.info);
+        return;
+      }
+      if (queuedKeys.has(key) || pendingByKey.has(key)) {
+        return;
+      }
+      queuedKeys.add(key);
+      queue.push(key);
+      pumpQueue();
+    }
+
+    const observer =
+      "IntersectionObserver" in window
+        ? new IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) {
+                if (!entry.isIntersecting) {
+                  continue;
+                }
+                const card = entry.target;
+                if (!isCardVisible(card)) {
+                  continue;
+                }
+                observer.unobserve(card);
+                enqueueCard(card);
+              }
+            },
+            { rootMargin: "140px 0px" },
+          )
+        : null;
+
+    function inspectCard(card) {
+      const key = card.dataset.mangaKey;
+      if (!key || card.dataset.mangaResolved === "true") {
+        return;
+      }
+      const cached = getCachedEntry(key, Date.now());
+      if (cached.hit) {
+        card.dataset.mangaResolved = "true";
+        renderCardBadge(card, cached.info, helpers);
+        return;
+      }
+      if (!isCardVisible(card)) {
+        return;
+      }
+      if (observer) {
+        observer.observe(card);
+      } else {
+        enqueueCard(card);
+      }
+    }
+
+    for (const card of cards) {
+      const meta = readElementMeta(card);
+      const key = buildKey(meta);
+      if (!key) {
+        continue;
+      }
+      card.dataset.mangaKey = key;
+      if (!cardsByKey.has(key)) {
+        cardsByKey.set(key, []);
+        metaByKey.set(key, meta);
+      }
+      cardsByKey.get(key).push(card);
+      inspectCard(card);
+    }
+
+    if ("MutationObserver" in window) {
+      const containers = new Set(
+        cards.map((card) => card.parentElement).filter(Boolean),
+      );
+      const visibilityObserver = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          if (
+            mutation.type === "attributes" &&
+            mutation.target instanceof HTMLElement &&
+            mutation.target.hasAttribute("data-manga-card") &&
+            !mutation.target.hidden
+          ) {
+            inspectCard(mutation.target);
+          }
+        }
+      });
+      for (const container of containers) {
+        visibilityObserver.observe(container, {
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["hidden"],
+        });
+      }
+    }
+  }
+
   async function init() {
     const resolvedModuleUrl = new URL(moduleEndpoint, window.location.href).href;
     const helpers = await import(resolvedModuleUrl);
-    const nowMs = Date.now();
-    const cached = getCachedEntry(cacheKey, nowMs);
-    if (cached.hit) {
-      if (cached.info) {
-        renderMangaSource(cached.info, helpers);
+
+    if (detailSection) {
+      const meta = readElementMeta(detailSection);
+      const key = buildKey(meta);
+      if (key) {
+        const info = await resolveWithCache(key, meta, helpers);
+        if (info) {
+          renderDetailSection(detailSection, info, meta.title, helpers);
+        }
       }
-      return;
     }
 
-    const result = await helpers.resolveMangaSourceResult({
-      bangumiId,
-      anilistId,
-      malId,
-      title,
-    });
-    if (result.info) {
-      setCachedEntry(cacheKey, result.info, Date.now());
-      renderMangaSource(result.info, helpers);
-    } else if (result.conclusive) {
-      setCachedEntry(cacheKey, null, Date.now());
+    if (cardNodes.length > 0) {
+      hydrateCards(cardNodes, helpers);
     }
   }
 
   init().catch(() => {
-    section.hidden = true;
+    if (detailSection) {
+      detailSection.hidden = true;
+    }
   });
 })();

@@ -27,6 +27,7 @@ import {
   sortWatchingRecords,
 } from "./watching-data.mjs";
 import { calculateInsights } from "./insights-data.mjs";
+import { classifyBangumiSourceHint } from "./manga-source-data.mjs";
 import {
   compactPersonalRecommendationCache,
   normalizePublicCatalogMetadata,
@@ -622,7 +623,15 @@ function createRecordViewModel(record, bangumiMetadata = null) {
   const year = Number.isInteger(record.season?.year) ? record.season.year : null;
   const yearLabel = year === null ? "" : String(year);
   const releaseLabel = [yearLabel, seasonLabel].filter(Boolean).join(" · ");
-  const publicTags = (bangumiMetadata?.tags ?? []).slice(0, 18);
+  const rawPublicTags = bangumiMetadata?.tags ?? [];
+  const publicTags = rawPublicTags.slice(0, 18);
+  const mangaSourceHint = classifyBangumiSourceHint(rawPublicTags);
+  const canLookupMangaSource = Boolean(
+    (record.externalIds?.bangumi ||
+      record.externalIds?.anilist ||
+      record.externalIds?.mal) &&
+      mangaSourceHint !== "non-manga",
+  );
   const publicRatingValue =
     bangumiMetadata?.score === null || bangumiMetadata?.score === undefined
       ? null
@@ -662,6 +671,8 @@ function createRecordViewModel(record, bangumiMetadata = null) {
       ? formatDateTime(record.match.matchedAt)
       : "无",
     hasPublicMetadata,
+    mangaSourceHint,
+    canLookupMangaSource,
     publicRating: publicRatingValue,
     publicRatingDisplay:
       publicRatingValue === null ? "" : publicRatingValue.toFixed(1),
