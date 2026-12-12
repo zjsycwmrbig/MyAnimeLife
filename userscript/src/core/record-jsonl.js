@@ -90,6 +90,31 @@ export function upsertRecord(records, incoming) {
   return sortRecordsById(next);
 }
 
+export function removeRecordsById(records, recordIds) {
+  const targets = new Set(
+    (recordIds ?? []).map((id) => cleanString(id)).filter(Boolean),
+  );
+  if (!targets.size) {
+    return {
+      records: sortRecordsById(records ?? []),
+      removed: [],
+    };
+  }
+  const remaining = [];
+  const removed = [];
+  for (const record of records ?? []) {
+    if (targets.has(cleanString(record?.id))) {
+      removed.push(record);
+    } else {
+      remaining.push(record);
+    }
+  }
+  return {
+    records: sortRecordsById(remaining),
+    removed,
+  };
+}
+
 function reviewExcerpt(review) {
   return cleanString(review)
     .replace(/[`*_>#~\[\]()]/gu, " ")

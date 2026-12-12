@@ -603,6 +603,17 @@ button {
   background: #1d4fd0;
 }
 
+.scout-button[data-variant="danger"] {
+  border-color: var(--scout-bad);
+  background: var(--scout-bad);
+  color: #fff;
+}
+
+.scout-button[data-variant="danger"]:hover:not(:disabled) {
+  border-color: #a62f2f;
+  background: #a62f2f;
+}
+
 .scout-button:disabled {
   cursor: not-allowed;
   opacity: 0.48;
@@ -1504,6 +1515,128 @@ button.scout-list-row:active {
 .scout-record-remote-link .lucide {
   width: 12px;
   height: 12px;
+}
+
+.scout-record-remote-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 9px;
+}
+
+.scout-record-remote-bar .scout-record-remote-link {
+  margin-top: 0;
+}
+
+.scout-record-delete-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #a32f3d;
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.scout-record-delete-link:hover:not(:disabled) {
+  border-color: #f0c2c7;
+  background: #fff0f2;
+  color: #87212d;
+}
+
+.scout-record-delete-link:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.scout-record-delete-link .lucide {
+  width: 12px;
+  height: 12px;
+}
+
+.scout-delete-confirm {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid #e8b4ba;
+  border-radius: 7px;
+  background: #fff5f6;
+  color: #6e1f29;
+  box-shadow: 0 0 0 3px rgb(193 60 60 / 9%);
+}
+
+.scout-delete-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.scout-delete-heading .lucide {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--scout-bad);
+}
+
+.scout-delete-summary {
+  margin: 6px 0 8px;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.scout-delete-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid #f0cfd3;
+}
+
+.scout-delete-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.scout-delete-copy strong,
+.scout-delete-copy span,
+.scout-delete-row code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scout-delete-copy strong {
+  font-size: 10px;
+}
+
+.scout-delete-copy span,
+.scout-delete-row code {
+  color: #8f3a45;
+  font-size: 9px;
+}
+
+.scout-delete-row code {
+  max-width: 128px;
+}
+
+.scout-delete-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 9px;
 }
 
 .scout-duplicate-warning {

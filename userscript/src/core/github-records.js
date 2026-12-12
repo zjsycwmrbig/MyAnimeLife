@@ -10,6 +10,7 @@ import {
   buildAnimeIndex,
   createBackupSnapshot,
   parseJsonl,
+  removeRecordsById,
   serializeJsonl,
   upsertRecord,
 } from "./record-jsonl.js";
@@ -522,6 +523,7 @@ export function mergeAnimeRecord(
     updatedAt: nextRecordTimestamp(existingRecord.updatedAt, now),
   };
   delete updated.watchedEpisode;
+  delete updated.deletedAt;
   const season = seasonForItem(item, selectedResult);
   if (season) {
     updated.season = season;
@@ -1106,7 +1108,8 @@ export class GitHubRecordsService {
     const excluded = new Set(
       (excludeIds ?? []).map((id) => cleanString(id)).filter(Boolean),
     );
-    const duplicates = (records ?? [])
+    const activeRecords = (records ?? []).filter(isActiveRecord);
+    const duplicates = activeRecords
       .filter(({ id }) => !excluded.has(cleanString(id)))
       .map((record) =>
         compareRecordDuplicate({
@@ -1121,7 +1124,7 @@ export class GitHubRecordsService {
       .slice(0, 8);
     return {
       duplicates,
-      scannedCount: records?.length ?? 0,
+      scannedCount: activeRecords.length,
     };
   }
 
@@ -1637,13 +1640,13 @@ export class GitHubRecordsService {
     }
   }
 
-  async waitBeforePublishRetry(options, attempt, error) {
+  async waitBeforePublishRetry(options, attempt, error, actionLabel = "保存") {
     const delayMs = Math.min(
       6_000,
       Math.max(1, this.retryBaseDelayMs) * 2 ** (attempt - 1),
     );
     const reason = isConflict(error)
-      ? "远端在保存期间出现了新提交"
+      ? `远端在${actionLabel}期间出现了新提交`
       : "GitHub 暂时不可用";
     reportProgress(
       options,
@@ -1972,6 +1975,174 @@ export class GitHubRecordsService {
     });
   }
 
+  async deleteRecord({
+    item = null,
+    selectedResult = null,
+    recordId = null,
+    onProgress = null,
+  } = {}) {
+    const config = this.assertConfigured();
+    if (!config.token) {
+      throw new Error("请先在设置中填写具备 Contents 写权限的 GitHub Token");
+    }
+    const preferredId = cleanString(recordId);
+    const ids = item ? recordIdsForItem(item, selectedResult) : [];
+    if (!preferredId && !ids.length) {
+      throw new Error("缺少要删除的番剧记录标识");
+    }
+    const progressOptions = { onProgress };
+    const htmlBase = `${config.urls.webUrl}/blob/${config.branch}`;
+
+    const resolveNextRemote = (
+      animeRecords,
+      animeSha,
+      watchingRecords,
+      watchingSha,
+    ) => {
+      if (!ids.length) {
+        return null;
+      }
+      const nextArchived = findActiveRecordMatch(animeRecords, ids);
+      if (nextArchived) {
+        return {
+          id: cleanString(nextArchived.id),
+          record: nextArchived,
+          sha: animeSha ?? null,
+          htmlUrl: `${htmlBase}/${ANIME_JSONL_PATH}`,
+          path: ANIME_JSONL_PATH,
+          source: WATCH_MODES.ARCHIVED,
+        };
+      }
+      const nextWatching = findActiveRecordMatch(watchingRecords, ids);
+      if (nextWatching) {
+        return {
+          id: cleanString(nextWatching.id),
+          record: nextWatching,
+          sha: watchingSha ?? null,
+          htmlUrl: `${htmlBase}/${WATCHING_JSONL_PATH}`,
+          path: WATCHING_JSONL_PATH,
+          source: WATCH_MODES.WATCHING,
+        };
+      }
+      return null;
+    };
+
+    for (let attempt = 1; attempt <= MAX_PUBLISH_ATTEMPTS; attempt += 1) {
+      try {
+        const library = await this.loadPublishSnapshot(config, {
+          ...progressOptions,
+          attempt,
+        });
+        const activeRecords = (library.records ?? []).filter(isActiveRecord);
+        const target = preferredId
+          ? activeRecords.find(
+              (entry) => cleanString(entry?.id) === preferredId,
+            ) ?? null
+          : findActiveRecordMatch(activeRecords, ids);
+        if (!target) {
+          const nextRemote = resolveNextRemote(
+            library.records,
+            library.animeFile?.sha,
+            library.watchingRecords,
+            library.watchingFile?.sha,
+          );
+          reportProgress(
+            progressOptions,
+            "complete",
+            "远端已评分档案中已不存在该记录",
+            { percent: 100 },
+          );
+          return {
+            deleted: false,
+            alreadyDeleted: true,
+            id: preferredId || ids[0] || null,
+            deletedRecord: null,
+            deletedAt: null,
+            remainingCount: activeRecords.length,
+            nextRemote,
+            commit: null,
+            sha: library.animeFile?.sha ?? null,
+            backupPath: null,
+            htmlUrl: `${htmlBase}/${ANIME_JSONL_PATH}`,
+            path: ANIME_JSONL_PATH,
+          };
+        }
+
+        const targetId = cleanString(target.id);
+        const targetTitle = commitTitle(
+          target.title || item?.displayTitle || item?.title || targetId,
+        );
+        const { records: nextRecords } = removeRecordsById(library.records, [
+          targetId,
+        ]);
+        const nextIndex = buildAnimeIndex(nextRecords);
+        const deletedAt = this.now();
+        const published = await this.publishLibrary(config, {
+          library,
+          records: nextRecords,
+          index: nextIndex,
+          message:
+            `chore(data): delete ${targetTitle} (${targetId})\n\n` +
+            `Anime: ${targetTitle}\n` +
+            `Record-Id: ${targetId}\n` +
+            `Rating: ${target.rating ?? "unrated"}\n` +
+            `Action: delete\n` +
+            `Source: Tampermonkey userscript`,
+          onProgress,
+        });
+        this.cachePublishedLibrary(config, published);
+        const nextRemote = resolveNextRemote(
+          nextRecords,
+          published.animeBlob,
+          library.watchingRecords,
+          library.watchingFile?.sha,
+        );
+        reportProgress(
+          progressOptions,
+          "complete",
+          `删除完成：提交 ${published.commitSha.slice(0, 7)} 已发布`,
+          {
+            percent: 100,
+            commit: published.commitSha,
+          },
+        );
+        return {
+          deleted: true,
+          alreadyDeleted: false,
+          id: targetId,
+          deletedRecord: target,
+          deletedAt,
+          remainingCount: nextRecords.filter(isActiveRecord).length,
+          nextRemote,
+          commit: published.commitSha,
+          sha: published.animeBlob,
+          backupPath: published.backupPath,
+          htmlUrl: `${htmlBase}/${ANIME_JSONL_PATH}`,
+          path: ANIME_JSONL_PATH,
+        };
+      } catch (error) {
+        if (
+          attempt >= MAX_PUBLISH_ATTEMPTS ||
+          (!isConflict(error) && !isRetryableGithubError(error))
+        ) {
+          if (Number(error?.status) === 401 || Number(error?.status) === 403) {
+            throw new Error(
+              "GitHub 删除失败，请检查 Token 是否仍有效以及 Contents 写权限",
+            );
+          }
+          throw error;
+        }
+        await this.waitBeforePublishRetry(
+          progressOptions,
+          attempt,
+          error,
+          "删除",
+        );
+      }
+    }
+    throw new Error("GitHub 档案删除失败，请稍后重试");
+  }
+
   async saveRecordsBatch({
     entries = [],
     now = this.now(),
@@ -2019,7 +2190,9 @@ export class GitHubRecordsService {
           attempt,
         });
         const existingTokens = new Set([
-          ...library.records.flatMap((record) => recordIdentityTokens(record)),
+          ...library.records
+            .filter(isActiveRecord)
+            .flatMap((record) => recordIdentityTokens(record)),
           ...(library.watchingRecords ?? [])
             .filter(isActiveRecord)
             .flatMap((record) => recordIdentityTokens(record)),

@@ -5,6 +5,7 @@ import {
   chooseLatestRecord,
   createBackupSnapshot,
   parseJsonl,
+  removeRecordsById,
   serializeJsonl,
   upsertRecord,
 } from "../src/core/record-jsonl.js";
@@ -89,4 +90,21 @@ test("creates a backup snapshot containing both JSONL documents", () => {
   assert.equal(backup.kind, "anime-library-backup");
   assert.equal(backup.animeText, '{"id":"bili-1"}\n');
   assert.equal(backup.indexText, '{"id":"bili-1"}\n');
+});
+
+test("removes matched records by id while preserving sort order", () => {
+  const input = [{ id: "bili-3" }, { id: "bili-1" }, { id: "bili-2" }];
+  const result = removeRecordsById(input, ["bili-2", "missing-id"]);
+  assert.deepEqual(
+    result.records.map((record) => record.id),
+    ["bili-1", "bili-3"],
+  );
+  assert.deepEqual(
+    result.removed.map((record) => record.id),
+    ["bili-2"],
+  );
+
+  const cleared = removeRecordsById(result.records, ["bili-1", "bili-3"]);
+  assert.deepEqual(cleared.records, []);
+  assert.equal(serializeJsonl(cleared.records), "");
 });

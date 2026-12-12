@@ -1343,3 +1343,376 @@ test("saveRecordsBatch skips anime already present in active watching records", 
   assert.equal(result.imported[0].id, "bili-4317671");
   assert.equal(result.skippedCount, 1);
 });
+
+test("deleteRecord removes an archived anime, rebuilds index, stores backup, and refreshes cache", async () => {
+  const targetRecord = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 9,
+    review: "完结打卡",
+    now: "2026-10-20T00:00:00.000Z",
+  });
+  const otherRecord = createAnimeRecord({
+    item: {
+      id: "bangumi:400602",
+      title: "葬送のフリーレン",
+      displayTitle: "葬送的芙莉莲",
+      names: ["葬送的芙莉莲"],
+      sites: { bangumi: "400602", bilibili: "4317671" },
+    },
+    id: "bili-4317671",
+    rating: 10,
+    review: "保留条目",
+    now: "2026-10-19T00:00:00.000Z",
+  });
+  const mock = createGithubMock({ records: [targetRecord, otherRecord] });
+  const service = createService(mock.requestJson, "2026-10-26T12:00:00.000Z");
+
+  const loadedBefore = await service.loadForItem(item, selectedResult);
+  assert.equal(loadedBefore.id, "bili-292073015");
+
+  const phases = [];
+  const deleted = await service.deleteRecord({
+    item,
+    selectedResult,
+    recordId: "bili-292073015",
+    onProgress: (event) => phases.push(event.phase),
+  });
+
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.alreadyDeleted, false);
+  assert.equal(deleted.id, "bili-292073015");
+  assert.equal(deleted.remainingCount, 1);
+  assert.equal(deleted.nextRemote, null);
+  assert.ok(deleted.commit);
+  assert.ok(deleted.backupPath?.startsWith(`${BACKUP_DIRECTORY}/library-`));
+  assert.ok(phases.includes("backup"));
+  assert.ok(phases.includes("complete"));
+
+  const storedRecords = parseJsonl(mock.state.get(ANIME_JSONL_PATH).text);
+  const storedIndex = parseJsonl(mock.state.get(ANIME_INDEX_JSONL_PATH).text);
+  assert.deepEqual(
+    storedRecords.map((record) => record.id),
+    ["bili-4317671"],
+  );
+  assert.deepEqual(
+    storedIndex.map((record) => record.id),
+    ["bili-4317671"],
+  );
+  const backup = JSON.parse(mock.state.get(deleted.backupPath).text);
+  assert.equal(parseJsonl(backup.animeText).length, 2);
+
+  const commitCall = [...mock.calls]
+    .reverse()
+    .find(
+      (call) =>
+        call.method === "POST" &&
+        new URL(call.url).pathname.endsWith("/git/commits"),
+    );
+  const commitMessage = JSON.parse(commitCall.options.body).message;
+  assert.match(commitMessage, /^chore\(data\): delete .* \(bili-292073015\)/u);
+  assert.match(commitMessage, /Action: delete/u);
+
+  const loadedAfter = await service.loadForItem(item, selectedResult);
+  assert.equal(loadedAfter, null);
+
+  const watching = await service.saveWatchingRecord({
+    item,
+    selectedResult,
+    watchedEpisode: 1,
+  });
+  assert.equal(watching.source, "watching");
+});
+
+test("deleteRecord writes empty JSONL files when removing the last archived record and rotates backups", async () => {
+  const onlyRecord = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 8,
+    review: "唯一条目",
+    now: "2026-10-20T00:00:00.000Z",
+  });
+  const oldBackups = Object.fromEntries(
+    [1, 2, 3, 4, 5].map((num) => [
+      `${BACKUP_DIRECTORY}/library-2026-10-0${num}T00-00-00-000Z-aaaa000${num}.json`,
+      "{}\n",
+    ]),
+  );
+  const mock = createGithubMock({
+    records: [onlyRecord],
+    files: oldBackups,
+  });
+  const service = createService(mock.requestJson, "2026-10-26T12:00:00.000Z");
+
+  const deleted = await service.deleteRecord({ item, selectedResult });
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.remainingCount, 0);
+  assert.equal(mock.state.get(ANIME_JSONL_PATH).text, "");
+  assert.equal(mock.state.get(ANIME_INDEX_JSONL_PATH).text, "");
+
+  const remainingBackups = [...mock.state.keys()].filter((key) =>
+    key.startsWith(`${BACKUP_DIRECTORY}/`),
+  );
+  assert.equal(remainingBackups.length, 5);
+  assert.equal(
+    mock.state.has(
+      `${BACKUP_DIRECTORY}/library-2026-10-01T00-00-00-000Z-aaaa0001.json`,
+    ),
+    false,
+  );
+  assert.equal(await service.loadForItem(item, selectedResult), null);
+});
+
+test("deleteRecord strictly targets explicit recordId when duplicate archived records exist", async () => {
+  const first = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 8,
+    review: "一周目",
+    now: "2026-10-20T00:00:00.000Z",
+  });
+  const second = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015-20261025",
+    rating: 10,
+    review: "二周目",
+    now: "2026-10-25T00:00:00.000Z",
+  });
+  const mock = createGithubMock({ records: [first, second] });
+  const service = createService(mock.requestJson, "2026-10-26T12:00:00.000Z");
+
+  const deleted = await service.deleteRecord({
+    item,
+    selectedResult,
+    recordId: "bili-292073015-20261025",
+  });
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.id, "bili-292073015-20261025");
+  assert.equal(deleted.nextRemote?.id, "bili-292073015");
+  assert.equal(deleted.nextRemote?.source, "archived");
+
+  // Deleting the already-removed duplicate id again must NOT remove the sibling record.
+  const repeat = await service.deleteRecord({
+    item,
+    selectedResult,
+    recordId: "bili-292073015-20261025",
+  });
+  assert.equal(repeat.deleted, false);
+  assert.equal(repeat.alreadyDeleted, true);
+  assert.equal(repeat.nextRemote?.id, "bili-292073015");
+  assert.deepEqual(
+    parseJsonl(mock.state.get(ANIME_JSONL_PATH).text).map((record) => record.id),
+    ["bili-292073015"],
+  );
+});
+
+test("deleteRecord retries on 422 ref conflict and returns alreadyDeleted if removed concurrently", async () => {
+  const targetRecord = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 9,
+    review: "待删除",
+    now: "2026-10-20T00:00:00.000Z",
+  });
+  let conflicted = false;
+  const mock = createGithubMock({
+    records: [targetRecord],
+    onRefUpdate: ({ api: currentApi }) => {
+      if (!conflicted) {
+        conflicted = true;
+        currentApi.setLibrary([]);
+        const error = new Error("Update is not a fast forward");
+        error.status = 422;
+        throw error;
+      }
+    },
+  });
+  const retryMessages = [];
+  const service = new GitHubRecordsService({
+    settingsStore: {
+      get: () => ({
+        github: {
+          enabled: true,
+          repositoryUrl: "example/anime-records",
+          token: "secret-token",
+          branch: "main",
+        },
+      }),
+    },
+    requestJsonImpl: mock.requestJson,
+    now: () => "2026-10-26T12:00:00.000Z",
+    sleepImpl: async () => {},
+    retryBaseDelayMs: 1,
+  });
+
+  const result = await service.deleteRecord({
+    item,
+    selectedResult,
+    recordId: "bili-292073015",
+    onProgress: (event) => {
+      if (event.phase === "retry") {
+        retryMessages.push(event.message);
+      }
+    },
+  });
+  assert.equal(conflicted, true);
+  assert.equal(retryMessages.length, 1);
+  assert.match(retryMessages[0], /删除期间出现了新提交/u);
+  assert.equal(result.deleted, false);
+  assert.equal(result.alreadyDeleted, true);
+});
+
+test("deleteRecord validates token and wraps auth failures without leaking token", async () => {
+  const token = "github_pat_delete_secret";
+  const readOnlyService = new GitHubRecordsService({
+    settingsStore: {
+      get: () => ({
+        github: {
+          enabled: true,
+          repositoryUrl: "example/anime-records",
+          token: "",
+          branch: "main",
+        },
+      }),
+    },
+  });
+  await assert.rejects(
+    () => readOnlyService.deleteRecord({ recordId: "bili-1" }),
+    /GitHub Token/u,
+  );
+
+  const unauthService = new GitHubRecordsService({
+    settingsStore: {
+      get: () => ({
+        github: {
+          enabled: true,
+          repositoryUrl: "example/anime-records",
+          token,
+          branch: "main",
+        },
+      }),
+    },
+    requestJsonImpl: async () => {
+      const error = new Error("HTTP 403 Forbidden");
+      error.status = 403;
+      throw error;
+    },
+  });
+  await assert.rejects(
+    () => unauthService.deleteRecord({ item, selectedResult }),
+    (error) => {
+      assert.match(error.message, /Token.*Contents 写权限/u);
+      assert.ok(!error.message.includes(token));
+      return true;
+    },
+  );
+});
+
+test("ignores soft-deleted records during duplicate inspection and clears deletedAt on merge", () => {
+  const softDeleted = {
+    ...createAnimeRecord({
+      item,
+      selectedResult,
+      id: "bili-292073015",
+      rating: 7,
+      review: "旧软删记录",
+      now: "2026-10-01T00:00:00.000Z",
+    }),
+    deletedAt: "2026-10-05T00:00:00.000Z",
+  };
+  const service = createService(async () => ({}));
+  const inspection = service.inspectDuplicateRecords(
+    buildAnimeIndex([softDeleted]),
+    { item, selectedResult },
+  );
+  assert.equal(inspection.duplicates.length, 0);
+  assert.equal(inspection.scannedCount, 0);
+
+  const revived = mergeAnimeRecord(softDeleted, {
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 9,
+    review: "重新评分",
+    now: "2026-10-26T00:00:00.000Z",
+  });
+  assert.equal(Object.hasOwn(revived, "deletedAt"), false);
+  assert.equal(revived.rating, 9);
+});
+
+test("deleteRecord preserves concurrently added records when retrying after a 409 conflict", async () => {
+  const targetRecord = createAnimeRecord({
+    item,
+    selectedResult,
+    id: "bili-292073015",
+    rating: 8,
+    review: "要删掉的条目",
+    now: "2026-10-20T00:00:00.000Z",
+  });
+  const concurrentRecord = createAnimeRecord({
+    item: {
+      id: "bangumi:400602",
+      title: "葬送のフリーレン",
+      displayTitle: "葬送的芙莉莲",
+      names: ["葬送的芙莉莲"],
+      sites: { bangumi: "400602", bilibili: "4317671" },
+    },
+    id: "bili-4317671",
+    rating: 10,
+    review: "并发新增",
+    now: "2026-10-26T11:59:00.000Z",
+  });
+  let conflicted = false;
+  const mock = createGithubMock({
+    records: [targetRecord],
+    onRefUpdate: ({ api: currentApi }) => {
+      if (!conflicted) {
+        conflicted = true;
+        currentApi.setLibrary([targetRecord, concurrentRecord]);
+        const error = new Error("HTTP 409 conflict");
+        error.status = 409;
+        throw error;
+      }
+    },
+  });
+  const service = new GitHubRecordsService({
+    settingsStore: {
+      get: () => ({
+        github: {
+          enabled: true,
+          repositoryUrl: "example/anime-records",
+          token: "secret-token",
+          branch: "main",
+        },
+      }),
+    },
+    requestJsonImpl: mock.requestJson,
+    now: () => "2026-10-26T12:00:00.000Z",
+    sleepImpl: async () => {},
+    retryBaseDelayMs: 1,
+  });
+
+  const result = await service.deleteRecord({
+    item,
+    selectedResult,
+    recordId: "bili-292073015",
+  });
+  assert.equal(conflicted, true);
+  assert.equal(result.deleted, true);
+  assert.equal(result.remainingCount, 1);
+  assert.deepEqual(
+    parseJsonl(mock.state.get(ANIME_JSONL_PATH).text).map((record) => record.id),
+    ["bili-4317671"],
+  );
+  assert.deepEqual(
+    parseJsonl(mock.state.get(ANIME_INDEX_JSONL_PATH).text).map(
+      (record) => record.id,
+    ),
+    ["bili-4317671"],
+  );
+});

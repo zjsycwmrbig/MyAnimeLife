@@ -65,6 +65,7 @@ function sanitizeRecord(record) {
     modeSource: sanitizeModeSource(record?.modeSource),
     watchedEpisode: sanitizeWatchedEpisode(record?.watchedEpisode, null),
     remoteSource: normalizeWatchMode(record?.remoteSource, null),
+    syncedFromRemote: Boolean(record?.syncedFromRemote),
     updatedAt: String(record?.updatedAt ?? ""),
   };
 }

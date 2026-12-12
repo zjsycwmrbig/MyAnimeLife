@@ -77,3 +77,39 @@ test("stores optional watching mode fields and stays compatible with legacy payl
   assert.equal(emptyRating.watchedEpisode, null);
   assert.equal(emptyRating.mode, null);
 });
+
+test("tracks syncedFromRemote flag for clearing stale remotely deleted caches", () => {
+  const memory = new Map();
+  globalThis.GM_getValue = (key, fallback) =>
+    memory.has(key) ? memory.get(key) : fallback;
+  globalThis.GM_setValue = (key, value) => memory.set(key, value);
+
+  const store = createPersonalRecordStore();
+  assert.equal(store.get("bangumi:missing").syncedFromRemote, false);
+
+  const mirrored = store.save(
+    "bangumi:1",
+    {
+      rating: 9,
+      review: "已归档评价",
+      mode: "archived",
+      modeSource: "remote",
+      remoteSource: "archived",
+      syncedFromRemote: true,
+      updatedAt: "2026-10-25T08:00:00.000Z",
+    },
+    { preserveUpdatedAt: true },
+  );
+  assert.equal(mirrored.syncedFromRemote, true);
+  assert.equal(store.get("bangumi:1").syncedFromRemote, true);
+
+  const localDraft = store.save("bangumi:1", {
+    rating: 10,
+    review: "本地新修改",
+    mode: "archived",
+    modeSource: "remote",
+    remoteSource: "archived",
+    syncedFromRemote: false,
+  });
+  assert.equal(localDraft.syncedFromRemote, false);
+});

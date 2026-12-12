@@ -1,6 +1,6 @@
 # 项目版本规则
 
-当前版本：`1.7.1`
+当前版本：`1.8.0`
 
 状态：可用版本（production）
 
@@ -25,6 +25,7 @@
 - `1.6.1`：将详情页相似推荐改为浏览器端按需计算（通过 ES 模块 Web Worker 复用 `scripts/recommendations.mjs` 与 `dist/admin/` 中已有的 Bangumi 公共快照，搭配轻量级 `dist/data/similar-personal-cache.json`，并在不支持 Worker 时自动回退主线程），彻底移除构建期全量生成的 `dist/data/similar/*.json` 与未使用的 `dist/data/similar-catalog.json`；同时将 `assetVersion` 改为基于静态资源内容的稳定哈希、页脚与数据时间戳改为基于记录/缓存最新时间、静态 JSON 改为紧凑输出，显著降低 GitHub Pages 产物大小与 `syncing_files` 部署耗时。
 - `1.7.0`：新增追番定时提醒能力。管理页「站点设置」新增「追番提醒」分区（支持开关、通知方式 `SMTP` / `Resend` / `GitHub Issue`、每周或每天的触发时间与时区、默认仅完结提醒及未看积压/已播集数阈值、待看第 0 集阈值开关、封面开关与动态 Secrets 配置指引，所有邮箱与密钥均不落库）；新增零依赖通知脚本与 `.github/workflows/watching-reminders.yml` 定时工作流，自动查询 Bangumi 播映进度、发送带封面与进度条的暖纸卡片 HTML 邮件（或 `@owner` 的 GitHub Issue），并将去重状态写入 `data/watching-notify-state.json`（已在 Pages 工作流中忽略）。
 - `1.7.1`：统一管理页「追番提醒」设置区块与其余分区的视觉语言（全局补齐 `.field select` 与 `.field[hidden]` 样式修复原生下拉框违和与深色主题适配，提醒方式改为 3 列单选卡片，开关复用 `.setting-toggle`，次要选项与通道配置指引收纳至与「标签偏好」一致的折叠面板并消除未定义样式变量）；同时新增「立即测试」面板（支持「演练检查」「立即发送测试」「忽略历史去重」开关、未保存规则提醒与直达 Actions 运行记录链接），在线模式通过 `workflow_dispatch` 触发并定位本次运行，本地模式经 `/api/notifications/watching/test` 直接运行 `scripts/notify-watching.mjs` 返回输出摘要。
+- `1.8.0`：新增油猴脚本（`0.4.0`）删除 GitHub 已评分档案能力。识别并载入已归档记录且已配置写权限 Token 时，记录区底部新增「删除已评分档案」入口与内联二次确认卡片（展示番剧名、评分与记录 ID，支持 `Esc` 取消并锁定并发编辑）；`GitHubRecordsService.deleteRecord` 通过 Git Data API 在单一原子提交中硬删除目标记录、重建 `data/anime-index.jsonl`（支持删空最后一条记录为空 JSONL）、自动向 `data/backups/` 写入并轮换保留最近 5 份删前备份，并支持 409/422 冲突重试、按精确 `recordId` 删除避免误删同名重复条目、多端已删时幂等返回 `alreadyDeleted` 与自动清理远端镜像缓存（同时保留未提交的本地编辑草稿并解除归档锁定）；补充忽略历史 `deletedAt` 软删记录的重复检测/批量导入防护。
 - 新增用户可感知的功能、模块或重要能力：升级次版本号，例如 `1.0.0` → `1.1.0`。
 - Bug 修复、视觉调整、文案调整、性能优化和兼容性修复：升级补丁版本号，例如 `1.0.0` → `1.0.1`。
 - 主版本号只在明确要求进行大版本更新时升级。没有单独说明时，不升级主版本号。

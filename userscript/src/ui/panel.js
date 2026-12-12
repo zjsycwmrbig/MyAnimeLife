@@ -333,9 +333,11 @@ export class ScoutPanel {
     this.recordDirty = false;
     this.recordRemoteRecord = null;
     this.pendingGithubSave = null;
+    this.pendingDeleteRecordId = null;
     this.draftSaveTimer = null;
     this.recordLoadRequestId = 0;
     this.recordSaving = false;
+    this.recordDeleting = false;
     this.githubConnectionChecking = false;
     this.githubTemplateChecking = false;
     this.githubConnectionChecked = false;
@@ -607,6 +609,8 @@ export class ScoutPanel {
           this.closeCoverViewer();
         } else if (!this.settingsWindow.hidden) {
           this.closeSettings();
+        } else if (this.deleteConfirm && !this.deleteConfirm.hidden) {
+          this.cancelDeleteArchivedConfirm();
         } else if (!this.panel.hidden) {
           this.close();
         }
@@ -1325,6 +1329,7 @@ export class ScoutPanel {
           this.recordDirty = true;
           this.setRecordStatus("正在缓存本机草稿", "progress");
           this.clearDuplicateWarning();
+          this.clearDeleteArchivedConfirm();
           this.scheduleRecognitionDraftSave();
         },
       },
@@ -1393,6 +1398,70 @@ export class ScoutPanel {
         },
       },
       [icon(ExternalLink), "查看 GitHub 记录"],
+    );
+    this.deleteArchivedButton = element(
+      "button",
+      {
+        className: "scout-record-delete-link",
+        attrs: {
+          type: "button",
+          hidden: "",
+        },
+        on: { click: () => this.openDeleteArchivedConfirm() },
+      },
+      [icon(Trash2), "删除已评分档案"],
+    );
+    this.recordRemoteBar = element(
+      "div",
+      {
+        className: "scout-record-remote-bar",
+        attrs: { hidden: "" },
+      },
+      [this.recordRemoteLink, this.deleteArchivedButton],
+    );
+    this.deleteConfirmSummary = element("p", {
+      className: "scout-delete-summary",
+      text: "将从 data/anime.jsonl 移除该记录并重建索引，同时在同一提交中向 data/backups/ 保留备份快照。",
+    });
+    this.deleteConfirmTitle = element("strong");
+    this.deleteConfirmMeta = element("span");
+    this.deleteConfirmId = element("code");
+    this.cancelDeleteButton = button(
+      "取消",
+      X,
+      () => this.cancelDeleteArchivedConfirm(),
+    );
+    this.confirmDeleteButton = button(
+      "确认删除",
+      Trash2,
+      () => this.confirmDeleteArchivedRecord(),
+      { variant: "danger" },
+    );
+    this.confirmDeleteButtonTextNode = this.confirmDeleteButton.lastChild;
+    this.deleteConfirm = element(
+      "div",
+      {
+        className: "scout-delete-confirm",
+        attrs: { hidden: "", role: "alertdialog", "aria-label": "确认删除已评分档案" },
+      },
+      [
+        element("div", { className: "scout-delete-heading" }, [
+          icon(CircleAlert),
+          element("strong", { text: "确认删除已评分档案" }),
+        ]),
+        this.deleteConfirmSummary,
+        element("div", { className: "scout-delete-row" }, [
+          element("div", { className: "scout-delete-copy" }, [
+            this.deleteConfirmTitle,
+            this.deleteConfirmMeta,
+          ]),
+          this.deleteConfirmId,
+        ]),
+        element("div", { className: "scout-delete-actions" }, [
+          this.cancelDeleteButton,
+          this.confirmDeleteButton,
+        ]),
+      ],
     );
     this.duplicateWarningTitle = element("strong", {
       text: "发现疑似重复番剧",
@@ -1468,6 +1537,7 @@ export class ScoutPanel {
         this.reviewInput,
         this.reviewDisplay,
         this.duplicateWarning,
+        this.deleteConfirm,
         element("div", { className: "scout-record-footer" }, [
           this.recordStatus,
           element("div", { className: "scout-record-actions" }, [
@@ -1476,7 +1546,7 @@ export class ScoutPanel {
           ]),
         ]),
         this.recordNote,
-        this.recordRemoteLink,
+        this.recordRemoteBar,
       ],
     );
     this.recordSection.hidden = true;
@@ -2239,6 +2309,7 @@ export class ScoutPanel {
     this.recordLoadRequestId += 1;
     this.recordRemoteRecord = null;
     this.recordRemoteSource = null;
+    this.clearDeleteArchivedConfirm();
     if (this.recordModeSource === "remote") {
       this.recordMode = this.recordInferredMode;
       this.recordModeSource = "auto";
@@ -2906,6 +2977,13 @@ export class ScoutPanel {
     return null;
   }
 
+  currentArchivedRecordId() {
+    if (this.recordRemoteRecord?.id && this.isLockedArchived()) {
+      return String(this.recordRemoteRecord.id);
+    }
+    return null;
+  }
+
   inferRecordWatchMode(item) {
     const inferred = inferWatchMode(item);
     this.recordInferredMode = inferred.mode;
@@ -2934,6 +3012,7 @@ export class ScoutPanel {
     this.enterRecordFocusMode();
     this.recordDirty = true;
     this.clearDuplicateWarning();
+    this.clearDeleteArchivedConfirm();
     this.setRecordStatus("正在缓存本机草稿", "progress");
     if (normalized === WATCH_MODES.WATCHING) {
       this.ensureRecordTotalEpisodes(this.recordItem);
@@ -3306,6 +3385,7 @@ export class ScoutPanel {
       modeSource: this.recordModeSource,
       watchedEpisode: this.recordWatchedEpisode,
       remoteSource: this.effectiveRemoteSource(),
+      syncedFromRemote: false,
     };
     const saved = this.personalRecordStore?.save(item.id, record);
     const draft = this.recognitionCache?.save(
@@ -3363,6 +3443,7 @@ export class ScoutPanel {
       this.recordModeSource = "auto";
     }
     this.clearDuplicateWarning();
+    this.clearDeleteArchivedConfirm();
     this.syncRecordRating();
     this.syncRecordWatchState();
     this.syncRecordGithubState();
@@ -3370,14 +3451,46 @@ export class ScoutPanel {
     this.showToast("已清除当前番剧的本机草稿");
   }
 
+  resetRecordAfterRemoteRemoval(item) {
+    clearTimeout(this.draftSaveTimer);
+    this.draftSaveTimer = null;
+    if (item?.id) {
+      this.personalRecordStore?.remove(item.id);
+    }
+    if (!item?.id || this.recordItem?.id !== item.id) {
+      return;
+    }
+    this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+    this.recognitionDraftPageUrl = null;
+    this.recognitionDraftCrossPage = false;
+    this.recordRemoteRecord = null;
+    this.recordRemoteSource = null;
+    this.recordRating = null;
+    this.recordWatchedEpisode = null;
+    this.episodePickerOpen = false;
+    this.episodePickerPage = 0;
+    this.reviewInput.value = "";
+    this.renderRecordReview();
+    this.recordDirty = false;
+    this.recordMode = this.recordInferredMode;
+    this.recordModeSource = "auto";
+    this.clearDuplicateWarning();
+    this.clearDeleteArchivedConfirm();
+    this.setRecordRemoteLink(null);
+    this.syncRecordRating();
+    this.syncRecordWatchState();
+    this.syncRecordGithubState();
+  }
+
   selectRating(rating) {
-    if (!this.recordItem || this.busy) {
+    if (!this.recordItem || this.busy || this.recordSaving) {
       return;
     }
     this.recordRating = this.recordRating === rating ? null : rating;
     this.enterRecordFocusMode();
     this.recordDirty = true;
     this.clearDuplicateWarning();
+    this.clearDeleteArchivedConfirm();
     this.setRecordStatus("正在缓存本机草稿", "progress");
     this.syncRecordRating();
     this.scheduleRecognitionDraftSave();
@@ -3459,6 +3572,7 @@ export class ScoutPanel {
       this.draftSaveTimer = null;
       this.recordLoadRequestId += 1;
       this.clearDuplicateWarning();
+      this.clearDeleteArchivedConfirm();
       this.recordItem = item ?? null;
       this.recordRemoteRecord = null;
       this.setRecordRemoteLink(null);
@@ -3591,6 +3705,17 @@ export class ScoutPanel {
       this.recordRemoteLink.setAttribute("href", "#");
       this.recordRemoteLink.removeAttribute("title");
     }
+    this.syncRecordRemoteBar();
+  }
+
+  syncRecordRemoteBar() {
+    if (!this.recordRemoteBar) {
+      return;
+    }
+    const linkHidden = !this.recordRemoteLink || this.recordRemoteLink.hidden;
+    const deleteHidden =
+      !this.deleteArchivedButton || this.deleteArchivedButton.hidden;
+    this.recordRemoteBar.hidden = linkHidden && deleteHidden;
   }
 
   syncRecordGithubState() {
@@ -3657,12 +3782,41 @@ export class ScoutPanel {
     if (this.confirmDuplicateButton) {
       this.confirmDuplicateButton.disabled = this.recordSaving;
     }
+    if (this.replaceDuplicateButton) {
+      this.replaceDuplicateButton.disabled =
+        this.recordSaving || this.duplicateWarning?.dataset?.kind !== "existing";
+    }
+    const canDeleteArchived = Boolean(
+      enabled &&
+        writable &&
+        this.currentArchivedRecordId() &&
+        typeof this.githubRecords?.deleteRecord === "function",
+    );
+    if (this.deleteArchivedButton) {
+      this.deleteArchivedButton.hidden = !canDeleteArchived;
+      this.deleteArchivedButton.disabled =
+        !canDeleteArchived || this.recordSaving;
+    }
+    if (!canDeleteArchived && !this.recordDeleting) {
+      this.clearDeleteArchivedConfirm();
+    }
+    if (this.cancelDeleteButton) {
+      this.cancelDeleteButton.disabled = this.recordSaving;
+    }
+    if (this.confirmDeleteButton) {
+      this.confirmDeleteButton.disabled =
+        this.recordSaving || !canDeleteArchived;
+    }
+    this.syncRecordRemoteBar();
     if (writable && isWatching) {
       this.recordNote.textContent =
         "在追记录（含评分与追到集数）会写入 data/watching.jsonl，不影响已评分档案。";
     } else if (writable && knownWatching) {
       this.recordNote.textContent =
         "点击归档会把当前评分与短评写入 data/anime.jsonl，并自动移出正在追列表。";
+    } else if (canDeleteArchived) {
+      this.recordNote.textContent =
+        "修改后点击同步可更新 GitHub 档案；如需移除，可点击下方“删除已评分档案”（提交时自动备份）。";
     } else if (writable) {
       this.recordNote.textContent =
         "评分和短评会自动缓存到本机；点击同步后才会写入 GitHub，失败时缓存保留。";
@@ -3713,6 +3867,7 @@ export class ScoutPanel {
         modeSource: "remote",
         watchedEpisode: this.recordWatchedEpisode,
         remoteSource: normalizedSource,
+        syncedFromRemote: true,
         updatedAt: record?.updatedAt,
       },
       { preserveUpdatedAt: true },
@@ -3748,14 +3903,48 @@ export class ScoutPanel {
       this.recordRemoteRecord = remote;
       this.setRecordRemoteLink(remote);
       if (!remote) {
+        const local = this.personalRecordStore?.get(item.id);
+        const previousRemoteSource =
+          normalizeWatchMode(local?.remoteSource, null) ||
+          this.recordRemoteSource;
         this.recordRemoteSource = null;
+        this.clearDeleteArchivedConfirm();
+        if (!this.recordDirty && local?.syncedFromRemote) {
+          this.resetRecordAfterRemoteRemoval(item);
+          this.setRecordStatus(
+            previousRemoteSource === WATCH_MODES.ARCHIVED
+              ? "远端已评分档案已删除 · 已清理本地缓存"
+              : "远端记录已移除 · 已清理本地缓存",
+            "warning",
+          );
+          return;
+        }
+        if (previousRemoteSource && hasRecordContent(local)) {
+          this.personalRecordStore?.save(
+            item.id,
+            {
+              ...local,
+              mode:
+                local.modeSource === "remote"
+                  ? this.recordInferredMode
+                  : local.mode,
+              modeSource:
+                local.modeSource === "remote" ? "auto" : local.modeSource,
+              remoteSource: null,
+              syncedFromRemote: false,
+            },
+            { preserveUpdatedAt: true },
+          );
+        }
         if (this.recordModeSource === "remote") {
           this.recordMode = this.recordInferredMode;
           this.recordModeSource = "auto";
         }
         this.setRecordStatus(
-          hasRecordContent(this.personalRecordStore?.get(item.id))
-            ? "已载入本地草稿 · GitHub 尚无记录"
+          hasRecordContent(local)
+            ? previousRemoteSource === WATCH_MODES.ARCHIVED
+              ? "已载入本地草稿 · 远端档案已不存在"
+              : "已载入本地草稿 · GitHub 尚无记录"
             : "尚未填写 · GitHub 尚无记录",
           "warning",
         );
@@ -3838,8 +4027,12 @@ export class ScoutPanel {
     if (!this.recordItem?.id || !this.personalRecordStore) {
       return;
     }
+    if (this.recordSaving) {
+      return;
+    }
     clearTimeout(this.draftSaveTimer);
     this.draftSaveTimer = null;
+    this.clearDeleteArchivedConfirm();
     const item = this.recordItem;
     const selectedResult =
       this.selectedResult?.item?.id === item.id ? this.selectedResult : null;
@@ -3887,6 +4080,7 @@ export class ScoutPanel {
           ? watchedEpisode
           : this.recordWatchedEpisode,
       remoteSource: this.effectiveRemoteSource(),
+      syncedFromRemote: false,
     };
     const saved = this.personalRecordStore.save(item.id, draftPayload);
     if (!saved) {
@@ -4065,6 +4259,7 @@ export class ScoutPanel {
               modeSource: "remote",
               watchedEpisode: this.recordWatchedEpisode,
               remoteSource: WATCH_MODES.WATCHING,
+              syncedFromRemote: true,
               updatedAt: remote.record?.updatedAt,
             },
             { preserveUpdatedAt: true },
@@ -4222,6 +4417,7 @@ export class ScoutPanel {
   }
 
   renderDuplicateWarning(error) {
+    this.clearDeleteArchivedConfirm();
     const hasExistingRecord = error.duplicates.some(
       (duplicate) => duplicate.kind === "existing",
     );
@@ -4318,6 +4514,234 @@ export class ScoutPanel {
       return;
     }
     this.syncGithubRecord(pending, { replaceExisting: true });
+  }
+
+  openDeleteArchivedConfirm() {
+    const recordId = this.currentArchivedRecordId();
+    if (!this.recordItem?.id || !recordId || this.recordSaving || !this.deleteConfirm) {
+      return;
+    }
+    this.clearDuplicateWarning();
+    this.pendingDeleteRecordId = recordId;
+    const remoteRecord = this.recordRemoteRecord?.record;
+    const title =
+      String(remoteRecord?.title ?? "").trim() ||
+      itemDisplayTitle(this.recordItem) ||
+      recordId;
+    const metaParts = [
+      hasNumericRating(remoteRecord) ? `当前评分 ${remoteRecord.rating}/10` : "已归档（未评分）",
+    ];
+    const updatedLabel = formatRecordTime(remoteRecord?.updatedAt);
+    if (updatedLabel) {
+      metaParts.push(`更新于 ${updatedLabel}`);
+    }
+    this.deleteConfirmTitle.textContent = title;
+    this.deleteConfirmMeta.textContent = metaParts.join(" · ");
+    this.deleteConfirmId.textContent = recordId;
+    this.deleteConfirmSummary.textContent =
+      `确认后将把《${title}》从 GitHub 的 ${ANIME_JSONL_PATH} 移除并重建轻量索引，` +
+      "同时在同一提交中向 data/backups/ 保留删前备份快照。";
+    this.deleteConfirm.hidden = false;
+    this.cancelDeleteButton.disabled = false;
+    this.confirmDeleteButton.disabled = false;
+    this.deleteConfirm.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+    this.cancelDeleteButton.focus({ preventScroll: true });
+  }
+
+  clearDeleteArchivedConfirm() {
+    if (!this.deleteConfirm) {
+      return;
+    }
+    this.pendingDeleteRecordId = null;
+    this.deleteConfirm.hidden = true;
+    if (this.confirmDeleteButton) {
+      this.confirmDeleteButton.classList.remove("is-loading");
+    }
+    if (this.confirmDeleteButtonTextNode) {
+      this.confirmDeleteButtonTextNode.textContent = "确认删除";
+    }
+  }
+
+  cancelDeleteArchivedConfirm() {
+    if (this.recordDeleting) {
+      return;
+    }
+    this.clearDeleteArchivedConfirm();
+    this.deleteArchivedButton?.focus({ preventScroll: true });
+  }
+
+  async confirmDeleteArchivedRecord() {
+    const item = this.recordItem;
+    const targetId =
+      this.pendingDeleteRecordId || this.currentArchivedRecordId();
+    const settings = this.settingsStore.get();
+    const writable =
+      Boolean(this.githubRecordConfig(settings)) &&
+      Boolean(String(settings.github?.token ?? "").trim());
+    if (
+      !item?.id ||
+      !targetId ||
+      !writable ||
+      !this.githubRecords?.deleteRecord ||
+      this.recordSaving
+    ) {
+      return;
+    }
+    const selectedResult =
+      this.selectedResult?.item?.id === item.id ? this.selectedResult : null;
+    const title =
+      String(this.recordRemoteRecord?.record?.title ?? "").trim() ||
+      itemDisplayTitle(item) ||
+      targetId;
+    let latestProgress = null;
+    const reportProgress = (progress) => {
+      latestProgress = progress;
+      if (this.recordItem?.id !== item.id) {
+        return;
+      }
+      const message = String(progress?.message ?? "").trim();
+      const percent = Number(progress?.percent);
+      const percentLabel = Number.isFinite(percent) ? ` · ${percent}%` : "";
+      const retrying = progress?.phase === "retry";
+      this.confirmDeleteButtonTextNode.textContent = retrying
+        ? "自动重试"
+        : "正在删除";
+      this.setRecordStatus(
+        `${message || "正在从 GitHub 删除档案"}${percentLabel}`,
+        retrying ? "warning" : "progress",
+      );
+      this.showToast(`${message || "正在从 GitHub 删除档案"}${percentLabel}`, {
+        tone: retrying ? "warning" : "progress",
+        title: retrying ? "正在自动重试" : "正在删除已评分档案",
+        duration: 0,
+      });
+    };
+
+    clearTimeout(this.draftSaveTimer);
+    this.draftSaveTimer = null;
+    this.recordLoadRequestId += 1;
+    this.clearDuplicateWarning();
+    this.recordSaving = true;
+    this.recordDeleting = true;
+    this.syncRecordGithubState();
+    this.confirmDeleteButton.classList.add("is-loading");
+    this.confirmDeleteButtonTextNode.textContent = "正在删除";
+    this.setRecordStatus("正在从 GitHub 删除已评分档案", "progress");
+
+    try {
+      const result = await this.githubRecords.deleteRecord({
+        item,
+        selectedResult,
+        recordId: targetId,
+        onProgress: reportProgress,
+      });
+      if (result.deleted) {
+        const updatedSettings = this.settingsStore.update({
+          github: {
+            ...this.settingsStore.get().github,
+            lastSyncedAt: result.deletedAt || new Date().toISOString(),
+          },
+        });
+        this.githubLastSyncedAt = updatedSettings.github.lastSyncedAt;
+      }
+      this.personalRecordStore?.remove(item.id);
+      const isSameItem = this.recordItem?.id === item.id;
+      if (isSameItem) {
+        if (result.nextRemote) {
+          const nextSource = normalizeWatchMode(
+            result.nextRemote.source,
+            result.nextRemote.path === WATCHING_JSONL_PATH
+              ? WATCH_MODES.WATCHING
+              : WATCH_MODES.ARCHIVED,
+          );
+          this.clearDeleteArchivedConfirm();
+          this.recordRemoteRecord = {
+            ...result.nextRemote,
+            source: nextSource,
+          };
+          this.setRecordRemoteLink(this.recordRemoteRecord);
+          this.applyRemoteRecord(result.nextRemote.record, nextSource);
+          this.setRecordStatus(
+            nextSource === WATCH_MODES.ARCHIVED
+              ? `已移除 ${targetId} · 已载入另一条档案记录`
+              : `已移除档案 ${targetId} · 已切换回在追记录`,
+            "success",
+          );
+          this.showToast(
+            result.alreadyDeleted
+              ? `《${title}》的记录（${targetId}）在远端已不存在，已自动载入关联记录（${result.nextRemote.id}）。`
+              : `已删除《${title}》的档案记录（${targetId}），并自动载入关联记录（${result.nextRemote.id}）。`,
+            {
+              tone: result.alreadyDeleted ? "warning" : "success",
+              title: result.alreadyDeleted ? "远端记录已更新" : "删除成功",
+            },
+          );
+        } else {
+          this.resetRecordAfterRemoteRemoval(item);
+          const syncedAtLabel = formatRecordTime(this.githubLastSyncedAt);
+          if (result.alreadyDeleted) {
+            this.setRecordStatus("远端档案已不存在 · 已清理本地状态", "warning");
+            this.showToast(
+              `《${title}》在 GitHub 已评分档案库中已不存在，已同步清理本地缓存。`,
+              {
+                tone: "warning",
+                title: "已同步最新状态",
+              },
+            );
+          } else {
+            const commitShort = result.commit
+              ? String(result.commit).slice(0, 7)
+              : "";
+            this.setRecordStatus(
+              syncedAtLabel
+                ? `已从档案库删除 · ${syncedAtLabel}`
+                : "已从档案库删除",
+              "success",
+            );
+            this.showToast(
+              `《${title}》已从个人数据仓库删除，并在 data/backups/ 自动保留了备份快照。` +
+                (commitShort ? `\n提交：${commitShort}` : ""),
+              {
+                tone: "success",
+                title: "删除成功",
+              },
+            );
+          }
+        }
+      }
+    } catch (error) {
+      if (this.recordItem?.id === item.id) {
+        const lastProgress = String(latestProgress?.message ?? "").trim();
+        this.setRecordStatus(
+          `GitHub 档案删除失败${lastProgress ? `（${lastProgress}）` : ""}`,
+          "error",
+        );
+        this.showToast(
+          `未能删除《${title}》的远端档案，原记录未受影响。\n${toErrorMessage(
+            error,
+          )}${lastProgress ? `\n最后阶段：${lastProgress}` : ""}`,
+          {
+            tone: "error",
+            title: "删除失败",
+            duration: 12000,
+          },
+        );
+      }
+    } finally {
+      this.recordDeleting = false;
+      this.recordSaving = false;
+      if (this.confirmDeleteButton) {
+        this.confirmDeleteButton.classList.remove("is-loading");
+      }
+      if (this.confirmDeleteButtonTextNode) {
+        this.confirmDeleteButtonTextNode.textContent = "确认删除";
+      }
+      this.syncRecordWatchState();
+      this.syncRecordGithubState();
+    }
   }
 
   renderDiagnostics(diagnostics) {
