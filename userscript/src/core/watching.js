@@ -5,6 +5,12 @@ export const WATCH_MODES = {
 
 export const MAX_WATCHED_EPISODE = 9999;
 export const EPISODE_PAGE_SIZE = 24;
+export const WATCHING_SHELF_PAGE_SIZE = 5;
+export const WATCHING_SHELF_FILTERS = Object.freeze({
+  ALL: "all",
+  WATCHING: "watching",
+  PLAN: "plan",
+});
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_AIRING_WINDOW_DAYS = 140;
@@ -332,6 +338,17 @@ export function inferWatchMode(item, options = {}) {
 }
 
 
+export function hasDraftContent(record) {
+  if (!record || typeof record !== "object") {
+    return false;
+  }
+  return (
+    hasNumericRating(record) ||
+    Boolean(cleanString(record.review)) ||
+    sanitizeWatchedEpisode(record.watchedEpisode, null) !== null
+  );
+}
+
 export function isDraftAlreadyArchived(draft, storedRecord = null) {
   if (!draft || typeof draft !== "object") {
     return false;
@@ -348,6 +365,100 @@ export function isDraftAlreadyArchived(draft, storedRecord = null) {
     return true;
   }
   return false;
+}
+
+export function isPendingUnsyncedDraft(draft, storedRecord = null) {
+  if (!draft || typeof draft !== "object") {
+    return false;
+  }
+  if (isDraftAlreadyArchived(draft, storedRecord)) {
+    return false;
+  }
+  if (storedRecord && typeof storedRecord === "object") {
+    if (storedRecord.syncedFromRemote === true) {
+      return false;
+    }
+    return hasDraftContent(storedRecord) || hasDraftContent(draft);
+  }
+  if (draft.syncedFromRemote === true) {
+    return false;
+  }
+  return hasDraftContent(draft);
+}
+
+export function filterWatchingShelfRecords(
+  records,
+  filter = WATCHING_SHELF_FILTERS.ALL,
+) {
+  if (!Array.isArray(records) || records.length === 0) {
+    return [];
+  }
+  if (filter === WATCHING_SHELF_FILTERS.PLAN) {
+    return records.filter((record) => record?.watchedEpisode === 0);
+  }
+  if (filter === WATCHING_SHELF_FILTERS.WATCHING) {
+    return records.filter((record) => record?.watchedEpisode !== 0);
+  }
+  return records;
+}
+
+function buildCompactPageTokens(currentPage, totalPages) {
+  if (totalPages <= 5) {
+    return Array.from({ length: totalPages }, (_, index) => index);
+  }
+  const tokens = [0];
+  let windowStart = Math.max(1, currentPage - 1);
+  let windowEnd = Math.min(totalPages - 2, currentPage + 1);
+  if (currentPage <= 2) {
+    windowStart = 1;
+    windowEnd = 3;
+  } else if (currentPage >= totalPages - 3) {
+    windowStart = totalPages - 4;
+    windowEnd = totalPages - 2;
+  }
+  if (windowStart > 1) {
+    tokens.push("ellipsis");
+  }
+  for (let pageIndex = windowStart; pageIndex <= windowEnd; pageIndex += 1) {
+    tokens.push(pageIndex);
+  }
+  if (windowEnd < totalPages - 2) {
+    tokens.push("ellipsis");
+  }
+  tokens.push(totalPages - 1);
+  return tokens;
+}
+
+export function buildWatchingShelfPageModel(
+  records,
+  { page = 0, pageSize = WATCHING_SHELF_PAGE_SIZE } = {},
+) {
+  const list = Array.isArray(records) ? records : [];
+  const size = Math.max(
+    1,
+    Math.min(50, Math.trunc(Number(pageSize) || WATCHING_SHELF_PAGE_SIZE)),
+  );
+  const totalItems = list.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / size));
+  const requestedPage = Math.trunc(Number(page) || 0);
+  const currentPage = Math.max(0, Math.min(totalPages - 1, requestedPage));
+  const offset = currentPage * size;
+  const items = list.slice(offset, offset + size);
+  const start = totalItems === 0 ? 0 : offset + 1;
+  const end = totalItems === 0 ? 0 : offset + items.length;
+  return {
+    items,
+    totalItems,
+    pageSize: size,
+    currentPage,
+    totalPages,
+    start,
+    end,
+    showPagination: totalPages > 1,
+    hasPrev: currentPage > 0,
+    hasNext: currentPage < totalPages - 1,
+    pageTokens: totalPages > 1 ? buildCompactPageTokens(currentPage, totalPages) : [],
+  };
 }
 
 export function normalizeWatchingShelfRecords(records) {

@@ -9,7 +9,7 @@ export const REVIEW_LEXICON_CACHE_KEY = "bangumi-scout.review-lexicon-cache.v1";
 const CACHE_LIMIT = 250;
 const DEFAULT_CACHE_AGE = 30 * 24 * 60 * 60 * 1000;
 const SOFT_MEMORY_AGE = 10 * 60 * 1000;
-const BANGUMI_USER_AGENT = "anime-index-userscript/0.8.0";
+const BANGUMI_USER_AGENT = "anime-index-userscript/0.8.1";
 
 function defaultRawGet(key, fallback) {
   if (typeof GM_getValue === "function") {

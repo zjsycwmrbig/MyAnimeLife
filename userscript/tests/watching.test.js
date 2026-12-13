@@ -13,7 +13,12 @@ import {
   hasNumericRating,
   inferWatchMode,
   isActiveRecord,
+  WATCHING_SHELF_FILTERS,
+  buildWatchingShelfPageModel,
+  filterWatchingShelfRecords,
+  hasDraftContent,
   isDraftAlreadyArchived,
+  isPendingUnsyncedDraft,
   matchesRemoteRecordContent,
   normalizeWatchMode,
   normalizeWatchingShelfRecords,
@@ -314,5 +319,95 @@ test("matchesRemoteRecordContent detects unchanged archived and watching payload
       WATCH_MODES.WATCHING,
     ),
     false,
+  );
+});
+
+test("isPendingUnsyncedDraft distinguishes saved uncommitted drafts from blank or synced entries", () => {
+  assert.equal(hasDraftContent({}), false);
+  assert.equal(hasDraftContent({ rating: 0 }), true);
+  assert.equal(hasDraftContent({ watchedEpisode: 0 }), true);
+  assert.equal(hasDraftContent({ review: "  很好看  " }), true);
+
+  assert.equal(
+    isPendingUnsyncedDraft({ rating: null, review: "", watchedEpisode: null }),
+    false,
+  );
+  assert.equal(
+    isPendingUnsyncedDraft({ rating: 8, review: "", watchedEpisode: null }),
+    true,
+  );
+  assert.equal(
+    isPendingUnsyncedDraft({ rating: null, review: "", watchedEpisode: 0 }),
+    true,
+  );
+  assert.equal(
+    isPendingUnsyncedDraft(
+      { rating: 8, review: "待提交", remoteSource: "watching" },
+      { rating: 8, review: "待提交", remoteSource: "watching", syncedFromRemote: false },
+    ),
+    true,
+  );
+  assert.equal(
+    isPendingUnsyncedDraft(
+      { rating: 8, review: "已同步", remoteSource: "watching" },
+      { rating: 8, review: "已同步", remoteSource: "watching", syncedFromRemote: true },
+    ),
+    false,
+  );
+  assert.equal(
+    isPendingUnsyncedDraft({ rating: 9, review: "已归档", remoteSource: "archived" }),
+    false,
+  );
+  assert.equal(
+    isPendingUnsyncedDraft(
+      { rating: null, review: "" },
+      { rating: 7.5, review: "", syncedFromRemote: false },
+    ),
+    true,
+  );
+});
+
+test("filterWatchingShelfRecords and buildWatchingShelfPageModel filter, slice, clamp, and window pages", () => {
+  const records = Array.from({ length: 12 }, (_, index) => ({
+    id: `anime-${index + 1}`,
+    watchedEpisode: index % 3 === 0 ? 0 : index + 1,
+  }));
+  assert.equal(filterWatchingShelfRecords(records, WATCHING_SHELF_FILTERS.ALL).length, 12);
+  assert.equal(filterWatchingShelfRecords(records, WATCHING_SHELF_FILTERS.PLAN).length, 4);
+  assert.equal(filterWatchingShelfRecords(records, WATCHING_SHELF_FILTERS.WATCHING).length, 8);
+
+  const first = buildWatchingShelfPageModel(records, { page: 0, pageSize: 5 });
+  assert.equal(first.totalPages, 3);
+  assert.equal(first.start, 1);
+  assert.equal(first.end, 5);
+  assert.equal(first.items.length, 5);
+  assert.equal(first.hasPrev, false);
+  assert.equal(first.hasNext, true);
+  assert.deepEqual(first.pageTokens, [0, 1, 2]);
+
+  const clamped = buildWatchingShelfPageModel(records, { page: 99, pageSize: 5 });
+  assert.equal(clamped.currentPage, 2);
+  assert.equal(clamped.start, 11);
+  assert.equal(clamped.end, 12);
+  assert.equal(clamped.items.length, 2);
+  assert.equal(clamped.hasPrev, true);
+  assert.equal(clamped.hasNext, false);
+
+  const single = buildWatchingShelfPageModel(records.slice(0, 5), { page: 0, pageSize: 5 });
+  assert.equal(single.showPagination, false);
+  assert.deepEqual(single.pageTokens, []);
+
+  const many = Array.from({ length: 45 }, (_, index) => ({ id: `m-${index + 1}` }));
+  assert.deepEqual(
+    buildWatchingShelfPageModel(many, { page: 0, pageSize: 5 }).pageTokens,
+    [0, 1, 2, 3, "ellipsis", 8],
+  );
+  assert.deepEqual(
+    buildWatchingShelfPageModel(many, { page: 4, pageSize: 5 }).pageTokens,
+    [0, "ellipsis", 3, 4, 5, "ellipsis", 8],
+  );
+  assert.deepEqual(
+    buildWatchingShelfPageModel(many, { page: 8, pageSize: 5 }).pageTokens,
+    [0, "ellipsis", 5, 6, 7, 8],
   );
 });
