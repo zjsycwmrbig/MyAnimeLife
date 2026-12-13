@@ -2,7 +2,7 @@
 // @name         Bangumi Scout - 番剧识别助手
 // @name:zh-CN   Bangumi Scout - 番剧识别助手
 // @namespace    local.anime-index-userscript
-// @version      0.8.1
+// @version      0.8.2
 // @description  使用本地番剧索引、正则候选、模糊搜索与 DeepSeek 辅助识别当前番剧
 // @author       local
 // @match        *://*/*
@@ -1261,6 +1261,1195 @@ query ($id: Int, $idMal: Int) {
     };
   }
 
+  // src/core/title-normalize.js
+  var HTML_ENTITIES = {
+    "&amp;": "&",
+    "&apos;": "'",
+    "&#39;": "'",
+    "&quot;": '"',
+    "&lt;": "<",
+    "&gt;": ">",
+    "&nbsp;": " "
+  };
+  var SITE_SUFFIXES = [
+    /\s*[_|｜-]\s*番剧\s*[_|｜-]\s*bilibili\s*[_|｜-]\s*哔哩哔哩.*$/iu,
+    /\s*[_|｜-]\s*哔哩哔哩\s*[_|｜-]\s*bilibili.*$/iu,
+    /\s*[-_|｜]\s*(?:哔哩哔哩|bilibili|Bangumi|番组计划).*$/iu,
+    /\s*[-_|｜]\s*(?:在线观看|免费观看|动漫|动画|番剧).*$/iu
+  ];
+  var NOISE_PATTERNS = [
+    /[【[(（]\s*(?:独家|免费|高清|正版|完整版|在线观看|中文字幕|无修版)[^】\])）]*[】\])）]/giu,
+    /(?:免费)?(?:高清)?(?:完整版)?在线观看/giu,
+    /高清完整版/giu,
+    /更新至\s*(?:第\s*)?\d+\s*(?:集|话|話|期)/giu,
+    /全\s*\d+\s*(?:集|话|話)/giu
+  ];
+  var EPISODE_PATTERNS = [
+    /\s*(?:第\s*)?\d+\s*(?:集|话|話|期)\s*$/iu,
+    /\s*[-_ ]?S\d{1,2}E\d{1,3}\s*$/iu,
+    /\s*[-_ ]?EP?\s*\d{1,4}\s*$/iu
+  ];
+  var SEPARATORS = /\s+[-–—|｜]\s+|\s*[|｜]\s*/u;
+  var NOISE_ENTITY_TERM = "(?:[248]k|2160p|1080p|720p|480p|360p|uhd|fhd|hd|sd|bdrip|bd|dvdrip|dvd|web-?dl|webrip|hevc|avc|x264|x265|h264|h265|10bit|8bit|aac|flac|mp4|mkv|avi|hdr|sdr|60fps|120fps|超清|高清|标清|蓝光|原盘|高码|流畅|极速|臻彩|杜比|全集|合集|完结|已完结|连载中?|更新中|中字|中文字幕|双语|双语字幕|简中|繁中|简繁|内嵌|内封|外挂|无修版?|未删减版?|完整版|删减版|抢先版|国语|日语|粤语|配音|生肉|熟肉|官中|机翻|独家|免费|正版|在线观看|免费观看|第?(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期|季|部)|全(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期|季|部)|更新至(?:第)?(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期)|s\\d{1,2}e\\d{1,3}|ep?\\d{1,4})";
+  var NOISE_ENTITY_REGEX = new RegExp(`^(?:${NOISE_ENTITY_TERM})+$`, "iu");
+  function isNoiseEntity(token) {
+    const value = String(token ?? "").trim();
+    if (!value) {
+      return true;
+    }
+    return NOISE_ENTITY_REGEX.test(value);
+  }
+  function extractTitleEntities(rawTitle) {
+    const base = cleanDisplayTitle(rawTitle);
+    if (!base) {
+      return [];
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const entities = [];
+    const tokens = base.replace(/[\p{P}\p{S}]+/gu, " ").split(/\s+/u);
+    for (const token of tokens) {
+      const cleaned = token.trim();
+      const key = normalizeTitle(cleaned);
+      if (!cleaned || key.length < 2 || isNoiseEntity(cleaned) || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      entities.push(cleaned);
+    }
+    return entities;
+  }
+  function replaceHtmlEntities(value) {
+    return value.replace(
+      /&(?:amp|apos|quot|lt|gt|nbsp|#39);/giu,
+      (entity) => HTML_ENTITIES[entity.toLowerCase()] ?? entity
+    );
+  }
+  function cleanDisplayTitle(rawTitle) {
+    if (typeof rawTitle !== "string") {
+      return "";
+    }
+    let title = replaceHtmlEntities(rawTitle).normalize("NFKC").replace(/\u00a0/g, " ").replace(/[\u200b-\u200d\u2060\ufeff]/g, "").replace(/\s+/g, " ").trim();
+    for (const pattern of SITE_SUFFIXES) {
+      title = title.replace(pattern, "");
+    }
+    for (const pattern of NOISE_PATTERNS) {
+      title = title.replace(pattern, " ");
+    }
+    for (const pattern of EPISODE_PATTERNS) {
+      title = title.replace(pattern, "");
+    }
+    return title.replace(/\s+/g, " ").replace(/^[\s\-–—_:：|｜]+|[\s\-–—_:：|｜]+$/g, "").trim();
+  }
+  function normalizeTitle(rawTitle) {
+    return cleanDisplayTitle(rawTitle).toLocaleLowerCase().replace(/[\p{P}\s]+/gu, "").trim();
+  }
+  function extractTitleVariants(rawTitle, options = {}) {
+    const maxVariants = options.maxVariants ?? 12;
+    const base = cleanDisplayTitle(rawTitle);
+    if (!base) {
+      return [];
+    }
+    const variants = [];
+    const add = (value) => {
+      const cleaned = cleanDisplayTitle(value);
+      const key = normalizeTitle(cleaned);
+      if (cleaned && key && key.length >= 2 && !variants.some((item) => normalizeTitle(item) === key)) {
+        variants.push(cleaned);
+      }
+    };
+    add(base);
+    const bracketMatches = base.matchAll(/[【[(（]([^】\])）]{2,80})[】\])）]/gu);
+    for (const match of bracketMatches) {
+      add(match[1]);
+    }
+    const leadingBracketSuffix = base.match(
+      /^(?:[【[(（][^】\])）]{1,80}[】\])）]\s*)+(.+)$/u
+    );
+    if (leadingBracketSuffix?.[1]) {
+      add(leadingBracketSuffix[1]);
+    }
+    for (const part of base.split(SEPARATORS)) {
+      add(part);
+    }
+    const colonIndex = base.search(/[：:]/u);
+    if (colonIndex > 1) {
+      add(base.slice(0, colonIndex));
+    }
+    for (const entity of extractTitleEntities(base)) {
+      add(entity);
+    }
+    return variants.slice(0, maxVariants);
+  }
+  function extractBilibiliIds(input) {
+    const value = typeof input === "string" ? input : String(input?.url ?? "");
+    let url;
+    try {
+      url = new URL(value, "https://www.bilibili.com");
+    } catch {
+      return {};
+    }
+    const mediaId = url.pathname.match(/\/bangumi\/media\/md(\d+)/iu)?.[1] ?? url.searchParams.get("media_id") ?? void 0;
+    const episodeId = url.pathname.match(/\/bangumi\/play\/ep(\d+)/iu)?.[1] ?? url.searchParams.get("ep_id") ?? void 0;
+    const seasonId = url.pathname.match(/\/bangumi\/play\/ss(\d+)/iu)?.[1] ?? url.searchParams.get("season_id") ?? void 0;
+    return {
+      ...mediaId ? { mediaId: String(mediaId) } : {},
+      ...episodeId ? { episodeId: String(episodeId) } : {},
+      ...seasonId ? { seasonId: String(seasonId) } : {}
+    };
+  }
+  function uniqueByTitle(items) {
+    const seen = /* @__PURE__ */ new Set();
+    return items.filter((item) => {
+      const key = normalizeTitle(item.title ?? "");
+      if (!key || seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+  }
+
+  // src/recognizers/page-context.js
+  var MAX_TITLE_CANDIDATES = 24;
+  var MENTION_PATTERNS = [
+    /《([^》\n]{2,80})》/gu,
+    /(?:番名|番剧名|作品名|动画名)[：:\s]*(?:是|叫|为)?\s*[「“"]([^」”"\n]{2,80})[」”"]/giu,
+    /(?:番名|番剧名|作品名|动画名)[：:\s]*(?:是|叫|为)?\s*([^\s，。！？,；;]{2,50})/giu,
+    /(?:这部|该部|本)(?:番|番剧|动画|作品)(?:就是|是|叫|名为)\s*[「“"]?([^」”"\n，。！？,；;]{2,50})/giu
+  ];
+  var GENERIC_MENTIONS = /* @__PURE__ */ new Set([
+    "动画",
+    "番剧",
+    "本作",
+    "作品",
+    "这部番",
+    "这个番"
+  ]);
+  var SCOUT_HOST_ID = "bangumi-scout-host";
+  var ZERO_WIDTH_PATTERN = /[\u200B-\u200D\u2060\uFEFF]/gu;
+  var REPLY_PREFIX_PATTERN = /^(?:回复\s*@[^\s:：@]{1,40}(?:\s*[:：]|\s+))+/u;
+  var BRACKET_EMOJI_PATTERN = /\[[^\[\]\n]{1,20}\]/gu;
+  var COMMENT_FLUFF_PATTERN = /^(?:打卡|前排|第一|第二|第三|沙发|板凳|地板|来了|来啦|签到|蹲|蹲一个|mark|插眼|好耶|awsl|yyds|nb|6+|233+|w+|哈+|呵+|嘿+|嘻+|草+|笑死|确实|赞|顶|up加油|支持|求更|催更|催更了|占楼|火前留名|留名|到此一游|先赞后看|三连|已三连|一键三连|冲|冲冲冲|泪目|好家伙|离谱|绝了|爱了|爱了爱了|期待|期待期待|完结撒花|撒花)$/iu;
+  var PAGE_TEXT_BOILERPLATE_EXACT = /* @__PURE__ */ new Set([
+    "回复",
+    "点赞",
+    "赞",
+    "踩",
+    "举报",
+    "展开",
+    "收起",
+    "展开更多",
+    "展开更多回复",
+    "查看更多回复",
+    "查看全部",
+    "收起回复",
+    "置顶",
+    "热评",
+    "按热度",
+    "按时间",
+    "最热",
+    "最新",
+    "评论",
+    "全部评论",
+    "UP主觉得很赞",
+    "弹幕",
+    "投币",
+    "收藏",
+    "转发",
+    "分享",
+    "关注",
+    "已关注",
+    "取消关注",
+    "充电",
+    "笔记",
+    "听视频",
+    "稍后再看",
+    "相关推荐",
+    "接下来播放",
+    "自动连播",
+    "弹幕列表",
+    "选集",
+    "正片",
+    "预告",
+    "发一条友善的评论",
+    "发一条友善的弹幕见证当下",
+    "发送",
+    "发布",
+    "登录",
+    "注册",
+    "立即登录",
+    "登录后查看更多评论",
+    "没有更多评论",
+    "到底啦",
+    "加载中",
+    "加载中…",
+    "加载中...",
+    "未经作者授权，禁止转载",
+    "更多",
+    "详情",
+    "简介"
+  ]);
+  var PAGE_TEXT_BOILERPLATE_PATTERNS = [
+    /^共\s*\d+\s*条回复$/u,
+    /^展开\s*\d+\s*条回复$/u,
+    /^回复\s*\d+$/u,
+    /^IP属地[：:].*$/iu,
+    /^刚刚$/u,
+    /^\d+\s*(?:秒|分钟|小时|天|周|个月|年)前$/u,
+    /^\d{2,4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/u,
+    /^\d{1,2}:\d{2}(?::\d{2})?$/u,
+    /^\d+(?:\.\d+)?\s*[万亿wWkK]?\+?$/u,
+    /^\d+(?:\.\d+)?\s*[万亿]?(?:次?播放|弹幕|点赞|投币|收藏|转发|评论|人正在看|追番|追剧|系列追番)$/u
+  ];
+  var LIGHT_DOM_COMMENT_SELECTORS = [
+    ".reply-item .reply-content",
+    ".comment-item .comment-content",
+    ".bb-comment .con",
+    "#comment .reply-content",
+    "[class*='short-review'] [class*='content']",
+    "[class*='review-item'] [class*='content']",
+    ".commentList .comment",
+    ".reply_content",
+    ".short-content"
+  ];
+  var MAIN_TEXT_CONTAINER_SELECTORS = [
+    "#mirror-vdcon",
+    ".left-container",
+    ".main-container",
+    "main",
+    "article"
+  ];
+  var SKIP_TEXT_TAGS = /* @__PURE__ */ new Set([
+    "SCRIPT",
+    "STYLE",
+    "NOSCRIPT",
+    "TEMPLATE",
+    "SVG",
+    "CANVAS",
+    "IFRAME",
+    "VIDEO",
+    "AUDIO",
+    "NAV",
+    "HEADER",
+    "FOOTER",
+    "ASIDE",
+    "BUTTON",
+    "INPUT",
+    "TEXTAREA",
+    "SELECT",
+    "OPTION",
+    "FORM",
+    "IMG"
+  ]);
+  var BLOCK_LEVEL_TAGS = /* @__PURE__ */ new Set([
+    "ADDRESS",
+    "ARTICLE",
+    "ASIDE",
+    "BLOCKQUOTE",
+    "BR",
+    "DD",
+    "DIV",
+    "DL",
+    "DT",
+    "FIELDSET",
+    "FIGCAPTION",
+    "FIGURE",
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "HR",
+    "LI",
+    "MAIN",
+    "OL",
+    "P",
+    "PRE",
+    "SECTION",
+    "TABLE",
+    "TR",
+    "UL",
+    "BILI-COMMENT-RENDERER",
+    "BILI-COMMENT-REPLY-RENDERER",
+    "BILI-COMMENT-THREAD-RENDERER",
+    "BILI-RICH-TEXT"
+  ]);
+  var NOISY_CONTAINER_IDS = /* @__PURE__ */ new Set(["reco_list", "danmukuBox", "biliMainHeader"]);
+  var NOISY_CONTAINER_CLASSES = /* @__PURE__ */ new Set([
+    "right-container",
+    "right-container-inner",
+    "recommend-list-v1",
+    "reco_list",
+    "danmaku-box",
+    "bpx-player-container",
+    "bili-header",
+    "video-toolbar-container",
+    "arc_toolbar_report",
+    "ad-report"
+  ]);
+  var NOISY_CONTAINER_SELECTOR = [
+    ".right-container",
+    ".right-container-inner",
+    ".recommend-list-v1",
+    ".reco_list",
+    "#reco_list",
+    "#danmukuBox",
+    ".danmaku-box",
+    ".bpx-player-container",
+    ".bili-header",
+    "#biliMainHeader",
+    ".video-toolbar-container",
+    ".arc_toolbar_report",
+    ".ad-report",
+    "[class*='recommend']",
+    "[class*='toolbar']"
+  ].join(",");
+  var BILIBILI_COMMENT_ROOT_IDS = /* @__PURE__ */ new Set(["commentapp", "comment-module", "comment"]);
+  function sliceByCodePoints(text, maxChars, options = {}) {
+    const value = String(text ?? "");
+    const limit = Math.max(0, Math.round(Number(maxChars) || 0));
+    if (!value || limit <= 0) {
+      return "";
+    }
+    const chars = [...value];
+    if (chars.length <= limit) {
+      return value;
+    }
+    if (options.ellipsis) {
+      if (limit === 1) {
+        return "…";
+      }
+      return `${chars.slice(0, limit - 1).join("").trimEnd()}…`;
+    }
+    return chars.slice(0, limit).join("");
+  }
+  function getTagName(node) {
+    return typeof node?.tagName === "string" ? node.tagName.toUpperCase() : "";
+  }
+  function getChildList(node) {
+    if (!node) {
+      return [];
+    }
+    if (node.childNodes && node.childNodes.length > 0) {
+      return Array.from(node.childNodes);
+    }
+    if (node.children && node.children.length > 0) {
+      return Array.from(node.children);
+    }
+    return [];
+  }
+  function isHiddenOrScoutNode(node) {
+    if (!node || typeof node !== "object") {
+      return true;
+    }
+    if (node.id === SCOUT_HOST_ID) {
+      return true;
+    }
+    if (node.hidden === true) {
+      return true;
+    }
+    if (typeof node.getAttribute === "function") {
+      const hiddenAttr = node.getAttribute("hidden");
+      if (hiddenAttr !== null && hiddenAttr !== void 0) {
+        return true;
+      }
+      if (node.getAttribute("aria-hidden") === "true") {
+        return true;
+      }
+    }
+    return false;
+  }
+  function isInsideScoutHost(node) {
+    let current = node;
+    let guard = 0;
+    while (current && guard < 120) {
+      if (current.id === SCOUT_HOST_ID) {
+        return true;
+      }
+      current = current.parentElement ?? current.parentNode ?? current.host ?? null;
+      guard += 1;
+    }
+    return false;
+  }
+  function isNoisyContainer(node) {
+    if (!node || node.nodeType !== 1) {
+      return false;
+    }
+    if (typeof node.id === "string" && NOISY_CONTAINER_IDS.has(node.id)) {
+      return true;
+    }
+    const classText = typeof node.className === "string" ? node.className : "";
+    if (classText) {
+      const tokens = classText.split(/\s+/u).filter(Boolean);
+      for (const token of tokens) {
+        const lower = token.toLowerCase();
+        if (NOISY_CONTAINER_CLASSES.has(token) || lower.includes("recommend") || lower.includes("toolbar")) {
+          return true;
+        }
+      }
+    }
+    if (typeof node.matches === "function") {
+      try {
+        return Boolean(node.matches(NOISY_CONTAINER_SELECTOR));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+  function dedupeKey(text) {
+    return normalizeTitle(text) || String(text ?? "").toLocaleLowerCase();
+  }
+  function hasSubstantiveChars(text, minCount = 2) {
+    const substantive = String(text ?? "").replace(/[\p{P}\p{S}\p{Z}\d_]+/gu, "");
+    return [...substantive].length >= minCount;
+  }
+  function cleanCommentText(rawText, maxLength = 240) {
+    const collapsed = String(rawText ?? "").replace(ZERO_WIDTH_PATTERN, "").replace(/\s+/gu, " ").trim().replace(REPLY_PREFIX_PATTERN, "").trim();
+    if (!collapsed) {
+      return "";
+    }
+    const withoutEmoji = collapsed.replace(BRACKET_EMOJI_PATTERN, " ").replace(/\s+/gu, " ").trim();
+    if (!withoutEmoji) {
+      return "";
+    }
+    const compactProbe = withoutEmoji.replace(/[!！?？。，,、.~～…]+$/gu, "").trim();
+    if (!compactProbe || COMMENT_FLUFF_PATTERN.test(compactProbe)) {
+      return "";
+    }
+    if (!hasSubstantiveChars(compactProbe, 2)) {
+      return "";
+    }
+    return sliceByCodePoints(collapsed, maxLength, { ellipsis: true });
+  }
+  function isBoilerplatePageLine(line) {
+    if (PAGE_TEXT_BOILERPLATE_EXACT.has(line)) {
+      return true;
+    }
+    for (const pattern of PAGE_TEXT_BOILERPLATE_PATTERNS) {
+      if (pattern.test(line)) {
+        return true;
+      }
+    }
+    return !hasSubstantiveChars(line, 2);
+  }
+  function cleanPageText(rawText, maxChars = 2e3) {
+    const budget = Math.max(0, Math.round(Number(maxChars) || 0));
+    if (budget <= 0) {
+      return "";
+    }
+    const normalized = String(rawText ?? "").replace(/\r\n?/gu, "\n").replace(ZERO_WIDTH_PATTERN, "");
+    const seen = /* @__PURE__ */ new Set();
+    const lines = [];
+    for (const rawLine of normalized.split("\n")) {
+      const line = rawLine.replace(/[ \t\f\v]+/gu, " ").trim();
+      if (!line || isBoilerplatePageLine(line)) {
+        continue;
+      }
+      const key = dedupeKey(line);
+      if (!key || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      lines.push(line);
+    }
+    if (lines.length === 0) {
+      return "";
+    }
+    return sliceByCodePoints(lines.join("\n"), budget, { ellipsis: true });
+  }
+  function extractRichText(element2) {
+    if (!element2 || isHiddenOrScoutNode(element2)) {
+      return "";
+    }
+    const root = element2.shadowRoot?.querySelector?.("#contents") ?? element2.shadowRoot ?? element2;
+    const parts = [];
+    const visited = /* @__PURE__ */ new WeakSet();
+    const walk = (node) => {
+      if (!node || typeof node !== "object") {
+        return;
+      }
+      if (node.nodeType === 3) {
+        if (node.nodeValue) {
+          parts.push(node.nodeValue);
+        }
+        return;
+      }
+      if (visited.has(node)) {
+        return;
+      }
+      visited.add(node);
+      if (node.nodeType === 1) {
+        if (isHiddenOrScoutNode(node)) {
+          return;
+        }
+        const tag = getTagName(node);
+        if (tag === "BR") {
+          parts.push(" ");
+          return;
+        }
+        if (SKIP_TEXT_TAGS.has(tag)) {
+          return;
+        }
+      }
+      if (node.shadowRoot) {
+        walk(node.shadowRoot);
+      }
+      for (const child of getChildList(node)) {
+        walk(child);
+      }
+    };
+    walk(root);
+    if (parts.length === 0 && typeof root.textContent === "string") {
+      return root.textContent;
+    }
+    return parts.join("");
+  }
+  function findDirectBilibiliRichText(renderer, visitedRichTexts) {
+    const queue = [];
+    if (renderer.shadowRoot) {
+      queue.push(renderer.shadowRoot);
+    }
+    queue.push(...getChildList(renderer));
+    const seen = new WeakSet([renderer]);
+    while (queue.length > 0) {
+      const node = queue.shift();
+      if (!node || typeof node !== "object" || seen.has(node)) {
+        continue;
+      }
+      seen.add(node);
+      if (node.nodeType === 1) {
+        if (isHiddenOrScoutNode(node)) {
+          continue;
+        }
+        const tag = getTagName(node);
+        if (tag === "BILI-COMMENT-REPLIES-RENDERER" || tag === "BILI-COMMENT-REPLY-RENDERER" || tag === "BILI-COMMENT-RENDERER") {
+          continue;
+        }
+        if (tag === "BILI-RICH-TEXT" && !visitedRichTexts.has(node)) {
+          visitedRichTexts.add(node);
+          return node;
+        }
+        if (SKIP_TEXT_TAGS.has(tag)) {
+          continue;
+        }
+      }
+      if (node.shadowRoot) {
+        queue.push(node.shadowRoot);
+      }
+      for (const child of getChildList(node)) {
+        queue.push(child);
+      }
+    }
+    return null;
+  }
+  function isBilibiliCommentRoot(node) {
+    if (!node || node.nodeType !== 1) {
+      return false;
+    }
+    return getTagName(node) === "BILI-COMMENTS" || BILIBILI_COMMENT_ROOT_IDS.has(node.id);
+  }
+  function collectBilibiliShadowComments(root = typeof document !== "undefined" ? document : null, limit = 40) {
+    const cap = Math.max(0, Math.round(Number(limit) || 0));
+    if (!root || cap <= 0 || isInsideScoutHost(root)) {
+      return [];
+    }
+    const containers = [];
+    const seenContainers = /* @__PURE__ */ new WeakSet();
+    const findVisited = /* @__PURE__ */ new WeakSet();
+    const pushContainer = (node) => {
+      if (!node || typeof node !== "object" || seenContainers.has(node) || isHiddenOrScoutNode(node)) {
+        return;
+      }
+      seenContainers.add(node);
+      containers.push(node);
+    };
+    const locateContainers = (node) => {
+      if (!node || typeof node !== "object" || findVisited.has(node)) {
+        return;
+      }
+      findVisited.add(node);
+      if (node.nodeType === 1) {
+        if (isHiddenOrScoutNode(node) || SKIP_TEXT_TAGS.has(getTagName(node))) {
+          return;
+        }
+        if (isBilibiliCommentRoot(node)) {
+          pushContainer(node);
+          return;
+        }
+      }
+      if (node.shadowRoot) {
+        locateContainers(node.shadowRoot);
+      }
+      for (const child of getChildList(node)) {
+        locateContainers(child);
+      }
+    };
+    if (isBilibiliCommentRoot(root)) {
+      pushContainer(root);
+    } else {
+      if (typeof root.querySelectorAll === "function") {
+        for (const el of root.querySelectorAll("bili-comments, #commentapp, #comment-module, #comment")) {
+          if (!isInsideScoutHost(el)) {
+            pushContainer(el);
+          }
+        }
+      }
+      if (containers.length === 0) {
+        locateContainers(root);
+      }
+    }
+    if (containers.length === 0) {
+      return [];
+    }
+    const primary = [];
+    const replies = [];
+    const visited = /* @__PURE__ */ new WeakSet();
+    const visitedRichTexts = /* @__PURE__ */ new WeakSet();
+    const maxRawCollect = cap * 3;
+    const walk = (node, inReply) => {
+      if (!node || typeof node !== "object" || visited.has(node)) {
+        return;
+      }
+      if (primary.length >= cap && replies.length >= cap) {
+        return;
+      }
+      if (primary.length + replies.length >= maxRawCollect) {
+        return;
+      }
+      visited.add(node);
+      let nextInReply = inReply;
+      if (node.nodeType === 1) {
+        if (isHiddenOrScoutNode(node) || SKIP_TEXT_TAGS.has(getTagName(node))) {
+          return;
+        }
+        const tag = getTagName(node);
+        if (tag === "BILI-COMMENT-REPLY-RENDERER" || tag === "BILI-COMMENT-REPLIES-RENDERER") {
+          nextInReply = true;
+        }
+        if (tag === "BILI-COMMENT-RENDERER" || tag === "BILI-COMMENT-REPLY-RENDERER") {
+          const richText = findDirectBilibiliRichText(node, visitedRichTexts);
+          if (richText) {
+            const cleaned = cleanCommentText(extractRichText(richText), 240);
+            if (cleaned) {
+              if (nextInReply) {
+                if ([...cleaned].length >= 6) {
+                  replies.push(cleaned);
+                }
+              } else {
+                primary.push(cleaned);
+              }
+            }
+          }
+        }
+      }
+      if (node.shadowRoot) {
+        walk(node.shadowRoot, nextInReply);
+      }
+      for (const child of getChildList(node)) {
+        walk(child, nextInReply);
+      }
+    };
+    for (const container of containers) {
+      walk(container, false);
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const output = [];
+    for (const entry of [...primary, ...replies]) {
+      const key = dedupeKey(entry);
+      if (!key || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      output.push(entry);
+      if (output.length >= cap) {
+        break;
+      }
+    }
+    return output;
+  }
+  function collectLightDomComments(root, limit) {
+    if (!root || typeof root.querySelectorAll !== "function" || limit <= 0) {
+      return [];
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const output = [];
+    for (const element2 of root.querySelectorAll(LIGHT_DOM_COMMENT_SELECTORS.join(","))) {
+      if (isInsideScoutHost(element2) || isHiddenOrScoutNode(element2)) {
+        continue;
+      }
+      const cleaned = cleanCommentText(textOf(element2), 240);
+      const key = dedupeKey(cleaned);
+      if (!cleaned || !key || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      output.push(cleaned);
+      if (output.length >= limit) {
+        break;
+      }
+    }
+    return output;
+  }
+  function collectLivePageComments({
+    root = typeof document !== "undefined" ? document : null,
+    limit = 40
+  } = {}) {
+    const cap = Math.max(0, Math.round(Number(limit) || 0));
+    if (!root || cap <= 0) {
+      return [];
+    }
+    const merged = [
+      ...collectBilibiliShadowComments(root, cap),
+      ...collectLightDomComments(root, cap)
+    ];
+    const seen = /* @__PURE__ */ new Set();
+    const output = [];
+    for (const comment of merged) {
+      const key = dedupeKey(comment);
+      if (!comment || !key || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      output.push(comment);
+      if (output.length >= cap) {
+        break;
+      }
+    }
+    return output;
+  }
+  function resolveMainTextRoot(explicitRoot) {
+    if (explicitRoot) {
+      return explicitRoot;
+    }
+    if (typeof document === "undefined") {
+      return null;
+    }
+    for (const selector of MAIN_TEXT_CONTAINER_SELECTORS) {
+      const matched = document.querySelector(selector);
+      if (matched && !isInsideScoutHost(matched)) {
+        return matched;
+      }
+    }
+    return document.body ?? null;
+  }
+  function collectCleanedPageText(maxChars = 2e3, root = null) {
+    const budget = Math.max(0, Math.round(Number(maxChars) || 0));
+    if (budget <= 0) {
+      return "";
+    }
+    const target = resolveMainTextRoot(root);
+    if (!target || isInsideScoutHost(target)) {
+      return "";
+    }
+    const rawLimit = Math.max(budget * 3, 1800);
+    const chunks = [];
+    let rawLength = 0;
+    const visited = /* @__PURE__ */ new WeakSet();
+    const pushChunk = (value) => {
+      if (!value || rawLength >= rawLimit) {
+        return;
+      }
+      chunks.push(value);
+      rawLength += value.length;
+    };
+    const walk = (node) => {
+      if (!node || typeof node !== "object" || rawLength >= rawLimit) {
+        return;
+      }
+      if (node.nodeType === 3) {
+        pushChunk(node.nodeValue ?? "");
+        return;
+      }
+      if (visited.has(node)) {
+        return;
+      }
+      visited.add(node);
+      let isBlock = false;
+      if (node.nodeType === 1) {
+        if (isHiddenOrScoutNode(node) || isNoisyContainer(node)) {
+          return;
+        }
+        const tag = getTagName(node);
+        if (tag === "BR") {
+          pushChunk("\n");
+          return;
+        }
+        if (SKIP_TEXT_TAGS.has(tag)) {
+          return;
+        }
+        isBlock = BLOCK_LEVEL_TAGS.has(tag);
+        if (isBlock) {
+          pushChunk("\n");
+        }
+      }
+      if (node.shadowRoot) {
+        walk(node.shadowRoot);
+      }
+      for (const child of getChildList(node)) {
+        walk(child);
+        if (rawLength >= rawLimit) {
+          break;
+        }
+      }
+      if (isBlock) {
+        pushChunk("\n");
+      }
+    };
+    walk(target);
+    return cleanPageText(chunks.join(""), budget);
+  }
+  function textOf(element2) {
+    return element2?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+  }
+  function metaContent(...selectors) {
+    for (const selector of selectors) {
+      const element2 = document.querySelector(selector);
+      const content = element2?.getAttribute("content")?.trim();
+      if (content) {
+        return content;
+      }
+    }
+    return "";
+  }
+  function collectJsonLdValues() {
+    const titles = [];
+    const names = /* @__PURE__ */ new Set();
+    for (const script of document.querySelectorAll(
+      'script[type="application/ld+json"]'
+    )) {
+      try {
+        const parsed = JSON.parse(script.textContent ?? "");
+        const queue = Array.isArray(parsed) ? [...parsed] : Array.isArray(parsed?.["@graph"]) ? [...parsed["@graph"]] : [parsed];
+        for (const node of queue) {
+          if (!node || typeof node !== "object") {
+            continue;
+          }
+          const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
+          if (!types.some(
+            (type) => /^(?:TVSeries|TVSeason|CreativeWork|Movie|VideoObject)$/u.test(
+              String(type ?? "")
+            )
+          )) {
+            continue;
+          }
+          for (const value of [
+            node.name,
+            node.alternateName,
+            ...Array.isArray(node.alternateName) ? node.alternateName : []
+          ]) {
+            if (typeof value === "string") {
+              const cleaned = cleanDisplayTitle(value);
+              if (cleaned && !names.has(cleaned)) {
+                names.add(cleaned);
+                titles.push(cleaned);
+              }
+            }
+          }
+        }
+      } catch {
+      }
+    }
+    return titles.slice(0, 8);
+  }
+  function collectHeadingTitles() {
+    return [...document.querySelectorAll("h1")].map((element2) => cleanDisplayTitle(textOf(element2))).filter(Boolean).slice(0, 4);
+  }
+  function collectSiteTitleSelectors() {
+    const selectors = [
+      ".media-title",
+      ".bangumi-title",
+      "[class*='media-title']",
+      "[class*='bangumi-title']",
+      "[class*='season-title']"
+    ];
+    return [...new Set(selectors)].flatMap((selector) => [...document.querySelectorAll(selector)]).map((element2) => cleanDisplayTitle(textOf(element2))).filter(Boolean).slice(0, 8);
+  }
+  function collectBreadcrumbText() {
+    const element2 = document.querySelector("[class*='breadcrumb']") ?? document.querySelector("nav[aria-label*='breadcrumb' i]");
+    return textOf(element2).slice(0, 300);
+  }
+  function collectPageExcerpt(maxChars) {
+    const main = document.querySelector("main") ?? document.querySelector("article") ?? document.body;
+    return textOf(main).slice(0, maxChars);
+  }
+  function collectTextBlocks(selectors, options = {}) {
+    const minLength = options.minLength ?? 4;
+    const maxLength = options.maxLength ?? 800;
+    const limit = options.limit ?? 20;
+    const seen = /* @__PURE__ */ new Set();
+    const blocks = [];
+    for (const element2 of document.querySelectorAll(selectors.join(","))) {
+      const text = textOf(element2).slice(0, maxLength);
+      const key = normalizeTitle(text);
+      if (text.length < minLength || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      blocks.push(text);
+      if (blocks.length >= limit) {
+        break;
+      }
+    }
+    return blocks;
+  }
+  function collectDocumentDescription() {
+    return metaContent(
+      'meta[name="description"]',
+      'meta[property="og:description"]',
+      'meta[name="twitter:description"]',
+      '[itemprop="description"]'
+    );
+  }
+  function collectSummary() {
+    const siteSummary = collectTextBlocks(
+      [
+        "#v_desc",
+        ".desc-info-text",
+        ".basic-desc-info",
+        ".video-desc",
+        ".media-summary",
+        ".bangumi-summary",
+        ".summary-content",
+        "[class*='media-intro']",
+        "[class*='bangumi-intro']"
+      ],
+      { minLength: 8, maxLength: 1600, limit: 4 }
+    );
+    const description = collectDocumentDescription();
+    return [...new Set([...siteSummary, description].filter(Boolean))].join("\n").slice(0, 2400);
+  }
+  function collectComments() {
+    return collectLivePageComments({ limit: 24 });
+  }
+  function extractTitleMentions(texts) {
+    const seen = /* @__PURE__ */ new Set();
+    const mentions = [];
+    for (const text of texts ?? []) {
+      const value = String(text ?? "");
+      for (const pattern of MENTION_PATTERNS) {
+        pattern.lastIndex = 0;
+        for (const match of value.matchAll(pattern)) {
+          const title = cleanDisplayTitle(match[1]).replace(
+            /^[《「“"']+|[》」”"']+$/gu,
+            ""
+          );
+          const key = normalizeTitle(title);
+          if (title.length < 2 || title.length > 80 || key.length < 2 || GENERIC_MENTIONS.has(title) || seen.has(key)) {
+            continue;
+          }
+          seen.add(key);
+          mentions.push(title);
+        }
+      }
+    }
+    return mentions.slice(0, 16);
+  }
+  function isBilibiliHost(hostname) {
+    const host = String(hostname ?? "").toLocaleLowerCase();
+    return host === "bilibili.com" || host.endsWith(".bilibili.com");
+  }
+  function numericId(value) {
+    const id = String(value ?? "").trim();
+    return /^\d+$/u.test(id) ? id : null;
+  }
+  function cookieUserId(cookie) {
+    return String(cookie ?? "").match(/(?:^|;\s*)DedeUserID=(\d+)(?:;|$)/u)?.[1] ?? null;
+  }
+  function stateUserId(state) {
+    return [
+      state?.mid,
+      state?.user?.mid,
+      state?.userInfo?.mid,
+      state?.profile?.mid,
+      state?.space?.mid
+    ].map(numericId).find(Boolean) ?? null;
+  }
+  function extractBilibiliFollowUid(input, options = {}) {
+    let url;
+    try {
+      url = new URL(
+        typeof input === "string" ? input : String(input?.url ?? globalThis.location?.href ?? ""),
+        "https://www.bilibili.com"
+      );
+    } catch {
+      return null;
+    }
+    if (!isBilibiliHost(url.hostname)) {
+      return null;
+    }
+    const pathUid = url.pathname.match(/^\/(\d+)\/bangumi(?:\/|$)/u)?.[1];
+    if (pathUid) {
+      return pathUid;
+    }
+    if (!/^\/bangumi\/mine\/(?:follow|bangumi)(?:\/|$)/u.test(url.pathname)) {
+      return null;
+    }
+    return cookieUserId(
+      options.cookie ?? (typeof document === "undefined" ? "" : document.cookie)
+    ) ?? stateUserId(
+      options.initialState ?? (typeof globalThis === "undefined" ? null : globalThis.__INITIAL_STATE__)
+    );
+  }
+  function detectPageKind(url) {
+    if (isBilibiliHost(url.hostname)) {
+      if (/^\/(?:\d+\/bangumi|bangumi\/mine\/(?:follow|bangumi))(?:\/|$)/iu.test(
+        url.pathname
+      )) {
+        return "bilibili-follow";
+      }
+      if (/\/bangumi\/media\/md\d+/iu.test(url.pathname)) {
+        return "bilibili-media";
+      }
+      if (/\/bangumi\/play\/(?:ep|ss)\d+/iu.test(url.pathname)) {
+        return "bilibili-play";
+      }
+    }
+    return "generic";
+  }
+  function createPageContext(options = {}) {
+    const url = new URL(location.href);
+    const maxExcerptChars = options.maxExcerptChars ?? 6e3;
+    const summary = collectSummary();
+    const comments = collectComments();
+    const summaryMentions = extractTitleMentions([summary]);
+    const commentMentions = extractTitleMentions(comments);
+    return {
+      url: location.href,
+      host: url.hostname,
+      path: url.pathname,
+      pageKind: detectPageKind(url),
+      documentTitle: cleanDisplayTitle(document.title),
+      openGraphTitle: cleanDisplayTitle(
+        metaContent(
+          'meta[property="og:title"]',
+          'meta[name="twitter:title"]',
+          "title"
+        )
+      ),
+      headings: collectHeadingTitles(),
+      siteTitles: collectSiteTitleSelectors(),
+      jsonLdTitles: collectJsonLdValues(),
+      breadcrumb: collectBreadcrumbText(),
+      excerpt: collectPageExcerpt(maxExcerptChars),
+      summary,
+      comments,
+      summaryMentions,
+      commentMentions,
+      titleMentions: [.../* @__PURE__ */ new Set([...summaryMentions, ...commentMentions])],
+      bilibiliIds: extractBilibiliIds(location.href),
+      bilibiliFollowUid: extractBilibiliFollowUid(location.href)
+    };
+  }
+  function extractTitleCandidates(context) {
+    const sources = [
+      {
+        titles: context.jsonLdTitles,
+        source: "regex:json-ld",
+        confidence: 0.97
+      },
+      {
+        titles: context.siteTitles,
+        source: "regex:site-title",
+        confidence: 0.93
+      },
+      {
+        titles: [context.openGraphTitle],
+        source: "regex:open-graph",
+        confidence: 0.86
+      },
+      {
+        titles: context.headings,
+        source: "regex:heading",
+        confidence: 0.82
+      },
+      {
+        titles: [context.documentTitle],
+        source: "regex:document-title",
+        confidence: 0.74
+      },
+      {
+        titles: context.summaryMentions,
+        source: "regex:summary-mention",
+        confidence: 0.7
+      },
+      {
+        titles: context.commentMentions,
+        source: "regex:comment-mention",
+        confidence: 0.6
+      },
+      {
+        titles: [...new Set(context.titleMentions)].filter(
+          (title) => !context.summaryMentions.includes(title) && !context.commentMentions.includes(title)
+        ),
+        source: "regex:page-mention",
+        confidence: 0.64
+      },
+      {
+        titles: [context.breadcrumb],
+        source: "regex:breadcrumb",
+        confidence: 0.58
+      },
+      {
+        titles: context.siteTitles.length ? [] : context.headings.length ? [] : [context.documentTitle],
+        source: "regex:fallback",
+        confidence: 0.5
+      }
+    ];
+    const candidates = [];
+    for (const source of sources) {
+      for (const rawTitle of source.titles) {
+        extractTitleVariants(rawTitle).forEach((title, variantIndex) => {
+          candidates.push({
+            title,
+            source: source.source,
+            rawTitle,
+            confidence: Math.max(0.35, source.confidence - variantIndex * 0.07)
+          });
+        });
+      }
+    }
+    return uniqueByTitle(candidates).sort((left, right) => right.confidence - left.confidence).slice(0, MAX_TITLE_CANDIDATES);
+  }
+  function collectBilibiliCards(limit = 100) {
+    const cards = /* @__PURE__ */ new Map();
+    const links = document.querySelectorAll(
+      'a[href*="/bangumi/media/md"], a[href*="bangumi/media/md"]'
+    );
+    for (const link of links) {
+      const match = link.getAttribute("href")?.match(/\/bangumi\/media\/md(\d+)/iu);
+      const mediaId = match?.[1];
+      if (!mediaId) {
+        continue;
+      }
+      const container = link.closest(
+        "li, article, [class*='card'], [class*='item'], [class*='cover']"
+      );
+      const titleNode = container?.querySelector(
+        "h1, h2, h3, h4, [class*='title'], [title]"
+      );
+      const imageAlt = container?.querySelector("img[alt]")?.getAttribute("alt");
+      const image = container?.querySelector("img");
+      const title = cleanDisplayTitle(
+        textOf(titleNode) || link.getAttribute("title") || imageAlt || textOf(link)
+      ) || `Bilibili media ${mediaId}`;
+      const existing = cards.get(mediaId);
+      if (!existing || existing.title.startsWith("Bilibili media")) {
+        cards.set(mediaId, {
+          mediaId,
+          title,
+          coverUrl: image?.currentSrc || image?.getAttribute("src") || image?.getAttribute("data-src") || null,
+          source: "bilibili-dom"
+        });
+      }
+      if (cards.size >= limit) {
+        break;
+      }
+    }
+    return [...cards.values()];
+  }
+
   // src/core/watching.js
   var WATCH_MODES = {
     ARCHIVED: "archived",
@@ -1731,6 +2920,12 @@ query ($id: Int, $idMal: Int) {
   }
 
   // src/core/review-ai.js
+  var MIN_AI_REVIEW_PAGE_CONTEXT_CHARS = 200;
+  var MAX_AI_REVIEW_PAGE_CONTEXT_CHARS = 12e3;
+  var DEFAULT_AI_REVIEW_PAGE_CONTEXT_CHARS = 2e3;
+  var MAX_AI_REVIEW_COMMENTS = 40;
+  var COMMENT_BUDGET_SHARE_WHEN_COMBINED = 0.6;
+  var MIN_TRUNCATED_COMMENT_CHARS = 18;
   var REVIEW_AI_MODES = Object.freeze({
     SUGGEST: "suggest",
     POLISH: "polish"
@@ -1809,6 +3004,7 @@ query ($id: Int, $idMal: Int) {
     "{staff}",
     "{tags}",
     "{comments}",
+    "{pageText}",
     "{draft}",
     "{tweak}",
     "{style}",
@@ -1828,6 +3024,8 @@ query ($id: Int, $idMal: Int) {
     suggestionCount: 3,
     includeLexicon: true,
     includePageComments: true,
+    includePageText: false,
+    maxPageContextChars: DEFAULT_AI_REVIEW_PAGE_CONTEXT_CHARS,
     avoidSpoilers: true,
     extraInstruction: "",
     systemPrompt: "",
@@ -1859,6 +3057,105 @@ query ($id: Int, $idMal: Int) {
     }
     return Math.min(5, Math.max(2, Math.round(number)));
   }
+  function clampPageContextChars(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) {
+      return DEFAULT_AI_REVIEW_PAGE_CONTEXT_CHARS;
+    }
+    return Math.min(
+      MAX_AI_REVIEW_PAGE_CONTEXT_CHARS,
+      Math.max(MIN_AI_REVIEW_PAGE_CONTEXT_CHARS, Math.round(number))
+    );
+  }
+  function codePointLength(value) {
+    return [...String(value ?? "")].length;
+  }
+  function contextDedupeKey(value) {
+    const text = String(value ?? "").trim();
+    return normalizeTitle(text) || text.toLocaleLowerCase();
+  }
+  function packCommentsToBudget(rawComments, budget, maxCount = MAX_AI_REVIEW_COMMENTS) {
+    if (budget <= 0 || maxCount <= 0) {
+      return { comments: [], chars: 0 };
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const comments = [];
+    let usedChars = 0;
+    for (const raw of Array.isArray(rawComments) ? rawComments : []) {
+      const cleaned = cleanCommentText(raw, 240);
+      const key = contextDedupeKey(cleaned);
+      if (!cleaned || !key || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const length = codePointLength(cleaned);
+      if (usedChars + length <= budget) {
+        comments.push(cleaned);
+        usedChars += length;
+      } else {
+        const remaining = budget - usedChars;
+        if (remaining >= MIN_TRUNCATED_COMMENT_CHARS) {
+          const clipped = sliceByCodePoints(cleaned, remaining, { ellipsis: true });
+          if (clipped) {
+            comments.push(clipped);
+            usedChars += codePointLength(clipped);
+          }
+        }
+        break;
+      }
+      if (comments.length >= maxCount) {
+        break;
+      }
+    }
+    return { comments, chars: usedChars };
+  }
+  function deduplicatePageTextAgainstComments(cleanedPageText, comments, budget) {
+    if (!cleanedPageText || budget <= 0) {
+      return { pageText: "", chars: 0 };
+    }
+    const commentKeySet = /* @__PURE__ */ new Set();
+    const commentKeyList = [];
+    for (const comment of comments) {
+      const key = contextDedupeKey(comment.replace(/…$/u, ""));
+      if (key && !commentKeySet.has(key)) {
+        commentKeySet.add(key);
+        commentKeyList.push(key);
+      }
+    }
+    const keptLines = [];
+    for (const line of cleanedPageText.split("\n")) {
+      const key = contextDedupeKey(line);
+      if (!key) {
+        continue;
+      }
+      if (commentKeySet.has(key)) {
+        continue;
+      }
+      const overlapsComment = commentKeyList.some(
+        (commentKey) => key.length >= 8 && commentKey.includes(key) || commentKey.length >= 10 && key.includes(commentKey) && key.length <= commentKey.length + 24
+      );
+      if (overlapsComment) {
+        continue;
+      }
+      keptLines.push(line);
+    }
+    if (keptLines.length === 0) {
+      return { pageText: "", chars: 0 };
+    }
+    const pageText = sliceByCodePoints(keptLines.join("\n"), budget, { ellipsis: true });
+    return { pageText, chars: codePointLength(pageText) };
+  }
+  function summarizeReviewAiContext(snapshot) {
+    const commentCount = Array.isArray(snapshot?.comments) ? snapshot.comments.length : 0;
+    const commentChars = Number.isFinite(Number(snapshot?.commentChars)) ? Math.max(0, Math.round(Number(snapshot.commentChars))) : Array.isArray(snapshot?.comments) ? snapshot.comments.reduce((sum, entry) => sum + codePointLength(entry), 0) : 0;
+    const pageTextChars = Number.isFinite(Number(snapshot?.pageTextChars)) ? Math.max(0, Math.round(Number(snapshot.pageTextChars))) : codePointLength(snapshot?.pageText ?? "");
+    return {
+      commentCount,
+      commentChars,
+      pageTextChars,
+      totalChars: commentChars + pageTextChars
+    };
+  }
   function normalizeAiReviewConfig(value) {
     const input = value && typeof value === "object" ? value : {};
     const boolOrDefault = (key) => input[key] === void 0 ? DEFAULT_AI_REVIEW_CONFIG[key] : Boolean(input[key]);
@@ -1874,6 +3171,8 @@ query ($id: Int, $idMal: Int) {
       suggestionCount: clampSuggestionCount(input.suggestionCount),
       includeLexicon: boolOrDefault("includeLexicon"),
       includePageComments: boolOrDefault("includePageComments"),
+      includePageText: boolOrDefault("includePageText"),
+      maxPageContextChars: clampPageContextChars(input.maxPageContextChars),
       avoidSpoilers: boolOrDefault("avoidSpoilers"),
       extraInstruction: normalizePromptText2(input.extraInstruction, 400),
       systemPrompt: normalizePromptText2(input.systemPrompt, 1600),
@@ -1980,7 +3279,18 @@ query ($id: Int, $idMal: Int) {
       10,
       24
     );
-    const comments = uniqueTexts(options.comments, 10, 120);
+    const includePageComments = options.includePageComments === void 0 ? true : Boolean(options.includePageComments);
+    const includePageText = options.includePageText === void 0 ? Boolean(options.pageText) : Boolean(options.includePageText);
+    const maxPageContextChars = clampPageContextChars(options.maxPageContextChars);
+    const preCleanedPageText = includePageText ? cleanPageText(options.pageText ?? "", maxPageContextChars * 2) : "";
+    const commentBudget = !includePageComments ? 0 : preCleanedPageText ? Math.round(maxPageContextChars * COMMENT_BUDGET_SHARE_WHEN_COMBINED) : maxPageContextChars;
+    const packedComments = packCommentsToBudget(options.comments, commentBudget);
+    const pageTextBudget = includePageText ? Math.max(0, maxPageContextChars - packedComments.chars) : 0;
+    const packedPageText = deduplicatePageTextAgainstComments(
+      preCleanedPageText,
+      packedComments.comments,
+      pageTextBudget
+    );
     return {
       title,
       season,
@@ -2000,7 +3310,13 @@ query ($id: Int, $idMal: Int) {
       actors,
       staff,
       tags,
-      comments
+      comments: packedComments.comments,
+      pageText: packedPageText.pageText,
+      commentCount: packedComments.comments.length,
+      commentChars: packedComments.chars,
+      pageTextChars: packedPageText.chars,
+      pageContextChars: packedComments.chars + packedPageText.chars,
+      maxPageContextChars
     };
   }
   function renderTemplate(template, tokens) {
@@ -2043,6 +3359,12 @@ query ($id: Int, $idMal: Int) {
 ${snapshot.comments.map((comment) => `- ${comment}`).join("\n")}`
       );
     }
+    if (config.includePageText && snapshot.pageText) {
+      lines.push(
+        `页面正文与讨论摘录（已清洗，仅供把握语境，勿照搬）：
+${snapshot.pageText}`
+      );
+    }
     return lines;
   }
   function buildTemplateTokens(snapshot, config, extra = {}) {
@@ -2060,6 +3382,7 @@ ${snapshot.comments.map((comment) => `- ${comment}`).join("\n")}`
       staff: config.includeLexicon ? snapshot.staff.join("、") : "",
       tags: config.includeLexicon ? snapshot.tags.join("、") : "",
       comments: config.includePageComments && snapshot.comments.length > 0 ? snapshot.comments.join("；") : "",
+      pageText: config.includePageText && snapshot.pageText ? snapshot.pageText : "",
       draft: String(extra.draft ?? ""),
       tweak: String(extra.tweak ?? ""),
       style: `${styleOption.label}（${styleOption.guidance}）`,
@@ -2871,7 +4194,7 @@ ${POLISH_JSON_CONTRACT}`;
   }
 
   // src/recognizers/bangumi.js
-  var BANGUMI_USER_AGENT = "anime-index-userscript/0.8.1";
+  var BANGUMI_USER_AGENT = "anime-index-userscript/0.8.2";
   var BANGUMI_REQUEST_TIMEOUT_MS = 12e3;
   var EPISODE_PAGE_LIMIT = 100;
   var MAX_EPISODE_PAGES = 20;
@@ -3934,11 +5257,11 @@ ${POLISH_JSON_CONTRACT}`;
         if (!baseName) {
           continue;
         }
-        const dedupeKey = id !== null ? `id:${id}` : `name:${normalizeLexiconKey(baseName)}`;
-        if (seenCharKeys.has(dedupeKey)) {
+        const dedupeKey2 = id !== null ? `id:${id}` : `name:${normalizeLexiconKey(baseName)}`;
+        if (seenCharKeys.has(dedupeKey2)) {
           continue;
         }
-        seenCharKeys.add(dedupeKey);
+        seenCharKeys.add(dedupeKey2);
         const rawActors = Array.isArray(entry?.actors) ? entry.actors : [];
         const parsedActors = [];
         const seenEntryActors = /* @__PURE__ */ new Set();
@@ -4301,7 +5624,7 @@ ${POLISH_JSON_CONTRACT}`;
   var CACHE_LIMIT4 = 250;
   var DEFAULT_CACHE_AGE2 = 30 * 24 * 60 * 60 * 1e3;
   var SOFT_MEMORY_AGE = 10 * 60 * 1e3;
-  var BANGUMI_USER_AGENT2 = "anime-index-userscript/0.8.1";
+  var BANGUMI_USER_AGENT2 = "anime-index-userscript/0.8.2";
   function defaultRawGet3(key, fallback) {
     if (typeof GM_getValue === "function") {
       return GM_getValue(key, fallback);
@@ -4503,6 +5826,20 @@ ${POLISH_JSON_CONTRACT}`;
       data && typeof data === "object" && Array.isArray(data.suggestions) && data.suggestions.length > 0
     );
   }
+  function normalizeContextMeta(meta) {
+    if (!meta || typeof meta !== "object") {
+      return null;
+    }
+    const commentCount = Math.max(0, Math.round(Number(meta.commentCount) || 0));
+    const commentChars = Math.max(0, Math.round(Number(meta.commentChars) || 0));
+    const pageTextChars = Math.max(0, Math.round(Number(meta.pageTextChars) || 0));
+    return {
+      commentCount,
+      commentChars,
+      pageTextChars,
+      totalChars: commentChars + pageTextChars
+    };
+  }
   function buildReviewAiCacheKey(item, settings, snapshot) {
     const sites = item?.sites ?? item?.externalIds ?? {};
     const itemKey = sites.bangumi ? `bgm:${sites.bangumi}` : item?.id ? `id:${item.id}` : null;
@@ -4523,6 +5860,8 @@ ${POLISH_JSON_CONTRACT}`;
         suggestionCount: config.suggestionCount,
         includeLexicon: config.includeLexicon,
         includePageComments: config.includePageComments,
+        includePageText: config.includePageText,
+        maxPageContextChars: config.maxPageContextChars,
         avoidSpoilers: config.avoidSpoilers,
         extraInstruction: config.extraInstruction,
         systemPrompt: config.systemPrompt,
@@ -4559,17 +5898,22 @@ ${POLISH_JSON_CONTRACT}`;
     }
     function readFreshEntry(key) {
       if (!key) {
-        return { hit: false, data: null, updatedAt: 0 };
+        return { hit: false, data: null, updatedAt: 0, contextMeta: null };
       }
       const entry = cache[key];
       if (!entry || typeof entry !== "object") {
-        return { hit: false, data: null, updatedAt: 0 };
+        return { hit: false, data: null, updatedAt: 0, contextMeta: null };
       }
       const updatedAt = Number(entry.updatedAt);
       if (!Number.isFinite(updatedAt) || now() - updatedAt >= cacheAge || !hasValidSuggestData(entry.data)) {
-        return { hit: false, data: null, updatedAt: 0 };
+        return { hit: false, data: null, updatedAt: 0, contextMeta: null };
       }
-      return { hit: true, data: entry.data, updatedAt };
+      return {
+        hit: true,
+        data: entry.data,
+        updatedAt,
+        contextMeta: normalizeContextMeta(entry.contextMeta)
+      };
     }
     function peekSuggestions(item, settings, snapshot) {
       const key = buildReviewAiCacheKey(item, settings, snapshot);
@@ -4579,7 +5923,8 @@ ${POLISH_JSON_CONTRACT}`;
         hit: fresh.hit,
         data: fresh.data,
         fromCache: fresh.hit,
-        updatedAt: fresh.updatedAt
+        updatedAt: fresh.updatedAt,
+        contextMeta: fresh.contextMeta
       };
     }
     async function resolveSuggestions(item, settings, snapshot, callOptions = {}) {
@@ -4592,24 +5937,27 @@ ${POLISH_JSON_CONTRACT}`;
             key,
             data: fresh.data,
             fromCache: true,
-            updatedAt: fresh.updatedAt
+            updatedAt: fresh.updatedAt,
+            contextMeta: fresh.contextMeta
           };
         }
         if (pending.has(key)) {
           return pending.get(key);
         }
       }
+      const contextMeta = summarizeReviewAiContext(snapshot);
       const request = Promise.resolve().then(() => suggestFetcher(settings, snapshot, callOptions)).then((data) => {
         const updatedAt = now();
         if (key && hasValidSuggestData(data)) {
-          cache[key] = { data, updatedAt };
+          cache[key] = { data, updatedAt, contextMeta };
           persistCache();
         }
         return {
           key,
           data,
           fromCache: false,
-          updatedAt
+          updatedAt,
+          contextMeta
         };
       }).finally(() => {
         if (key && pending.get(key) === request) {
@@ -4782,154 +6130,6 @@ ${POLISH_JSON_CONTRACT}`;
     return parseSeasonLabel(
       [item?.displayTitle, item?.title, ...item?.names ?? []].filter(Boolean).join(" ")
     ).label;
-  }
-
-  // src/core/title-normalize.js
-  var HTML_ENTITIES = {
-    "&amp;": "&",
-    "&apos;": "'",
-    "&#39;": "'",
-    "&quot;": '"',
-    "&lt;": "<",
-    "&gt;": ">",
-    "&nbsp;": " "
-  };
-  var SITE_SUFFIXES = [
-    /\s*[_|｜-]\s*番剧\s*[_|｜-]\s*bilibili\s*[_|｜-]\s*哔哩哔哩.*$/iu,
-    /\s*[_|｜-]\s*哔哩哔哩\s*[_|｜-]\s*bilibili.*$/iu,
-    /\s*[-_|｜]\s*(?:哔哩哔哩|bilibili|Bangumi|番组计划).*$/iu,
-    /\s*[-_|｜]\s*(?:在线观看|免费观看|动漫|动画|番剧).*$/iu
-  ];
-  var NOISE_PATTERNS = [
-    /[【[(（]\s*(?:独家|免费|高清|正版|完整版|在线观看|中文字幕|无修版)[^】\])）]*[】\])）]/giu,
-    /(?:免费)?(?:高清)?(?:完整版)?在线观看/giu,
-    /高清完整版/giu,
-    /更新至\s*(?:第\s*)?\d+\s*(?:集|话|話|期)/giu,
-    /全\s*\d+\s*(?:集|话|話)/giu
-  ];
-  var EPISODE_PATTERNS = [
-    /\s*(?:第\s*)?\d+\s*(?:集|话|話|期)\s*$/iu,
-    /\s*[-_ ]?S\d{1,2}E\d{1,3}\s*$/iu,
-    /\s*[-_ ]?EP?\s*\d{1,4}\s*$/iu
-  ];
-  var SEPARATORS = /\s+[-–—|｜]\s+|\s*[|｜]\s*/u;
-  var NOISE_ENTITY_TERM = "(?:[248]k|2160p|1080p|720p|480p|360p|uhd|fhd|hd|sd|bdrip|bd|dvdrip|dvd|web-?dl|webrip|hevc|avc|x264|x265|h264|h265|10bit|8bit|aac|flac|mp4|mkv|avi|hdr|sdr|60fps|120fps|超清|高清|标清|蓝光|原盘|高码|流畅|极速|臻彩|杜比|全集|合集|完结|已完结|连载中?|更新中|中字|中文字幕|双语|双语字幕|简中|繁中|简繁|内嵌|内封|外挂|无修版?|未删减版?|完整版|删减版|抢先版|国语|日语|粤语|配音|生肉|熟肉|官中|机翻|独家|免费|正版|在线观看|免费观看|第?(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期|季|部)|全(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期|季|部)|更新至(?:第)?(?:\\d+|[一二三四五六七八九十百]+)(?:集|话|話|期)|s\\d{1,2}e\\d{1,3}|ep?\\d{1,4})";
-  var NOISE_ENTITY_REGEX = new RegExp(`^(?:${NOISE_ENTITY_TERM})+$`, "iu");
-  function isNoiseEntity(token) {
-    const value = String(token ?? "").trim();
-    if (!value) {
-      return true;
-    }
-    return NOISE_ENTITY_REGEX.test(value);
-  }
-  function extractTitleEntities(rawTitle) {
-    const base = cleanDisplayTitle(rawTitle);
-    if (!base) {
-      return [];
-    }
-    const seen = /* @__PURE__ */ new Set();
-    const entities = [];
-    const tokens = base.replace(/[\p{P}\p{S}]+/gu, " ").split(/\s+/u);
-    for (const token of tokens) {
-      const cleaned = token.trim();
-      const key = normalizeTitle(cleaned);
-      if (!cleaned || key.length < 2 || isNoiseEntity(cleaned) || seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      entities.push(cleaned);
-    }
-    return entities;
-  }
-  function replaceHtmlEntities(value) {
-    return value.replace(
-      /&(?:amp|apos|quot|lt|gt|nbsp|#39);/giu,
-      (entity) => HTML_ENTITIES[entity.toLowerCase()] ?? entity
-    );
-  }
-  function cleanDisplayTitle(rawTitle) {
-    if (typeof rawTitle !== "string") {
-      return "";
-    }
-    let title = replaceHtmlEntities(rawTitle).normalize("NFKC").replace(/\u00a0/g, " ").replace(/[\u200b-\u200d\u2060\ufeff]/g, "").replace(/\s+/g, " ").trim();
-    for (const pattern of SITE_SUFFIXES) {
-      title = title.replace(pattern, "");
-    }
-    for (const pattern of NOISE_PATTERNS) {
-      title = title.replace(pattern, " ");
-    }
-    for (const pattern of EPISODE_PATTERNS) {
-      title = title.replace(pattern, "");
-    }
-    return title.replace(/\s+/g, " ").replace(/^[\s\-–—_:：|｜]+|[\s\-–—_:：|｜]+$/g, "").trim();
-  }
-  function normalizeTitle(rawTitle) {
-    return cleanDisplayTitle(rawTitle).toLocaleLowerCase().replace(/[\p{P}\s]+/gu, "").trim();
-  }
-  function extractTitleVariants(rawTitle, options = {}) {
-    const maxVariants = options.maxVariants ?? 12;
-    const base = cleanDisplayTitle(rawTitle);
-    if (!base) {
-      return [];
-    }
-    const variants = [];
-    const add = (value) => {
-      const cleaned = cleanDisplayTitle(value);
-      const key = normalizeTitle(cleaned);
-      if (cleaned && key && key.length >= 2 && !variants.some((item) => normalizeTitle(item) === key)) {
-        variants.push(cleaned);
-      }
-    };
-    add(base);
-    const bracketMatches = base.matchAll(/[【[(（]([^】\])）]{2,80})[】\])）]/gu);
-    for (const match of bracketMatches) {
-      add(match[1]);
-    }
-    const leadingBracketSuffix = base.match(
-      /^(?:[【[(（][^】\])）]{1,80}[】\])）]\s*)+(.+)$/u
-    );
-    if (leadingBracketSuffix?.[1]) {
-      add(leadingBracketSuffix[1]);
-    }
-    for (const part of base.split(SEPARATORS)) {
-      add(part);
-    }
-    const colonIndex = base.search(/[：:]/u);
-    if (colonIndex > 1) {
-      add(base.slice(0, colonIndex));
-    }
-    for (const entity of extractTitleEntities(base)) {
-      add(entity);
-    }
-    return variants.slice(0, maxVariants);
-  }
-  function extractBilibiliIds(input) {
-    const value = typeof input === "string" ? input : String(input?.url ?? "");
-    let url;
-    try {
-      url = new URL(value, "https://www.bilibili.com");
-    } catch {
-      return {};
-    }
-    const mediaId = url.pathname.match(/\/bangumi\/media\/md(\d+)/iu)?.[1] ?? url.searchParams.get("media_id") ?? void 0;
-    const episodeId = url.pathname.match(/\/bangumi\/play\/ep(\d+)/iu)?.[1] ?? url.searchParams.get("ep_id") ?? void 0;
-    const seasonId = url.pathname.match(/\/bangumi\/play\/ss(\d+)/iu)?.[1] ?? url.searchParams.get("season_id") ?? void 0;
-    return {
-      ...mediaId ? { mediaId: String(mediaId) } : {},
-      ...episodeId ? { episodeId: String(episodeId) } : {},
-      ...seasonId ? { seasonId: String(seasonId) } : {}
-    };
-  }
-  function uniqueByTitle(items) {
-    const seen = /* @__PURE__ */ new Set();
-    return items.filter((item) => {
-      const key = normalizeTitle(item.title ?? "");
-      if (!key || seen.has(key)) {
-        return false;
-      }
-      seen.add(key);
-      return true;
-    });
   }
 
   // src/core/record-jsonl.js
@@ -9361,381 +10561,6 @@ Source: Bilibili follow page in Tampermonkey`,
     }
   };
 
-  // src/recognizers/page-context.js
-  var MAX_TITLE_CANDIDATES = 24;
-  var MENTION_PATTERNS = [
-    /《([^》\n]{2,80})》/gu,
-    /(?:番名|番剧名|作品名|动画名)[：:\s]*(?:是|叫|为)?\s*[「“"]([^」”"\n]{2,80})[」”"]/giu,
-    /(?:番名|番剧名|作品名|动画名)[：:\s]*(?:是|叫|为)?\s*([^\s，。！？,；;]{2,50})/giu,
-    /(?:这部|该部|本)(?:番|番剧|动画|作品)(?:就是|是|叫|名为)\s*[「“"]?([^」”"\n，。！？,；;]{2,50})/giu
-  ];
-  var GENERIC_MENTIONS = /* @__PURE__ */ new Set([
-    "动画",
-    "番剧",
-    "本作",
-    "作品",
-    "这部番",
-    "这个番"
-  ]);
-  function textOf(element2) {
-    return element2?.textContent?.replace(/\s+/g, " ").trim() ?? "";
-  }
-  function metaContent(...selectors) {
-    for (const selector of selectors) {
-      const element2 = document.querySelector(selector);
-      const content = element2?.getAttribute("content")?.trim();
-      if (content) {
-        return content;
-      }
-    }
-    return "";
-  }
-  function collectJsonLdValues() {
-    const titles = [];
-    const names = /* @__PURE__ */ new Set();
-    for (const script of document.querySelectorAll(
-      'script[type="application/ld+json"]'
-    )) {
-      try {
-        const parsed = JSON.parse(script.textContent ?? "");
-        const queue = Array.isArray(parsed) ? [...parsed] : Array.isArray(parsed?.["@graph"]) ? [...parsed["@graph"]] : [parsed];
-        for (const node of queue) {
-          if (!node || typeof node !== "object") {
-            continue;
-          }
-          const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
-          if (!types.some(
-            (type) => /^(?:TVSeries|TVSeason|CreativeWork|Movie|VideoObject)$/u.test(
-              String(type ?? "")
-            )
-          )) {
-            continue;
-          }
-          for (const value of [
-            node.name,
-            node.alternateName,
-            ...Array.isArray(node.alternateName) ? node.alternateName : []
-          ]) {
-            if (typeof value === "string") {
-              const cleaned = cleanDisplayTitle(value);
-              if (cleaned && !names.has(cleaned)) {
-                names.add(cleaned);
-                titles.push(cleaned);
-              }
-            }
-          }
-        }
-      } catch {
-      }
-    }
-    return titles.slice(0, 8);
-  }
-  function collectHeadingTitles() {
-    return [...document.querySelectorAll("h1")].map((element2) => cleanDisplayTitle(textOf(element2))).filter(Boolean).slice(0, 4);
-  }
-  function collectSiteTitleSelectors() {
-    const selectors = [
-      ".media-title",
-      ".bangumi-title",
-      "[class*='media-title']",
-      "[class*='bangumi-title']",
-      "[class*='season-title']"
-    ];
-    return [...new Set(selectors)].flatMap((selector) => [...document.querySelectorAll(selector)]).map((element2) => cleanDisplayTitle(textOf(element2))).filter(Boolean).slice(0, 8);
-  }
-  function collectBreadcrumbText() {
-    const element2 = document.querySelector("[class*='breadcrumb']") ?? document.querySelector("nav[aria-label*='breadcrumb' i]");
-    return textOf(element2).slice(0, 300);
-  }
-  function collectPageExcerpt(maxChars) {
-    const main = document.querySelector("main") ?? document.querySelector("article") ?? document.body;
-    return textOf(main).slice(0, maxChars);
-  }
-  function collectTextBlocks(selectors, options = {}) {
-    const minLength = options.minLength ?? 4;
-    const maxLength = options.maxLength ?? 800;
-    const limit = options.limit ?? 20;
-    const seen = /* @__PURE__ */ new Set();
-    const blocks = [];
-    for (const element2 of document.querySelectorAll(selectors.join(","))) {
-      const text = textOf(element2).slice(0, maxLength);
-      const key = normalizeTitle(text);
-      if (text.length < minLength || seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      blocks.push(text);
-      if (blocks.length >= limit) {
-        break;
-      }
-    }
-    return blocks;
-  }
-  function collectDocumentDescription() {
-    return metaContent(
-      'meta[name="description"]',
-      'meta[property="og:description"]',
-      'meta[name="twitter:description"]',
-      '[itemprop="description"]'
-    );
-  }
-  function collectSummary() {
-    const siteSummary = collectTextBlocks(
-      [
-        "#v_desc",
-        ".desc-info-text",
-        ".basic-desc-info",
-        ".video-desc",
-        ".media-summary",
-        ".bangumi-summary",
-        ".summary-content",
-        "[class*='media-intro']",
-        "[class*='bangumi-intro']"
-      ],
-      { minLength: 8, maxLength: 1600, limit: 4 }
-    );
-    const description = collectDocumentDescription();
-    return [...new Set([...siteSummary, description].filter(Boolean))].join("\n").slice(0, 2400);
-  }
-  function collectComments() {
-    return collectTextBlocks(
-      [
-        ".reply-item .reply-content",
-        ".comment-item .comment-content",
-        ".bb-comment .con",
-        "#comment .reply-content",
-        "[class*='short-review'] [class*='content']"
-      ],
-      { minLength: 2, maxLength: 500, limit: 24 }
-    );
-  }
-  function extractTitleMentions(texts) {
-    const seen = /* @__PURE__ */ new Set();
-    const mentions = [];
-    for (const text of texts ?? []) {
-      const value = String(text ?? "");
-      for (const pattern of MENTION_PATTERNS) {
-        pattern.lastIndex = 0;
-        for (const match of value.matchAll(pattern)) {
-          const title = cleanDisplayTitle(match[1]).replace(
-            /^[《「“"']+|[》」”"']+$/gu,
-            ""
-          );
-          const key = normalizeTitle(title);
-          if (title.length < 2 || title.length > 80 || key.length < 2 || GENERIC_MENTIONS.has(title) || seen.has(key)) {
-            continue;
-          }
-          seen.add(key);
-          mentions.push(title);
-        }
-      }
-    }
-    return mentions.slice(0, 16);
-  }
-  function isBilibiliHost(hostname) {
-    const host = String(hostname ?? "").toLocaleLowerCase();
-    return host === "bilibili.com" || host.endsWith(".bilibili.com");
-  }
-  function numericId(value) {
-    const id = String(value ?? "").trim();
-    return /^\d+$/u.test(id) ? id : null;
-  }
-  function cookieUserId(cookie) {
-    return String(cookie ?? "").match(/(?:^|;\s*)DedeUserID=(\d+)(?:;|$)/u)?.[1] ?? null;
-  }
-  function stateUserId(state) {
-    return [
-      state?.mid,
-      state?.user?.mid,
-      state?.userInfo?.mid,
-      state?.profile?.mid,
-      state?.space?.mid
-    ].map(numericId).find(Boolean) ?? null;
-  }
-  function extractBilibiliFollowUid(input, options = {}) {
-    let url;
-    try {
-      url = new URL(
-        typeof input === "string" ? input : String(input?.url ?? globalThis.location?.href ?? ""),
-        "https://www.bilibili.com"
-      );
-    } catch {
-      return null;
-    }
-    if (!isBilibiliHost(url.hostname)) {
-      return null;
-    }
-    const pathUid = url.pathname.match(/^\/(\d+)\/bangumi(?:\/|$)/u)?.[1];
-    if (pathUid) {
-      return pathUid;
-    }
-    if (!/^\/bangumi\/mine\/(?:follow|bangumi)(?:\/|$)/u.test(url.pathname)) {
-      return null;
-    }
-    return cookieUserId(
-      options.cookie ?? (typeof document === "undefined" ? "" : document.cookie)
-    ) ?? stateUserId(
-      options.initialState ?? (typeof globalThis === "undefined" ? null : globalThis.__INITIAL_STATE__)
-    );
-  }
-  function detectPageKind(url) {
-    if (isBilibiliHost(url.hostname)) {
-      if (/^\/(?:\d+\/bangumi|bangumi\/mine\/(?:follow|bangumi))(?:\/|$)/iu.test(
-        url.pathname
-      )) {
-        return "bilibili-follow";
-      }
-      if (/\/bangumi\/media\/md\d+/iu.test(url.pathname)) {
-        return "bilibili-media";
-      }
-      if (/\/bangumi\/play\/(?:ep|ss)\d+/iu.test(url.pathname)) {
-        return "bilibili-play";
-      }
-    }
-    return "generic";
-  }
-  function createPageContext(options = {}) {
-    const url = new URL(location.href);
-    const maxExcerptChars = options.maxExcerptChars ?? 6e3;
-    const summary = collectSummary();
-    const comments = collectComments();
-    const summaryMentions = extractTitleMentions([summary]);
-    const commentMentions = extractTitleMentions(comments);
-    return {
-      url: location.href,
-      host: url.hostname,
-      path: url.pathname,
-      pageKind: detectPageKind(url),
-      documentTitle: cleanDisplayTitle(document.title),
-      openGraphTitle: cleanDisplayTitle(
-        metaContent(
-          'meta[property="og:title"]',
-          'meta[name="twitter:title"]',
-          "title"
-        )
-      ),
-      headings: collectHeadingTitles(),
-      siteTitles: collectSiteTitleSelectors(),
-      jsonLdTitles: collectJsonLdValues(),
-      breadcrumb: collectBreadcrumbText(),
-      excerpt: collectPageExcerpt(maxExcerptChars),
-      summary,
-      comments,
-      summaryMentions,
-      commentMentions,
-      titleMentions: [.../* @__PURE__ */ new Set([...summaryMentions, ...commentMentions])],
-      bilibiliIds: extractBilibiliIds(location.href),
-      bilibiliFollowUid: extractBilibiliFollowUid(location.href)
-    };
-  }
-  function extractTitleCandidates(context) {
-    const sources = [
-      {
-        titles: context.jsonLdTitles,
-        source: "regex:json-ld",
-        confidence: 0.97
-      },
-      {
-        titles: context.siteTitles,
-        source: "regex:site-title",
-        confidence: 0.93
-      },
-      {
-        titles: [context.openGraphTitle],
-        source: "regex:open-graph",
-        confidence: 0.86
-      },
-      {
-        titles: context.headings,
-        source: "regex:heading",
-        confidence: 0.82
-      },
-      {
-        titles: [context.documentTitle],
-        source: "regex:document-title",
-        confidence: 0.74
-      },
-      {
-        titles: context.summaryMentions,
-        source: "regex:summary-mention",
-        confidence: 0.7
-      },
-      {
-        titles: context.commentMentions,
-        source: "regex:comment-mention",
-        confidence: 0.6
-      },
-      {
-        titles: [...new Set(context.titleMentions)].filter(
-          (title) => !context.summaryMentions.includes(title) && !context.commentMentions.includes(title)
-        ),
-        source: "regex:page-mention",
-        confidence: 0.64
-      },
-      {
-        titles: [context.breadcrumb],
-        source: "regex:breadcrumb",
-        confidence: 0.58
-      },
-      {
-        titles: context.siteTitles.length ? [] : context.headings.length ? [] : [context.documentTitle],
-        source: "regex:fallback",
-        confidence: 0.5
-      }
-    ];
-    const candidates = [];
-    for (const source of sources) {
-      for (const rawTitle of source.titles) {
-        extractTitleVariants(rawTitle).forEach((title, variantIndex) => {
-          candidates.push({
-            title,
-            source: source.source,
-            rawTitle,
-            confidence: Math.max(0.35, source.confidence - variantIndex * 0.07)
-          });
-        });
-      }
-    }
-    return uniqueByTitle(candidates).sort((left, right) => right.confidence - left.confidence).slice(0, MAX_TITLE_CANDIDATES);
-  }
-  function collectBilibiliCards(limit = 100) {
-    const cards = /* @__PURE__ */ new Map();
-    const links = document.querySelectorAll(
-      'a[href*="/bangumi/media/md"], a[href*="bangumi/media/md"]'
-    );
-    for (const link of links) {
-      const match = link.getAttribute("href")?.match(/\/bangumi\/media\/md(\d+)/iu);
-      const mediaId = match?.[1];
-      if (!mediaId) {
-        continue;
-      }
-      const container = link.closest(
-        "li, article, [class*='card'], [class*='item'], [class*='cover']"
-      );
-      const titleNode = container?.querySelector(
-        "h1, h2, h3, h4, [class*='title'], [title]"
-      );
-      const imageAlt = container?.querySelector("img[alt]")?.getAttribute("alt");
-      const image = container?.querySelector("img");
-      const title = cleanDisplayTitle(
-        textOf(titleNode) || link.getAttribute("title") || imageAlt || textOf(link)
-      ) || `Bilibili media ${mediaId}`;
-      const existing = cards.get(mediaId);
-      if (!existing || existing.title.startsWith("Bilibili media")) {
-        cards.set(mediaId, {
-          mediaId,
-          title,
-          coverUrl: image?.currentSrc || image?.getAttribute("src") || image?.getAttribute("data-src") || null,
-          source: "bilibili-dom"
-        });
-      }
-      if (cards.size >= limit) {
-        break;
-      }
-    }
-    return [...cards.values()];
-  }
-
   // src/recognizers/bilibili.js
   var FOLLOW_PAGE_SIZE = 30;
   var MAX_FOLLOW_ITEMS = 2e3;
@@ -10784,7 +11609,7 @@ Source: Bilibili follow page in Tampermonkey`,
   ];
 
   // src/ui/panel.css
-  var panel_default = ':host {\n  all: initial;\n  --scout-bg: #f7f7f4;\n  --scout-panel: #ffffff;\n  --scout-ink: #161917;\n  --scout-muted: #66706a;\n  --scout-line: #dfe3df;\n  --scout-accent: #2563eb;\n  --scout-accent-soft: #e8efff;\n  --scout-good: #16845b;\n  --scout-warn: #b66a16;\n  --scout-bad: #c13c3c;\n  --scout-shadow: 0 18px 48px rgb(18 25 21 / 18%);\n  color: var(--scout-ink);\n  font-family:\n    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui,\n    sans-serif;\n  font-size: 14px;\n  line-height: 1.5;\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"],\n.scout-panel[data-page-kind="bilibili-follow"] {\n  --scout-accent: #e45886;\n  --scout-accent-soft: #fff0f5;\n  --scout-good: #be3e6a;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nbutton,\ninput,\nselect,\ntextarea {\n  font: inherit;\n}\n\nbutton {\n  color: inherit;\n  -webkit-tap-highlight-color: transparent;\n}\n\n.scout-root {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 2147483646;\n}\n\n.scout-launcher {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  display: grid;\n  width: 44px;\n  height: 44px;\n  padding: 0;\n  border: 1px solid rgb(255 255 255 / 22%);\n  border-radius: 9px;\n  background: #17201b;\n  color: #fff;\n  box-shadow: 0 8px 26px rgb(10 15 12 / 28%);\n  cursor: grab;\n  place-items: center;\n  touch-action: none;\n  user-select: none;\n  transition:\n    transform 140ms ease,\n    background 140ms ease,\n    width 140ms ease,\n    height 140ms ease,\n    border-radius 140ms ease;\n}\n\n.scout-launcher:hover {\n  background: #25312a;\n  transform: translateY(-1px);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"] {\n  border-color: rgb(255 255 255 / 42%);\n  background: #9f2f58;\n  box-shadow: 0 9px 28px rgb(133 31 70 / 34%);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"]:hover {\n  background: #b43a67;\n}\n\n.scout-launcher:active {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-launcher.is-dragging {\n  cursor: grabbing;\n  transform: none;\n  transition: none;\n}\n\n.scout-launcher-label {\n  display: none;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1;\n  writing-mode: vertical-rl;\n}\n\n.scout-launcher.is-side-docked {\n  display: flex;\n  width: 24px;\n  height: 64px;\n  flex-direction: column;\n  gap: 4px;\n  padding: 5px 2px;\n}\n\n.scout-launcher[data-site-mode="passive"] {\n  width: 21px;\n  height: 56px;\n  border-color: rgb(255 255 255 / 16%);\n  border-radius: 7px 0 0 7px;\n  opacity: 0.62;\n  transform: translateX(3px);\n}\n\n.scout-launcher[data-site-mode="passive"]:hover,\n.scout-launcher[data-site-mode="passive"]:focus-visible {\n  opacity: 1;\n  transform: translateX(0);\n}\n\n.scout-launcher.is-side-docked .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-label {\n  display: block;\n  font-size: 9px;\n}\n\n.scout-launcher.is-docked-left {\n  border-radius: 0 8px 8px 0;\n}\n\n.scout-launcher.is-docked-right {\n  border-radius: 8px 0 0 8px;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-dot {\n  top: 3px;\n  right: 2px;\n  width: 8px;\n  height: 8px;\n}\n\n.scout-root button:focus-visible,\n.scout-root input:focus-visible,\n.scout-root select:focus-visible,\n.scout-root textarea:focus-visible {\n  outline: 2px solid var(--scout-accent);\n  outline-offset: 2px;\n}\n\n.scout-launcher .lucide {\n  width: 21px;\n  height: 21px;\n}\n\n.scout-launcher-dot {\n  position: absolute;\n  top: -3px;\n  right: -3px;\n  width: 10px;\n  height: 10px;\n  border: 2px solid #fff;\n  border-radius: 999px;\n  background: var(--scout-muted);\n}\n\n.scout-launcher-dot[data-tone="good"] {\n  background: var(--scout-good);\n}\n\n.scout-launcher-dot[data-tone="warn"] {\n  background: var(--scout-warn);\n}\n\n.scout-launcher-dot[data-tone="bad"] {\n  background: var(--scout-bad);\n}\n\n.scout-panel {\n  position: fixed;\n  right: 20px;\n  bottom: 64px;\n  display: flex;\n  overflow: hidden;\n  width: min(420px, calc(100vw - 24px));\n  height: min(680px, calc(100vh - 96px));\n  min-width: 340px;\n  min-height: 420px;\n  max-width: calc(100vw - 24px);\n  max-height: calc(100vh - 24px);\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  container-name: scout-panel;\n  container-type: inline-size;\n}\n\n.scout-panel-header {\n  cursor: grab;\n  touch-action: none;\n}\n\n.scout-panel.is-dragging,\n.scout-panel.is-dragging .scout-panel-header {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.scout-panel.is-dragging .scout-panel-header {\n  background: var(--scout-bg);\n}\n\n.scout-panel.is-resizing,\n.scout-panel.is-resizing * {\n  cursor: nwse-resize !important;\n  user-select: none;\n}\n\n.scout-resize-handle {\n  position: absolute;\n  right: 2px;\n  bottom: 2px;\n  z-index: 5;\n  width: 25px;\n  height: 25px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  cursor: nwse-resize;\n  touch-action: none;\n}\n\n.scout-resize-handle::before,\n.scout-resize-handle::after {\n  position: absolute;\n  right: 5px;\n  bottom: 5px;\n  width: 10px;\n  height: 10px;\n  border-right: 2px solid #9aa39d;\n  border-bottom: 2px solid #9aa39d;\n  content: "";\n}\n\n.scout-resize-handle::after {\n  right: 9px;\n  bottom: 9px;\n  width: 5px;\n  height: 5px;\n  opacity: 0.55;\n}\n\n.scout-drag-indicator {\n  display: inline-grid;\n  width: 24px;\n  height: 30px;\n  flex: 0 0 auto;\n  color: #98a09b;\n  place-items: center;\n}\n\n.scout-drag-indicator .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-dock-button:hover {\n  color: var(--scout-accent);\n}\n\n.scout-settings-backdrop {\n  position: fixed;\n  z-index: 2147483645;\n  inset: 0;\n  background: rgb(12 18 14 / 24%);\n}\n\n.scout-cover-viewer {\n  position: fixed;\n  z-index: 2147483647;\n  display: grid;\n  padding: 28px;\n  background: rgb(7 11 9 / 88%);\n  cursor: zoom-out;\n  inset: 0;\n  place-items: center;\n}\n\n.scout-cover-viewer-image {\n  display: block;\n  width: auto;\n  max-width: min(92vw, 900px);\n  height: auto;\n  max-height: min(84vh, 1100px);\n  border: 1px solid rgb(255 255 255 / 24%);\n  border-radius: 10px;\n  object-fit: contain;\n  box-shadow: 0 30px 90px rgb(0 0 0 / 50%);\n  cursor: default;\n}\n\n.scout-cover-viewer-title {\n  position: absolute;\n  right: 28px;\n  bottom: 18px;\n  left: 28px;\n  margin: 0;\n  color: rgb(255 255 255 / 72%);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-cover-viewer-close {\n  position: absolute;\n  top: 18px;\n  right: 18px;\n  border-color: rgb(255 255 255 / 28%);\n  background: rgb(15 22 18 / 76%);\n  color: #fff;\n  cursor: pointer;\n}\n\n.scout-settings-window {\n  position: fixed;\n  top: 50%;\n  left: 50%;\n  z-index: 2147483647;\n  display: flex;\n  overflow: hidden;\n  width: min(430px, calc(100vw - 24px));\n  max-height: min(780px, calc(100vh - 48px));\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  transform: translate(-50%, -50%);\n}\n\n.scout-panel[hidden],\n.scout-settings-window[hidden],\n.scout-settings-backdrop[hidden],\n.scout-view[hidden],\n[hidden] {\n  display: none !important;\n}\n\n.scout-header {\n  display: flex;\n  min-height: 54px;\n  align-items: center;\n  gap: 10px;\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-brand-mark {\n  display: grid;\n  width: 30px;\n  height: 30px;\n  flex: 0 0 auto;\n  border-radius: 7px;\n  background: #17201b;\n  color: #fff;\n  place-items: center;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-brand-mark {\n  background: #9f2f58;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-section-title .lucide {\n  color: #c74574;\n}\n\n.scout-brand-mark .lucide {\n  width: 17px;\n  height: 17px;\n}\n\n.scout-brand {\n  min-width: 0;\n  flex: 1;\n}\n\n.scout-brand-title {\n  overflow: hidden;\n  margin: 0;\n  font-size: 14px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1.25;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-brand-state {\n  overflow: hidden;\n  margin: 2px 0 0;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-icon-button {\n  display: inline-grid;\n  width: 30px;\n  height: 30px;\n  padding: 0;\n  flex: 0 0 auto;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-icon-button:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-icon-button .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-body {\n  overflow: auto;\n  min-height: 0;\n  flex: 1;\n  overscroll-behavior: contain;\n}\n\n.scout-view {\n  padding: 14px;\n}\n\n.scout-result-head {\n  padding: 4px 2px 13px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-result-head.has-cover {\n  display: grid;\n  grid-template-columns: clamp(96px, 29%, 148px) minmax(0, 1fr);\n  gap: 14px;\n  align-items: start;\n}\n\n.scout-result-copy {\n  min-width: 0;\n}\n\n.scout-cover {\n  display: block;\n  overflow: hidden;\n  width: 100%;\n  padding: 0;\n  aspect-ratio: 3 / 4;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n  cursor: zoom-in;\n  box-shadow: 0 8px 20px rgb(19 28 23 / 12%);\n  transition:\n    transform 140ms ease,\n    box-shadow 140ms ease;\n}\n\n.scout-cover:hover:not(:disabled) {\n  transform: translateY(-1px);\n  box-shadow: 0 12px 26px rgb(19 28 23 / 18%);\n}\n\n.scout-cover-image {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-eyebrow {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 7px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n}\n\n.scout-confidence {\n  display: inline-flex;\n  align-items: center;\n  min-height: 19px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n}\n\n.scout-confidence[data-tone="good"] {\n  background: #e5f5ed;\n  color: #116b49;\n}\n\n.scout-confidence[data-tone="warn"] {\n  background: #fff1df;\n  color: #8a4c0a;\n}\n\n.scout-title {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 760;\n  letter-spacing: 0;\n  line-height: 1.2;\n  overflow-wrap: anywhere;\n}\n\n.scout-subtitle {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 12px;\n  overflow-wrap: anywhere;\n}\n\n.scout-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 12px;\n}\n\n.scout-button {\n  display: inline-flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 650;\n  text-decoration: none;\n  cursor: pointer;\n  transition:\n    transform 110ms ease,\n    border-color 110ms ease,\n    background 110ms ease,\n    box-shadow 110ms ease;\n}\n\n.scout-button:hover {\n  background: var(--scout-bg);\n}\n\n.scout-button:active:not(:disabled) {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-button.is-confirmed {\n  animation: scout-confirm 420ms ease;\n}\n\n.scout-button[data-variant="primary"] {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-button[data-variant="primary"]:hover {\n  background: #1d4fd0;\n}\n\n.scout-button[data-variant="danger"] {\n  border-color: var(--scout-bad);\n  background: var(--scout-bad);\n  color: #fff;\n}\n\n.scout-button[data-variant="danger"]:hover:not(:disabled) {\n  border-color: #a62f2f;\n  background: #a62f2f;\n}\n\n.scout-button:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-button .lucide {\n  width: 14px;\n  height: 14px;\n}\n\n.scout-spin {\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-button.is-loading .lucide {\n  animation: scout-spin 900ms linear infinite;\n}\n\n@keyframes scout-confirm {\n  0% {\n    box-shadow: 0 0 0 0 rgb(37 99 235 / 32%);\n  }\n\n  100% {\n    box-shadow: 0 0 0 8px rgb(37 99 235 / 0%);\n  }\n}\n\n@keyframes scout-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-search {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 12px;\n}\n\n.scout-search-field {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-search-field > .lucide {\n  position: absolute;\n  top: 50%;\n  left: 10px;\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.scout-search .scout-button {\n  flex-shrink: 0;\n  min-height: 34px;\n}\n\n.scout-search input,\n.scout-field input,\n.scout-field select,\n.scout-review {\n  width: 100%;\n  min-height: 34px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fff;\n  color: var(--scout-ink);\n}\n\n.scout-search input {\n  padding: 6px 9px 6px 32px;\n}\n\n.scout-field input,\n.scout-field select {\n  padding: 6px 9px;\n}\n\n.scout-field input::placeholder {\n  color: #929a95;\n}\n\n.scout-review {\n  min-height: 82px;\n  margin-top: 10px;\n  padding: 8px 9px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-review:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-evidence {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 9px;\n}\n\n.scout-evidence-item {\n  display: inline-flex;\n  min-height: 22px;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: var(--scout-bg);\n  color: #4e5752;\n  font-size: 10px;\n  font-weight: 650;\n}\n\n.scout-evidence-item .lucide {\n  width: 12px;\n  height: 12px;\n  color: var(--scout-muted);\n}\n\n.scout-section {\n  padding: 14px 0;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-section:first-child {\n  padding-top: 0;\n  border-top: 0;\n}\n\n.scout-section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0 0 10px;\n  font-size: 12px;\n  font-weight: 750;\n  letter-spacing: 0;\n}\n\n.scout-section-title .lucide {\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n}\n\n.scout-list {\n  display: grid;\n  gap: 0;\n  margin: 7px 0 0;\n}\n\n.scout-list-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 10px;\n  align-items: center;\n  padding: 8px 7px;\n  border: 0;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  background: transparent;\n  color: var(--scout-ink);\n  font: inherit;\n  text-align: left;\n  transition:\n    transform 100ms ease,\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-list-row:first-child {\n  border-top: 0;\n}\n\nbutton.scout-list-row {\n  cursor: pointer;\n}\n\nbutton.scout-list-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\nbutton.scout-list-row:active {\n  transform: scale(0.988);\n  background: var(--scout-accent-soft);\n}\n\n.scout-list-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #b9caf6;\n}\n\n.scout-list-copy {\n  min-width: 0;\n}\n\n.scout-list-title {\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-list-meta {\n  overflow: hidden;\n  margin-top: 2px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-score {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-row-tail {\n  display: inline-flex;\n  min-width: 48px;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 4px;\n}\n\n.scout-row-check {\n  display: inline-grid;\n  width: 17px;\n  height: 17px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  color: #fff;\n  opacity: 0;\n  place-items: center;\n  transform: scale(0.7);\n  transition:\n    opacity 120ms ease,\n    transform 120ms ease;\n}\n\n.scout-row-check .lucide {\n  width: 11px;\n  height: 11px;\n  stroke-width: 3;\n}\n\n.scout-list-row.is-selected .scout-row-check {\n  opacity: 1;\n  transform: scale(1);\n}\n\n.scout-batch-heading {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-batch-heading .scout-section-title {\n  min-width: 0;\n  margin-bottom: 0;\n}\n\n.scout-batch-heading .scout-section-title span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-summary {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress {\n  margin-top: 9px;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fafbfa;\n}\n\n.scout-batch-progress-copy {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  color: var(--scout-muted);\n  font-size: 10px;\n}\n\n.scout-batch-progress-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-progress-value {\n  flex: 0 0 auto;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress-bar {\n  position: relative;\n  overflow: hidden;\n  height: 4px;\n  margin-top: 7px;\n  border-radius: 999px;\n  background: #e7ebe8;\n}\n\n.scout-batch-progress-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--scout-accent);\n  transition: width 160ms ease;\n}\n\n.scout-batch-progress-bar[data-mode="indeterminate"]\n  .scout-batch-progress-fill {\n  width: 38%;\n  animation: scout-progress-indeterminate 1.15s ease-in-out infinite;\n}\n\n.scout-batch-list {\n  margin-top: 8px;\n}\n\n.scout-batch-skeleton {\n  display: grid;\n}\n\n.scout-batch-skeleton-row {\n  display: grid;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) 42px;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-batch-skeleton-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-skeleton-check,\n.scout-batch-skeleton-title,\n.scout-batch-skeleton-meta,\n.scout-batch-skeleton-tail {\n  display: block;\n  border-radius: 4px;\n  background: #e7ebe8;\n  animation: scout-skeleton-pulse 1.1s ease-in-out infinite alternate;\n}\n\n.scout-batch-skeleton-check {\n  width: 15px;\n  height: 15px;\n  border-radius: 4px;\n}\n\n.scout-batch-skeleton-copy {\n  display: grid;\n  gap: 5px;\n}\n\n.scout-batch-skeleton-title {\n  width: min(76%, 180px);\n  height: 9px;\n}\n\n.scout-batch-skeleton-meta {\n  width: min(48%, 120px);\n  height: 7px;\n}\n\n.scout-batch-skeleton-tail {\n  width: 40px;\n  height: 7px;\n}\n\n@keyframes scout-progress-indeterminate {\n  from {\n    transform: translateX(-105%);\n  }\n\n  to {\n    transform: translateX(270%);\n  }\n}\n\n@keyframes scout-skeleton-pulse {\n  from {\n    opacity: 0.5;\n  }\n\n  to {\n    opacity: 0.95;\n  }\n}\n\n.scout-batch-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) auto;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-batch-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\n.scout-batch-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #e1a7ba;\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-accent) 35%, white);\n}\n\n.scout-batch-row.is-unmatched {\n  cursor: default;\n  opacity: 0.62;\n}\n\n.scout-batch-checkbox {\n  width: 16px;\n  height: 16px;\n  margin: 0;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-batch-checkbox:disabled {\n  cursor: not-allowed;\n}\n\n.scout-batch-message {\n  margin: 0;\n  padding: 15px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-batch-status {\n  position: relative;\n  margin: 9px 0 0;\n  padding: 8px 9px 8px 26px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f6f8f6;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n\n.scout-batch-status::before {\n  position: absolute;\n  top: 9px;\n  left: 9px;\n  width: 9px;\n  height: 9px;\n  border: 2px solid currentColor;\n  border-radius: 999px;\n  content: "";\n}\n\n.scout-batch-status[data-tone="success"] {\n  border-color: #9ed4bf;\n  background: #eff9f4;\n  color: #126b4c;\n}\n\n.scout-batch-status[data-tone="progress"] {\n  border-color: #a9bee9;\n  background: #f0f5ff;\n  color: #2452a8;\n}\n\n.scout-batch-status[data-tone="progress"]::before {\n  border-color: #2452a8;\n  border-right-color: transparent;\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-batch-status[data-tone="warning"] {\n  border-color: #e4c477;\n  background: #fff9eb;\n  color: #7d5516;\n}\n\n.scout-batch-status[data-tone="error"] {\n  border-color: #e4a1a8;\n  background: #fff3f4;\n  color: #a32f3d;\n}\n\n.scout-batch-status[hidden] {\n  display: none;\n}\n\n.scout-batch-note {\n  margin: 6px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-batch-note[data-tone="warn"] {\n  color: #92631d;\n}\n\n.scout-batch-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-batch-toolbar .scout-button {\n  min-height: 30px;\n  padding: 5px 9px;\n  font-size: 11px;\n}\n\n.scout-batch-load-more {\n  width: 100%;\n  min-height: 34px;\n  margin-top: 6px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font: inherit;\n  font-size: 10px;\n}\n\n.scout-batch-load-more:hover {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-suggestions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-suggestion {\n  display: inline-flex;\n  min-height: 28px;\n  max-width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease;\n}\n\n.scout-suggestion:hover {\n  border-color: #bdc7c0;\n  background: var(--scout-bg);\n}\n\n.scout-suggestion:active {\n  transform: translateY(1px) scale(0.985);\n  background: var(--scout-accent-soft);\n}\n\n.scout-suggestion-title {\n  overflow: hidden;\n  max-width: 215px;\n  font-size: 11px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-suggestion-source {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 9px;\n}\n\n.scout-record-head {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-record-head .scout-section-title {\n  flex: 0 0 auto;\n  margin-bottom: 0;\n}\n\n.scout-record-context {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n}\n\n.scout-record-item {\n  min-width: 0;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-reselect {\n  display: inline-flex;\n  min-height: 24px;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-weight: 650;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-reselect:hover {\n  border-color: #b9caf6;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-reselect:active {\n  transform: scale(0.96);\n}\n\n.scout-reselect .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record:focus {\n  outline: none;\n}\n\n.scout-record-rating-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 0;\n}\n\n.scout-record-value {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-rating-options {\n  display: grid;\n  grid-template-columns: repeat(10, minmax(0, 1fr));\n  gap: 3px;\n  margin-top: 6px;\n}\n\n.scout-rating-option {\n  display: grid;\n  min-width: 0;\n  height: 29px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n  place-items: center;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-review {\n  flex: 1;\n  min-height: 112px;\n  margin-top: 10px;\n  padding: 10px 11px;\n  line-height: 1.65;\n  resize: vertical;\n}\n\n.scout-review-display {\n  position: relative;\n  display: block;\n  flex: 1;\n  min-height: 112px;\n  margin: 10px 0 0;\n  padding: 17px 16px 14px 28px;\n  border: 1px solid #d9e2dc;\n  border-left: 3px solid var(--scout-accent);\n  border-radius: 7px;\n  outline: 0;\n  background: linear-gradient(135deg, #f8faf8, #f2f5f2);\n  color: #26312c;\n  cursor: text;\n}\n\n.scout-review-display:hover,\n.scout-review-display:focus-visible {\n  border-color: #b9c9bf;\n  box-shadow: inset 0 0 0 1px rgb(37 99 235 / 8%);\n}\n\n.scout-review-display-mark {\n  position: absolute;\n  top: 1px;\n  left: 9px;\n  color: color-mix(in srgb, var(--scout-accent) 54%, white);\n  font-family: Georgia, "Songti SC", serif;\n  font-size: 32px;\n  line-height: 1;\n}\n\n.scout-review-display-text {\n  display: block;\n  overflow-wrap: anywhere;\n  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;\n  font-size: 15px;\n  font-weight: 500;\n  line-height: 1.72;\n  white-space: pre-wrap;\n}\n\n.scout-rating-option:hover:not(:disabled) {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-rating-option:active:not(:disabled) {\n  transform: scale(0.94);\n}\n\n.scout-rating-option.is-selected {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-rating-option:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-footer {\n  display: grid;\n  min-width: 0;\n  gap: 7px;\n  margin-top: 9px;\n}\n\n.scout-record-footer .scout-footer-status {\n  min-width: 0;\n  overflow: hidden;\n  padding: 4px 6px;\n  border-radius: 5px;\n  color: var(--scout-muted);\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="progress"] {\n  background: #edf3ff;\n  color: #2452a8;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="success"] {\n  background: #eaf7f1;\n  color: #126b4c;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="warning"] {\n  background: #fff7e7;\n  color: #805713;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="error"] {\n  background: #fff0f2;\n  color: #a32f3d;\n}\n\n.scout-record-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n}\n\n.scout-record-actions .scout-button {\n  min-height: 30px;\n  padding: 4px 8px;\n  font-size: 10px;\n}\n\n@media (max-width: 520px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n.scout-record-remote-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  margin-top: 9px;\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 650;\n  text-decoration: none;\n}\n\n.scout-record-remote-link:hover {\n  text-decoration: underline;\n}\n\n.scout-record-remote-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record-remote-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 10px;\n  margin-top: 9px;\n}\n\n.scout-record-remote-bar .scout-record-remote-link {\n  margin-top: 0;\n}\n\n.scout-record-delete-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  margin-left: auto;\n  padding: 2px 6px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: #a32f3d;\n  font-size: 10px;\n  font-weight: 650;\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    border-color 120ms ease,\n    color 120ms ease;\n}\n\n.scout-record-delete-link:hover:not(:disabled) {\n  border-color: #f0c2c7;\n  background: #fff0f2;\n  color: #87212d;\n}\n\n.scout-record-delete-link:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-delete-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-delete-confirm {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e8b4ba;\n  border-radius: 7px;\n  background: #fff5f6;\n  color: #6e1f29;\n  box-shadow: 0 0 0 3px rgb(193 60 60 / 9%);\n}\n\n.scout-delete-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-delete-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n  color: var(--scout-bad);\n}\n\n.scout-delete-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-delete-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #f0cfd3;\n}\n\n.scout-delete-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-delete-copy strong,\n.scout-delete-copy span,\n.scout-delete-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-delete-copy strong {\n  font-size: 10px;\n}\n\n.scout-delete-copy span,\n.scout-delete-row code {\n  color: #8f3a45;\n  font-size: 9px;\n}\n\n.scout-delete-row code {\n  max-width: 128px;\n}\n\n.scout-delete-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-duplicate-warning {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e6c77a;\n  border-radius: 7px;\n  background: #fffaf0;\n  color: #5f4917;\n}\n\n.scout-duplicate-warning[data-kind="existing"] {\n  border-color: #e49b5a;\n  background: #fff5e9;\n  box-shadow: 0 0 0 3px rgb(228 155 90 / 12%);\n}\n\n.scout-duplicate-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-duplicate-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-duplicate-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-duplicate-list {\n  display: grid;\n  gap: 6px;\n}\n\n.scout-duplicate-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #ead9ad;\n}\n\n.scout-duplicate-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-duplicate-copy strong,\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-duplicate-copy strong {\n  font-size: 10px;\n}\n\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  color: #80672e;\n  font-size: 9px;\n}\n\n.scout-duplicate-row code {\n  max-width: 110px;\n}\n\n.scout-duplicate-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-empty {\n  padding: 18px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-diagnostics {\n  margin-top: 12px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-diagnostics summary {\n  cursor: pointer;\n}\n\n.scout-diagnostics ul {\n  margin: 7px 0 0;\n  padding-left: 18px;\n}\n\n.scout-field {\n  display: grid;\n  gap: 5px;\n  margin-top: 10px;\n}\n\n.scout-field:first-child {\n  margin-top: 0;\n}\n\n.scout-field > span,\n.scout-range-label {\n  color: #3d4641;\n  font-size: 11px;\n  font-weight: 650;\n}\n\n.scout-field-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n\n.scout-switch {\n  display: flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 3px 0;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.scout-switch input {\n  position: relative;\n  width: 34px;\n  height: 19px;\n  flex: 0 0 auto;\n  appearance: none;\n  border: 1px solid #c6ccc8;\n  border-radius: 999px;\n  background: #dfe3df;\n  cursor: pointer;\n  transition: background 120ms ease;\n}\n\n.scout-switch input::after {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 13px;\n  height: 13px;\n  border-radius: 999px;\n  background: #fff;\n  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);\n  content: "";\n  transition: transform 120ms ease;\n}\n\n.scout-switch input:checked {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n}\n\n.scout-switch input:checked::after {\n  transform: translateX(15px);\n}\n\n.scout-range-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.scout-range-head output {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-range {\n  width: 100%;\n  margin: 5px 0 0;\n  accent-color: var(--scout-accent);\n}\n\n.scout-note {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-note[data-tone="good"] {\n  color: #116b49;\n}\n\n.scout-note[data-tone="bad"] {\n  color: #a13c1d;\n}\n\n.scout-onboarding {\n  margin: 10px 0 12px;\n  padding: 10px 11px;\n  border: 1px solid #cdd9f2;\n  border-radius: 7px;\n  background: #f4f7fd;\n}\n\n.scout-onboarding h4 {\n  margin: 0;\n  color: #26334c;\n  font-size: 11px;\n  font-weight: 750;\n}\n\n.scout-onboarding h4 + * {\n  margin-top: 7px;\n}\n\n.scout-onboarding h4:not(:first-child) {\n  margin-top: 11px;\n  padding-top: 10px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-repo-roles {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n\n.scout-repo-role {\n  display: grid;\n  min-width: 0;\n  gap: 3px;\n  padding: 8px;\n  border: 1px solid #d7e1f3;\n  border-radius: 6px;\n  background: #fff;\n}\n\n.scout-repo-role-own {\n  border-color: #bccef0;\n  background: #edf3ff;\n}\n\n.scout-repo-role-label {\n  color: #62708a;\n  font-size: 9px;\n  font-weight: 750;\n}\n\n.scout-repo-role strong {\n  overflow: hidden;\n  color: #25334d;\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-repo-role small {\n  color: #657187;\n  font-size: 9px;\n  line-height: 1.4;\n}\n\n.scout-onboarding ol {\n  margin: 7px 0 9px;\n  padding-left: 18px;\n  color: #4e5c72;\n  font-size: 10px;\n  line-height: 1.55;\n}\n\n.scout-onboarding-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-setup-checklist {\n  display: grid;\n  gap: 4px;\n  margin-top: 9px;\n  padding-top: 9px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-setup-step {\n  display: grid;\n  min-height: 25px;\n  grid-template-columns: 14px minmax(0, 1fr) auto;\n  gap: 6px;\n  align-items: center;\n  color: #4e5c72;\n  font-size: 10px;\n}\n\n.scout-setup-step .lucide {\n  width: 13px;\n  height: 13px;\n  color: #9aa5b8;\n}\n\n.scout-setup-state {\n  overflow: hidden;\n  max-width: 150px;\n  color: #7d879a;\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-setup-step[data-state="ready"] .lucide,\n.scout-setup-step[data-state="ready"] .scout-setup-state {\n  color: #16845b;\n}\n\n.scout-setup-step[data-state="bad"] .lucide,\n.scout-setup-step[data-state="bad"] .scout-setup-state {\n  color: #b33245;\n}\n\n.scout-setup-step[data-state="bad"] {\n  color: #913044;\n}\n\n.scout-setup-summary {\n  margin: 2px 0 0;\n  color: #52627d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n.scout-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-footer-status {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-footer-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: 6px;\n}\n\n.scout-toast {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  left: 10px;\n  display: grid;\n  max-height: min(190px, calc(100% - 20px));\n  grid-template-columns: 22px minmax(0, 1fr) 22px;\n  gap: 9px;\n  align-items: start;\n  overflow: auto;\n  padding: 10px;\n  border: 1px solid rgb(255 255 255 / 18%);\n  border-radius: 8px;\n  background: #17201b;\n  color: #fff;\n  font-size: 11px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);\n  animation: scout-toast-in 160ms ease-out;\n  z-index: 8;\n}\n\n.scout-toast::after {\n  position: absolute;\n  right: 0;\n  bottom: 0;\n  left: 0;\n  height: 2px;\n  background: currentColor;\n  content: "";\n  opacity: 0.42;\n  transform-origin: left;\n}\n\n.scout-toast[data-auto-dismiss="true"]::after {\n  animation: scout-toast-progress var(--scout-toast-duration) linear forwards;\n}\n\n.scout-toast[data-tone="success"] {\n  border-color: #2d9d76;\n  background: #0f3d2e;\n}\n\n.scout-toast[data-tone="warning"] {\n  border-color: #d8a441;\n  background: #49330f;\n}\n\n.scout-toast[data-tone="error"] {\n  border-color: #e16d78;\n  background: #4b1720;\n}\n\n.scout-toast[data-tone="progress"] {\n  border-color: #7295e5;\n  background: #142b55;\n}\n\n.scout-toast-icon {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  border-radius: 999px;\n  background: rgb(255 255 255 / 10%);\n  place-items: center;\n}\n\n.scout-toast-icon .lucide {\n  width: 15px;\n  height: 15px;\n  stroke-width: 2.25;\n}\n\n.scout-toast-copy {\n  min-width: 0;\n}\n\n.scout-toast-title,\n.scout-toast-message {\n  display: block;\n  overflow-wrap: anywhere;\n}\n\n.scout-toast-title {\n  margin: 0 0 2px;\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-toast-message {\n  margin: 0;\n  color: rgb(255 255 255 / 78%);\n  line-height: 1.55;\n  white-space: pre-wrap;\n}\n\n.scout-toast-close {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: rgb(255 255 255 / 70%);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-toast-close:hover {\n  background: rgb(255 255 255 / 12%);\n  color: #fff;\n}\n\n.scout-toast-close .lucide {\n  width: 13px;\n  height: 13px;\n}\n\n@keyframes scout-toast-in {\n  from {\n    opacity: 0;\n    transform: translateY(5px);\n  }\n\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@keyframes scout-toast-progress {\n  from {\n    transform: scaleX(1);\n  }\n\n  to {\n    transform: scaleX(0);\n  }\n}\n\n@media (max-width: 520px) {\n  .scout-root {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher[data-site-mode="passive"] {\n    right: 0;\n    bottom: 0;\n  }\n\n  .scout-panel {\n    right: 12px;\n    bottom: 64px;\n    left: 12px;\n    width: auto;\n    height: min(720px, calc(100vh - 84px));\n    min-width: 0;\n    max-height: calc(100vh - 84px);\n  }\n\n  .scout-resize-handle {\n    display: none;\n  }\n\n  .scout-settings-window {\n    width: calc(100vw - 24px);\n    max-height: calc(100vh - 24px);\n  }\n\n  .scout-repo-roles {\n    grid-template-columns: 1fr;\n  }\n\n  .scout-setup-state {\n    max-width: 120px;\n  }\n}\n\n@container scout-panel (max-width: 380px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n@media (prefers-color-scheme: dark) {\n  :host {\n    --scout-bg: #eef0ed;\n    --scout-panel: #ffffff;\n    --scout-ink: #161917;\n    --scout-muted: #66706a;\n    --scout-line: #dfe3df;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  * {\n    scroll-behavior: auto !important;\n    transition: none !important;\n    animation-duration: 0.01ms !important;\n    animation-iteration-count: 1 !important;\n  }\n}\n\n.scout-mode-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-mode-switch {\n  display: inline-grid;\n  grid-template-columns: repeat(2, minmax(0, auto));\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f1f5f9;\n  gap: 2px;\n}\n\n.scout-mode-option {\n  min-height: 25px;\n  padding: 2px 10px;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 11px;\n  font-weight: 600;\n  transition:\n    background 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-mode-option.is-selected {\n  background: #fff;\n  color: var(--scout-ink);\n  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);\n}\n\n.scout-mode-option[data-mode="watching"].is-selected {\n  color: #0f766e;\n}\n\n.scout-mode-option:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-mode-hint {\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-mode-hint[data-tone="watching"] {\n  color: #0f766e;\n  font-weight: 600;\n}\n\n.scout-mode-hint[data-tone="locked"] {\n  color: #b45309;\n}\n\n.scout-episode-row {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin-bottom: 8px;\n  padding: 7px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f8fafc;\n}\n\n.scout-episode-row.is-known-watching {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n}\n\n.scout-episode-row.is-plan-to-watch {\n  border-color: #f3d17a;\n  background: #fffcf4;\n}\n\n.scout-episode-row[hidden] {\n  display: none;\n}\n\n.scout-episode-head {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 8px;\n}\n\n.scout-episode-meta {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n\n.scout-episode-primary {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n\n.scout-episode-primary .lucide {\n  width: 13px;\n  height: 13px;\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n}\n\n.scout-episode-row.is-known-watching .scout-episode-primary .lucide {\n  color: #0f766e;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-primary .lucide {\n  color: #b45309;\n}\n\n.scout-episode-label {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-label {\n  color: #8a5a00;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label::after {\n  margin-left: 5px;\n  opacity: 0.55;\n  content: "·";\n}\n\n.scout-episode-value {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-value {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-value.is-plan-to-watch {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border: 1px solid #f0c969;\n  border-radius: 999px;\n  background: #fef3c7;\n  color: #8a5a00;\n  font-size: 11px;\n  font-weight: 700;\n}\n\n.scout-episode-sub {\n  padding-left: 18px;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-sub {\n  color: #0f766e;\n  opacity: 0.84;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-sub {\n  color: #9a6700;\n  opacity: 0.88;\n}\n\n.scout-episode-sub[hidden] {\n  display: none;\n}\n\n.scout-episode-controls {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n  margin-left: auto;\n}\n\n.scout-episode-controls[hidden] {\n  display: none;\n}\n\n.scout-episode-latest-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.scout-episode-quick-next,\n.scout-episode-toggle {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-quick-next:not(:disabled),\n.scout-episode-row.is-plan-to-watch .scout-episode-quick-next:not(:disabled) {\n  border-color: #0f766e;\n  background: #fff;\n  color: #0f766e;\n}\n\n.scout-episode-quick-next:hover:not(:disabled),\n.scout-episode-toggle:hover:not(:disabled),\n.scout-episode-row.is-picker-open .scout-episode-toggle {\n  border-color: #0f766e;\n  color: #0f766e;\n  background: #ccfbf1;\n}\n\n.scout-episode-quick-next:disabled,\n.scout-episode-toggle:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-quick-next.is-caught-up:disabled {\n  border-color: #99f6e4;\n  background: #e6fffa;\n  color: #0f766e;\n  opacity: 0.86;\n}\n\n.scout-episode-quick-next .lucide,\n.scout-episode-toggle .lucide {\n  width: 12px;\n  height: 12px;\n  transition: transform 150ms ease;\n}\n\n.scout-episode-row.is-picker-open .scout-episode-toggle .lucide {\n  transform: rotate(180deg);\n}\n\n.scout-episode-picker {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-episode-picker[hidden] {\n  display: none;\n}\n\n.scout-episode-picker-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.scout-episode-quick-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.scout-episode-chip {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 2px;\n  height: 24px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\n.scout-episode-chip .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-episode-chip:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip:hover:not(:disabled) {\n  border-color: #c2850c;\n  color: #8a5a00;\n  background: #fef9ec;\n}\n\n.scout-episode-chip.is-selected {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 600;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip.is-selected {\n  border-color: #b7791f;\n  background: #d69e2e;\n  color: #fff;\n}\n\n.scout-episode-chip:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-jump {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-episode-input {\n  width: 52px;\n  height: 24px;\n  padding: 0 5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  appearance: textfield;\n  -moz-appearance: textfield;\n}\n\n.scout-episode-input::-webkit-outer-spin-button,\n.scout-episode-input::-webkit-inner-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.scout-episode-input:focus {\n  outline: none;\n  border-color: #0f766e;\n  box-shadow: 0 0 0 2px rgb(15 118 110 / 15%);\n}\n\n.scout-episode-input[aria-invalid="true"] {\n  border-color: var(--scout-bad);\n}\n\n.scout-episode-grid {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(0, 1fr));\n  gap: 5px;\n}\n\n.scout-episode-tile {\n  height: 28px;\n  padding: 0 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;\n}\n\n.scout-episode-tile:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-watched {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-unaired {\n  border-style: dashed;\n  color: var(--scout-muted);\n  opacity: 0.72;\n}\n\n.scout-episode-tile.is-selected {\n  border-color: #0f766e;\n  border-style: solid;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 700;\n  opacity: 1;\n}\n\n.scout-episode-tile:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-pager {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.scout-episode-pager[hidden] {\n  display: none;\n}\n\n.scout-episode-page-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  height: 25px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-episode-page-btn .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-episode-page-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-page-btn:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-page-select {\n  height: 25px;\n  padding: 0 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.scout-episode-source {\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.scout-manga-note {\n  margin-top: 10px;\n  padding: 6px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-panel);\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-manga-note[hidden] {\n  display: none;\n}\n\n.scout-result-head.has-cover .scout-manga-note {\n  grid-column: 1 / -1;\n  margin-top: 0;\n}\n\n.scout-manga-main {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 6px;\n}\n\n.scout-manga-trigger {\n  display: inline-flex;\n  flex: 1 1 auto;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 7px;\n  min-width: 0;\n  padding: 2px 5px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-ink);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-trigger:hover,\n.scout-manga-trigger:focus-visible {\n  background: var(--scout-bg);\n}\n\n.scout-manga-trigger.is-copied {\n  background: rgb(22 132 91 / 10%);\n}\n\n.scout-manga-label {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-good);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.scout-manga-label svg {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-manga-summary {\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-copy-hint {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 3px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  opacity: 0.72;\n  transition: opacity 140ms ease, color 140ms ease;\n}\n\n.scout-manga-copy-hint svg {\n  width: 10.5px;\n  height: 10.5px;\n}\n\n.scout-manga-trigger:hover .scout-manga-copy-hint,\n.scout-manga-trigger:focus-visible .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-ink);\n}\n\n.scout-manga-trigger.is-copied .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-good);\n}\n\n.scout-manga-links {\n  display: inline-flex;\n  flex: 0 0 auto;\n  flex-wrap: wrap;\n  gap: 4px;\n  margin-left: auto;\n}\n\n.scout-manga-links[hidden] {\n  display: none;\n}\n\n.scout-manga-link {\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  text-decoration: none;\n  transition: border-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-link:hover {\n  border-color: var(--scout-ink);\n  color: var(--scout-ink);\n}\n\n.scout-manga-range {\n  margin-top: 3px;\n  padding: 0 5px;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-range[hidden] {\n  display: none;\n}\n\n.scout-textarea {\n  width: 100%;\n  min-height: 58px;\n  padding: 7px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-manga-details {\n  margin-top: 8px;\n  padding: 8px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-manga-details > summary {\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.scout-manga-details[open] > summary {\n  margin-bottom: 8px;\n}\n\n.scout-confidence[data-tone="watching"] {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-overview {\n  padding-top: 12px;\n  padding-bottom: 6px;\n  border-top: 0;\n}\n\n.scout-watching-overview[hidden] {\n  display: none;\n}\n\n.scout-watching-overview-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 10px;\n}\n\n.scout-watching-head-left,\n.scout-watching-head-right {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n\n.scout-watching-heading {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.scout-watching-heading[hidden] {\n  display: none;\n}\n\n.scout-watching-heading-label {\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n\n.scout-watching-count {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 19px;\n  height: 18px;\n  padding: 0 6px;\n  border-radius: 999px;\n  background: var(--scout-bg);\n  border: 1px solid var(--scout-line);\n  color: var(--scout-ink);\n  font-size: 10.5px;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-watching-filters {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n}\n\n.scout-watching-filters[hidden] {\n  display: none;\n}\n\n.scout-watching-filter-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 22px;\n  padding: 0 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;\n}\n\n.scout-watching-filter-btn:hover:not(.is-active) {\n  color: var(--scout-ink);\n}\n\n.scout-watching-filter-btn.is-active {\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-weight: 600;\n  box-shadow: 0 1px 2px rgb(18 25 21 / 8%);\n}\n\n.scout-watching-filter-count {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-watching-filter-btn.is-active .scout-watching-filter-count {\n  color: var(--scout-good);\n}\n\n.scout-watching-range {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n\n.scout-watching-range[hidden] {\n  display: none;\n}\n\n.scout-watching-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 26px;\n  height: 26px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  cursor: pointer;\n  flex: 0 0 auto;\n  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;\n}\n\n.scout-watching-refresh:hover:not(:disabled) {\n  border-color: #c4ccc6;\n  background: var(--scout-bg);\n  color: var(--scout-ink);\n}\n\n.scout-watching-refresh:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-watching-refresh .lucide {\n  width: 12.5px;\n  height: 12.5px;\n}\n\n.scout-watching-skeleton-list {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-watching-skeleton-list[hidden] {\n  display: none;\n}\n\n.scout-watching-skeleton-card {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 7px 9px 7px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 10px;\n  background: var(--scout-panel);\n}\n\n.scout-watching-skeleton-thumb,\n.scout-watching-skeleton-line,\n.scout-watching-skeleton-action {\n  display: block;\n  background: linear-gradient(90deg, #eff1ee 25%, #e5e8e4 50%, #eff1ee 75%);\n  background-size: 200% 100%;\n  animation: scout-watching-shimmer 1.3s ease-in-out infinite;\n}\n\n.scout-watching-skeleton-thumb {\n  width: 38px;\n  height: 52px;\n  border-radius: 6px;\n  flex: 0 0 auto;\n}\n\n.scout-watching-skeleton-lines {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-watching-skeleton-line {\n  height: 11px;\n  border-radius: 4px;\n}\n\n.scout-watching-skeleton-line.is-title {\n  width: 72%;\n}\n\n.scout-watching-skeleton-line.is-meta {\n  width: 44%;\n  height: 9px;\n}\n\n.scout-watching-skeleton-action {\n  width: 24px;\n  height: 24px;\n  border-radius: 6px;\n  flex: 0 0 auto;\n}\n\n@keyframes scout-watching-shimmer {\n  0% { background-position: 200% 0; }\n  100% { background-position: -200% 0; }\n}\n\n.scout-watching-list {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-watching-list[hidden] {\n  display: none;\n}\n\n.scout-watching-item {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 7px 8px 7px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 10px;\n  background: var(--scout-panel);\n  box-shadow: 0 1px 2px rgb(18 25 21 / 3%);\n  transition:\n    border-color 150ms ease,\n    background-color 150ms ease,\n    box-shadow 150ms ease,\n    transform 150ms ease;\n}\n\n.scout-watching-item:hover {\n  border-color: #c2cbc4;\n  background: #fcfcfb;\n  box-shadow: 0 4px 12px rgb(18 25 21 / 7%);\n}\n\n.scout-watching-item.is-plan-to-watch:hover {\n  border-color: #e4cfa0;\n  background: #fffdf8;\n}\n\n.scout-watching-item-main {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.scout-watching-thumb {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 38px;\n  height: 52px;\n  flex: 0 0 auto;\n  overflow: hidden;\n  border-radius: 6px;\n  background: linear-gradient(145deg, #e7f4ef 0%, #d5ebe3 100%);\n  box-shadow: inset 0 0 0 1px rgb(18 25 21 / 8%), 0 1px 2px rgb(18 25 21 / 8%);\n}\n\n.scout-watching-thumb.is-plan-to-watch {\n  background: linear-gradient(145deg, #fbf3dc 0%, #f4e4b8 100%);\n}\n\n.scout-watching-thumb img {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-watching-thumb-fallback {\n  color: #166a4d;\n  font-size: 14px;\n  font-weight: 700;\n}\n\n.scout-watching-thumb.is-plan-to-watch .scout-watching-thumb-fallback {\n  color: #9a6510;\n}\n\n.scout-watching-item-copy {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 5px;\n  min-width: 0;\n}\n\n.scout-watching-item-title {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-size: 13px;\n  font-weight: 600;\n  line-height: 1.3;\n  letter-spacing: -0.005em;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-item-meta {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.scout-watching-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 7px;\n  border-radius: 999px;\n  background: #eaf7f1;\n  color: #126b4b;\n  font-size: 10.5px;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.25;\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.scout-watching-pill-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 999px;\n  background: #16845b;\n  flex: 0 0 auto;\n}\n\n.scout-watching-pill.is-plan-to-watch {\n  background: #fdf4db;\n  color: #8f5c08;\n}\n\n.scout-watching-pill.is-plan-to-watch .scout-watching-pill-dot {\n  background: #d4961a;\n}\n\n.scout-watching-pill.is-empty {\n  background: var(--scout-bg);\n  color: var(--scout-muted);\n}\n\n.scout-watching-pill.is-empty .scout-watching-pill-dot {\n  background: #9aa39d;\n}\n\n.scout-watching-meta-text,\n.scout-watching-meta-sep,\n.scout-watching-rating {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.2;\n  white-space: nowrap;\n}\n\n.scout-watching-meta-text {\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.scout-watching-meta-sep {\n  flex: 0 0 auto;\n  opacity: 0.55;\n}\n\n.scout-watching-rating {\n  flex: 0 0 auto;\n  color: #b4690e;\n  font-weight: 600;\n}\n\n.scout-watching-item-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  flex: 0 0 auto;\n}\n\n.scout-watching-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;\n}\n\n.scout-watching-copy-btn .lucide {\n  width: 13.5px;\n  height: 13.5px;\n}\n\n.scout-watching-copy-btn:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n  color: var(--scout-ink);\n}\n\n.scout-watching-copy-btn.is-copied {\n  border-color: #b7e4d1;\n  background: #eaf7f1;\n  color: #126b4b;\n}\n\n.scout-watching-chevron {\n  width: 14px;\n  height: 14px;\n  color: #aeb6b0;\n  pointer-events: none;\n  transition: transform 140ms ease, color 140ms ease;\n}\n\n.scout-watching-item:hover .scout-watching-chevron {\n  color: var(--scout-muted);\n  transform: translateX(1.5px);\n}\n\n.scout-watching-pager {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  margin-top: 10px;\n  padding-top: 9px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-watching-pager[hidden] {\n  display: none;\n}\n\n.scout-watching-page-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  height: 26px;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 500;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;\n}\n\n.scout-watching-page-btn .lucide {\n  width: 12.5px;\n  height: 12.5px;\n}\n\n.scout-watching-page-btn:hover:not(:disabled) {\n  border-color: #c2cbc4;\n  background: var(--scout-bg);\n}\n\n.scout-watching-page-btn:disabled {\n  opacity: 0.38;\n  cursor: not-allowed;\n}\n\n.scout-watching-page-numbers {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  min-width: 0;\n}\n\n.scout-watching-page-num {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 24px;\n  height: 24px;\n  padding: 0 5px;\n  border: 1px solid transparent;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: background-color 130ms ease, color 130ms ease;\n}\n\n.scout-watching-page-num:hover:not(.is-active) {\n  background: var(--scout-bg);\n  color: var(--scout-ink);\n}\n\n.scout-watching-page-num.is-active {\n  background: var(--scout-ink);\n  color: #fff;\n  font-weight: 600;\n}\n\n.scout-watching-page-ellipsis {\n  padding: 0 2px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  user-select: none;\n}\n\n.scout-watching-overview-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 10px;\n  padding: 7px 9px;\n  border: 1px solid #ead8ad;\n  border-radius: 8px;\n  background: #fdf9ee;\n}\n\n.scout-watching-overview-footer[hidden] {\n  display: none;\n}\n\n.scout-watching-draft-copy {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n\n.scout-watching-draft-badge {\n  flex: 0 0 auto;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: #f6e4b6;\n  color: #8a5607;\n  font-size: 10px;\n  font-weight: 700;\n  line-height: 1.4;\n}\n\n.scout-watching-draft-title {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  font-weight: 500;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-draft-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 1px;\n  flex: 0 0 auto;\n  padding: 2px 6px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: #8a5607;\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: background-color 130ms ease;\n}\n\n.scout-watching-draft-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-watching-draft-link:hover {\n  background: #f6e4b6;\n}\n\n.scout-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 10px;\n}\n\n.scout-review-head + .scout-review,\n.scout-review-head + .scout-review + .scout-review-display {\n  margin-top: 5px;\n}\n\n.scout-lexicon-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-toggle .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-lexicon-toggle-caret {\n  transition: transform 140ms ease;\n}\n\n.scout-lexicon-toggle:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-toggle.is-open {\n  border-color: #b7caf7;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-toggle.is-open .scout-lexicon-toggle-caret {\n  transform: rotate(180deg);\n}\n\n.scout-lexicon-toggle:disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n\n.scout-lexicon {\n  margin-top: 7px;\n  padding: 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-lexicon[hidden] {\n  display: none;\n}\n\n.scout-lexicon-tabs {\n  display: flex;\n  align-items: center;\n  gap: 3px;\n  overflow-x: auto;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--scout-line);\n  scrollbar-width: none;\n}\n\n.scout-lexicon-tabs::-webkit-scrollbar {\n  display: none;\n}\n\n.scout-lexicon-tab {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  flex: 0 0 auto;\n  padding: 3px 7px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n\n.scout-lexicon-tab:hover {\n  background: rgba(255, 255, 255, 0.75);\n  color: var(--scout-ink);\n}\n\n.scout-lexicon-tab.is-active {\n  border-color: var(--scout-line);\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-weight: 600;\n}\n\n.scout-lexicon-tab-count {\n  font-size: 9.5px;\n  font-weight: 500;\n  color: var(--scout-muted);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-lexicon-tab-count[hidden] {\n  display: none;\n}\n\n.scout-lexicon-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.scout-lexicon-toolbar[hidden] {\n  display: none;\n}\n\n.scout-lexicon-search {\n  position: relative;\n  display: flex;\n  align-items: center;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-lexicon-search .lucide {\n  position: absolute;\n  left: 7px;\n  width: 11.5px;\n  height: 11.5px;\n  color: var(--scout-muted);\n  pointer-events: none;\n}\n\n.scout-lexicon-filter {\n  width: 100%;\n  height: 25px;\n  padding: 2px 7px 2px 24px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  line-height: 1.3;\n  outline: none;\n}\n\n.scout-lexicon-filter:focus {\n  border-color: var(--scout-accent);\n}\n\n.scout-lexicon-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 25px;\n  height: 25px;\n  flex: 0 0 auto;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;\n}\n\n.scout-lexicon-refresh .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-lexicon-refresh:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-refresh:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-lexicon-refresh.is-spinning .lucide {\n  animation: scout-lexicon-spin 0.8s linear infinite;\n}\n\n@keyframes scout-lexicon-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-lexicon-status {\n  margin-top: 6px;\n  font-size: 10.5px;\n  line-height: 1.4;\n  color: var(--scout-muted);\n}\n\n.scout-lexicon-status[data-tone="warn"] {\n  color: var(--scout-warn);\n}\n\n.scout-lexicon-status[data-tone="error"] {\n  color: var(--scout-bad);\n}\n\n.scout-lexicon-status[hidden] {\n  display: none;\n}\n\n.scout-lexicon-body {\n  margin-top: 7px;\n}\n\n.scout-lexicon-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  max-height: 146px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.scout-lexicon-chip {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  padding: 2.5px 7.5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  line-height: 1.35;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  cursor: pointer;\n  transition: transform 80ms ease, border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-chip[data-category="characters"] {\n  border-color: #d2e0fb;\n  background: #f1f6ff;\n  color: #1e40af;\n}\n\n.scout-lexicon-chip[data-category="actors"] {\n  border-color: #c7e9e0;\n  background: #effaf7;\n  color: #0f766e;\n}\n\n.scout-lexicon-chip[data-category="staff"] {\n  border-color: #eedbbb;\n  background: #fcf6ec;\n  color: #92400e;\n}\n\n.scout-lexicon-chip[data-category="tags"] {\n  border-color: #dfd8f6;\n  background: #f6f3fd;\n  color: #5b21b6;\n}\n\n.scout-lexicon-chip[data-category="dimensions"] {\n  border-color: #d8ddd8;\n  background: var(--scout-panel);\n  color: #3f4842;\n}\n\n.scout-lexicon-chip:hover {\n  filter: brightness(0.96);\n}\n\n.scout-lexicon-chip:active {\n  transform: scale(0.97);\n}\n\n.scout-lexicon-chip.is-inserted {\n  border-color: var(--scout-good);\n  background: var(--scout-good);\n  color: #fff;\n}\n\n.scout-lexicon-chip.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-lexicon-more {\n  display: inline-flex;\n  margin-top: 6px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--scout-accent);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-lexicon-more:hover {\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}\n\n.scout-lexicon-summary {\n  max-height: 132px;\n  overflow-y: auto;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  line-height: 1.6;\n  white-space: pre-wrap;\n  word-break: break-word;\n  user-select: text;\n}\n\n.scout-lexicon-summary-footer {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.scout-lexicon-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 25px;\n  padding: 0 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-copy-btn .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-lexicon-copy-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-lexicon-copy-btn.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-lexicon-copy-btn:disabled {\n  cursor: not-allowed;\n  opacity: 0.5;\n}\n\n.scout-lexicon-empty {\n  padding: 8px 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  text-align: center;\n}\n\n.scout-lexicon-hint {\n  margin-top: 6px;\n  padding-top: 5px;\n  border-top: 1px dashed var(--scout-line);\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n}\n\n.scout-lexicon-hint[hidden] {\n  display: none;\n}\n\n.scout-review-head-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-toggle[hidden] {\n  display: none;\n}\n\n.scout-ai-review-toggle.is-loading .lucide:first-child {\n  animation: scout-spin 1.1s linear infinite;\n}\n\n.scout-ai-review-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  flex: 0 0 auto;\n}\n\n.scout-ai-review-dot[hidden] {\n  display: none;\n}\n\n.scout-ai-review-dot.is-loading {\n  opacity: 0.55;\n  animation: scout-ai-pulse 1s ease-in-out infinite;\n}\n\n@keyframes scout-ai-pulse {\n  0%, 100% { opacity: 0.35; }\n  50% { opacity: 1; }\n}\n\n.scout-ai-review {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-ai-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-ai-review-tabs {\n  padding-bottom: 0;\n  border-bottom: 0;\n}\n\n.scout-ai-review-tools {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex: 0 0 auto;\n}\n\n.scout-ai-review-undo {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  padding: 5px 7px;\n  border: 1px solid #c5d3f6;\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  color: var(--scout-text);\n  font-size: 11px;\n}\n\n.scout-ai-review-undo[hidden] {\n  display: none;\n}\n\n.scout-ai-review-undo-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n}\n\n.scout-ai-review-dismiss {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n}\n\n.scout-ai-review-dismiss:hover {\n  background: rgba(15, 23, 42, 0.06);\n  color: var(--scout-text);\n}\n\n.scout-ai-review-dismiss .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-ai-review-polish-controls {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n.scout-ai-review-polish-controls[hidden] {\n  display: none;\n}\n\n.scout-ai-review-polish-bar {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-tweak-input {\n  flex: 1 1 auto;\n  min-width: 0;\n  padding: 5px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-text);\n  font-size: 11.5px;\n  font-family: inherit;\n  outline: none;\n}\n\n.scout-ai-review-tweak-input:focus {\n  border-color: var(--scout-accent);\n}\n\n.scout-ai-review-tweaks {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.scout-ai-review-tweak-chip {\n  padding: 2px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.4;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-ai-review-tweak-chip:hover,\n.scout-ai-review-tweak-chip.is-active {\n  border-color: #b7caf7;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-ai-review-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.scout-ai-review-status {\n  padding: 8px 4px;\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-ai-review-empty {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  line-height: 1.5;\n}\n\n.scout-ai-review-empty p {\n  margin: 0;\n}\n\n.scout-ai-review-empty.is-error {\n  border-color: #f3c6c6;\n  color: #b42318;\n  background: #fff7f7;\n}\n\n.scout-ai-review-summary {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  padding: 6px 8px;\n  border: 1px solid #d5e0fa;\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  color: var(--scout-text);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.scout-ai-review-summary-copy {\n  display: flex;\n  align-items: baseline;\n  gap: 5px;\n  min-width: 0;\n  word-break: break-word;\n}\n\n.scout-ai-review-summary-label {\n  flex: 0 0 auto;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--scout-panel);\n  color: var(--scout-accent);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.scout-ai-review-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.scout-ai-review-card {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  padding: 7px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n}\n\n.scout-ai-review-card-head {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 5px;\n}\n\n.scout-ai-review-tag {\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-bg);\n  border: 1px solid var(--scout-line);\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  font-weight: 500;\n  line-height: 1.4;\n}\n\n.scout-ai-review-note {\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.4;\n}\n\n.scout-ai-review-text {\n  margin: 0;\n  color: var(--scout-text);\n  font-size: 12px;\n  line-height: 1.55;\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n\n.scout-ai-review-card-actions {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  padding: 3px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-text);\n  font-size: 11px;\n  font-family: inherit;\n  line-height: 1.35;\n  cursor: pointer;\n  flex: 0 0 auto;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-ai-review-btn .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-ai-review-btn:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-ai-review-btn-primary {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-ai-review-btn-primary:hover:not(:disabled) {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n  filter: brightness(0.95);\n}\n\n.scout-ai-review-btn-ghost {\n  border-color: transparent;\n  background: transparent;\n  color: var(--scout-muted);\n  padding: 2px 5px;\n}\n\n.scout-ai-review-btn-ghost:hover:not(:disabled) {\n  border-color: transparent;\n  background: rgba(15, 23, 42, 0.05);\n  color: var(--scout-text);\n}\n\n.scout-ai-review-btn.is-copied {\n  color: #0f766e;\n}\n\n.scout-ai-review-btn:disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n\n.scout-ai-review-meta {\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-field-grid-3 {\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n}\n';
+  var panel_default = ':host {\n  all: initial;\n  --scout-bg: #f7f7f4;\n  --scout-panel: #ffffff;\n  --scout-ink: #161917;\n  --scout-muted: #66706a;\n  --scout-line: #dfe3df;\n  --scout-accent: #2563eb;\n  --scout-accent-soft: #e8efff;\n  --scout-good: #16845b;\n  --scout-warn: #b66a16;\n  --scout-bad: #c13c3c;\n  --scout-shadow: 0 18px 48px rgb(18 25 21 / 18%);\n  color: var(--scout-ink);\n  font-family:\n    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui,\n    sans-serif;\n  font-size: 14px;\n  line-height: 1.5;\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"],\n.scout-panel[data-page-kind="bilibili-follow"] {\n  --scout-accent: #e45886;\n  --scout-accent-soft: #fff0f5;\n  --scout-good: #be3e6a;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nbutton,\ninput,\nselect,\ntextarea {\n  font: inherit;\n}\n\nbutton {\n  color: inherit;\n  -webkit-tap-highlight-color: transparent;\n}\n\n.scout-root {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 2147483646;\n}\n\n.scout-launcher {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  display: grid;\n  width: 44px;\n  height: 44px;\n  padding: 0;\n  border: 1px solid rgb(255 255 255 / 22%);\n  border-radius: 9px;\n  background: #17201b;\n  color: #fff;\n  box-shadow: 0 8px 26px rgb(10 15 12 / 28%);\n  cursor: grab;\n  place-items: center;\n  touch-action: none;\n  user-select: none;\n  transition:\n    transform 140ms ease,\n    background 140ms ease,\n    width 140ms ease,\n    height 140ms ease,\n    border-radius 140ms ease;\n}\n\n.scout-launcher:hover {\n  background: #25312a;\n  transform: translateY(-1px);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"] {\n  border-color: rgb(255 255 255 / 42%);\n  background: #9f2f58;\n  box-shadow: 0 9px 28px rgb(133 31 70 / 34%);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"]:hover {\n  background: #b43a67;\n}\n\n.scout-launcher:active {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-launcher.is-dragging {\n  cursor: grabbing;\n  transform: none;\n  transition: none;\n}\n\n.scout-launcher-label {\n  display: none;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1;\n  writing-mode: vertical-rl;\n}\n\n.scout-launcher.is-side-docked {\n  display: flex;\n  width: 24px;\n  height: 64px;\n  flex-direction: column;\n  gap: 4px;\n  padding: 5px 2px;\n}\n\n.scout-launcher[data-site-mode="passive"] {\n  width: 21px;\n  height: 56px;\n  border-color: rgb(255 255 255 / 16%);\n  border-radius: 7px 0 0 7px;\n  opacity: 0.62;\n  transform: translateX(3px);\n}\n\n.scout-launcher[data-site-mode="passive"]:hover,\n.scout-launcher[data-site-mode="passive"]:focus-visible {\n  opacity: 1;\n  transform: translateX(0);\n}\n\n.scout-launcher.is-side-docked .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-label {\n  display: block;\n  font-size: 9px;\n}\n\n.scout-launcher.is-docked-left {\n  border-radius: 0 8px 8px 0;\n}\n\n.scout-launcher.is-docked-right {\n  border-radius: 8px 0 0 8px;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-dot {\n  top: 3px;\n  right: 2px;\n  width: 8px;\n  height: 8px;\n}\n\n.scout-root button:focus-visible,\n.scout-root input:focus-visible,\n.scout-root select:focus-visible,\n.scout-root textarea:focus-visible {\n  outline: 2px solid var(--scout-accent);\n  outline-offset: 2px;\n}\n\n.scout-launcher .lucide {\n  width: 21px;\n  height: 21px;\n}\n\n.scout-launcher-dot {\n  position: absolute;\n  top: -3px;\n  right: -3px;\n  width: 10px;\n  height: 10px;\n  border: 2px solid #fff;\n  border-radius: 999px;\n  background: var(--scout-muted);\n}\n\n.scout-launcher-dot[data-tone="good"] {\n  background: var(--scout-good);\n}\n\n.scout-launcher-dot[data-tone="warn"] {\n  background: var(--scout-warn);\n}\n\n.scout-launcher-dot[data-tone="bad"] {\n  background: var(--scout-bad);\n}\n\n.scout-panel {\n  position: fixed;\n  right: 20px;\n  bottom: 64px;\n  display: flex;\n  overflow: hidden;\n  width: min(420px, calc(100vw - 24px));\n  height: min(680px, calc(100vh - 96px));\n  min-width: 340px;\n  min-height: 420px;\n  max-width: calc(100vw - 24px);\n  max-height: calc(100vh - 24px);\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  container-name: scout-panel;\n  container-type: inline-size;\n}\n\n.scout-panel-header {\n  cursor: grab;\n  touch-action: none;\n}\n\n.scout-panel.is-dragging,\n.scout-panel.is-dragging .scout-panel-header {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.scout-panel.is-dragging .scout-panel-header {\n  background: var(--scout-bg);\n}\n\n.scout-panel.is-resizing,\n.scout-panel.is-resizing * {\n  cursor: nwse-resize !important;\n  user-select: none;\n}\n\n.scout-resize-handle {\n  position: absolute;\n  right: 2px;\n  bottom: 2px;\n  z-index: 5;\n  width: 25px;\n  height: 25px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  cursor: nwse-resize;\n  touch-action: none;\n}\n\n.scout-resize-handle::before,\n.scout-resize-handle::after {\n  position: absolute;\n  right: 5px;\n  bottom: 5px;\n  width: 10px;\n  height: 10px;\n  border-right: 2px solid #9aa39d;\n  border-bottom: 2px solid #9aa39d;\n  content: "";\n}\n\n.scout-resize-handle::after {\n  right: 9px;\n  bottom: 9px;\n  width: 5px;\n  height: 5px;\n  opacity: 0.55;\n}\n\n.scout-drag-indicator {\n  display: inline-grid;\n  width: 24px;\n  height: 30px;\n  flex: 0 0 auto;\n  color: #98a09b;\n  place-items: center;\n}\n\n.scout-drag-indicator .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-dock-button:hover {\n  color: var(--scout-accent);\n}\n\n.scout-settings-backdrop {\n  position: fixed;\n  z-index: 2147483645;\n  inset: 0;\n  background: rgb(12 18 14 / 24%);\n}\n\n.scout-cover-viewer {\n  position: fixed;\n  z-index: 2147483647;\n  display: grid;\n  padding: 28px;\n  background: rgb(7 11 9 / 88%);\n  cursor: zoom-out;\n  inset: 0;\n  place-items: center;\n}\n\n.scout-cover-viewer-image {\n  display: block;\n  width: auto;\n  max-width: min(92vw, 900px);\n  height: auto;\n  max-height: min(84vh, 1100px);\n  border: 1px solid rgb(255 255 255 / 24%);\n  border-radius: 10px;\n  object-fit: contain;\n  box-shadow: 0 30px 90px rgb(0 0 0 / 50%);\n  cursor: default;\n}\n\n.scout-cover-viewer-title {\n  position: absolute;\n  right: 28px;\n  bottom: 18px;\n  left: 28px;\n  margin: 0;\n  color: rgb(255 255 255 / 72%);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-cover-viewer-close {\n  position: absolute;\n  top: 18px;\n  right: 18px;\n  border-color: rgb(255 255 255 / 28%);\n  background: rgb(15 22 18 / 76%);\n  color: #fff;\n  cursor: pointer;\n}\n\n.scout-settings-window {\n  position: fixed;\n  top: 50%;\n  left: 50%;\n  z-index: 2147483647;\n  display: flex;\n  overflow: hidden;\n  width: min(430px, calc(100vw - 24px));\n  max-height: min(780px, calc(100vh - 48px));\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  transform: translate(-50%, -50%);\n}\n\n.scout-panel[hidden],\n.scout-settings-window[hidden],\n.scout-settings-backdrop[hidden],\n.scout-view[hidden],\n[hidden] {\n  display: none !important;\n}\n\n.scout-header {\n  display: flex;\n  min-height: 54px;\n  align-items: center;\n  gap: 10px;\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-brand-mark {\n  display: grid;\n  width: 30px;\n  height: 30px;\n  flex: 0 0 auto;\n  border-radius: 7px;\n  background: #17201b;\n  color: #fff;\n  place-items: center;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-brand-mark {\n  background: #9f2f58;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-section-title .lucide {\n  color: #c74574;\n}\n\n.scout-brand-mark .lucide {\n  width: 17px;\n  height: 17px;\n}\n\n.scout-brand {\n  min-width: 0;\n  flex: 1;\n}\n\n.scout-brand-title {\n  overflow: hidden;\n  margin: 0;\n  font-size: 14px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1.25;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-brand-state {\n  overflow: hidden;\n  margin: 2px 0 0;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-icon-button {\n  display: inline-grid;\n  width: 30px;\n  height: 30px;\n  padding: 0;\n  flex: 0 0 auto;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-icon-button:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-icon-button .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-body {\n  overflow: auto;\n  min-height: 0;\n  flex: 1;\n  overscroll-behavior: contain;\n}\n\n.scout-view {\n  padding: 14px;\n}\n\n.scout-result-head {\n  padding: 4px 2px 13px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-result-head.has-cover {\n  display: grid;\n  grid-template-columns: clamp(96px, 29%, 148px) minmax(0, 1fr);\n  gap: 14px;\n  align-items: start;\n}\n\n.scout-result-copy {\n  min-width: 0;\n}\n\n.scout-cover {\n  display: block;\n  overflow: hidden;\n  width: 100%;\n  padding: 0;\n  aspect-ratio: 3 / 4;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n  cursor: zoom-in;\n  box-shadow: 0 8px 20px rgb(19 28 23 / 12%);\n  transition:\n    transform 140ms ease,\n    box-shadow 140ms ease;\n}\n\n.scout-cover:hover:not(:disabled) {\n  transform: translateY(-1px);\n  box-shadow: 0 12px 26px rgb(19 28 23 / 18%);\n}\n\n.scout-cover-image {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-eyebrow {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 7px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n}\n\n.scout-confidence {\n  display: inline-flex;\n  align-items: center;\n  min-height: 19px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n}\n\n.scout-confidence[data-tone="good"] {\n  background: #e5f5ed;\n  color: #116b49;\n}\n\n.scout-confidence[data-tone="warn"] {\n  background: #fff1df;\n  color: #8a4c0a;\n}\n\n.scout-title {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 760;\n  letter-spacing: 0;\n  line-height: 1.2;\n  overflow-wrap: anywhere;\n}\n\n.scout-subtitle {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 12px;\n  overflow-wrap: anywhere;\n}\n\n.scout-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 12px;\n}\n\n.scout-button {\n  display: inline-flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 650;\n  text-decoration: none;\n  cursor: pointer;\n  transition:\n    transform 110ms ease,\n    border-color 110ms ease,\n    background 110ms ease,\n    box-shadow 110ms ease;\n}\n\n.scout-button:hover {\n  background: var(--scout-bg);\n}\n\n.scout-button:active:not(:disabled) {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-button.is-confirmed {\n  animation: scout-confirm 420ms ease;\n}\n\n.scout-button[data-variant="primary"] {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-button[data-variant="primary"]:hover {\n  background: #1d4fd0;\n}\n\n.scout-button[data-variant="danger"] {\n  border-color: var(--scout-bad);\n  background: var(--scout-bad);\n  color: #fff;\n}\n\n.scout-button[data-variant="danger"]:hover:not(:disabled) {\n  border-color: #a62f2f;\n  background: #a62f2f;\n}\n\n.scout-button:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-button .lucide {\n  width: 14px;\n  height: 14px;\n}\n\n.scout-spin {\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-button.is-loading .lucide {\n  animation: scout-spin 900ms linear infinite;\n}\n\n@keyframes scout-confirm {\n  0% {\n    box-shadow: 0 0 0 0 rgb(37 99 235 / 32%);\n  }\n\n  100% {\n    box-shadow: 0 0 0 8px rgb(37 99 235 / 0%);\n  }\n}\n\n@keyframes scout-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-search {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 12px;\n}\n\n.scout-search-field {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-search-field > .lucide {\n  position: absolute;\n  top: 50%;\n  left: 10px;\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.scout-search .scout-button {\n  flex-shrink: 0;\n  min-height: 34px;\n}\n\n.scout-search input,\n.scout-field input,\n.scout-field select,\n.scout-review {\n  width: 100%;\n  min-height: 34px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fff;\n  color: var(--scout-ink);\n}\n\n.scout-search input {\n  padding: 6px 9px 6px 32px;\n}\n\n.scout-field input,\n.scout-field select {\n  padding: 6px 9px;\n}\n\n.scout-field input::placeholder {\n  color: #929a95;\n}\n\n.scout-review {\n  min-height: 82px;\n  margin-top: 10px;\n  padding: 8px 9px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-review:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-evidence {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 9px;\n}\n\n.scout-evidence-item {\n  display: inline-flex;\n  min-height: 22px;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: var(--scout-bg);\n  color: #4e5752;\n  font-size: 10px;\n  font-weight: 650;\n}\n\n.scout-evidence-item .lucide {\n  width: 12px;\n  height: 12px;\n  color: var(--scout-muted);\n}\n\n.scout-section {\n  padding: 14px 0;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-section:first-child {\n  padding-top: 0;\n  border-top: 0;\n}\n\n.scout-section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0 0 10px;\n  font-size: 12px;\n  font-weight: 750;\n  letter-spacing: 0;\n}\n\n.scout-section-title .lucide {\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n}\n\n.scout-list {\n  display: grid;\n  gap: 0;\n  margin: 7px 0 0;\n}\n\n.scout-list-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 10px;\n  align-items: center;\n  padding: 8px 7px;\n  border: 0;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  background: transparent;\n  color: var(--scout-ink);\n  font: inherit;\n  text-align: left;\n  transition:\n    transform 100ms ease,\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-list-row:first-child {\n  border-top: 0;\n}\n\nbutton.scout-list-row {\n  cursor: pointer;\n}\n\nbutton.scout-list-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\nbutton.scout-list-row:active {\n  transform: scale(0.988);\n  background: var(--scout-accent-soft);\n}\n\n.scout-list-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #b9caf6;\n}\n\n.scout-list-copy {\n  min-width: 0;\n}\n\n.scout-list-title {\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-list-meta {\n  overflow: hidden;\n  margin-top: 2px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-score {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-row-tail {\n  display: inline-flex;\n  min-width: 48px;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 4px;\n}\n\n.scout-row-check {\n  display: inline-grid;\n  width: 17px;\n  height: 17px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  color: #fff;\n  opacity: 0;\n  place-items: center;\n  transform: scale(0.7);\n  transition:\n    opacity 120ms ease,\n    transform 120ms ease;\n}\n\n.scout-row-check .lucide {\n  width: 11px;\n  height: 11px;\n  stroke-width: 3;\n}\n\n.scout-list-row.is-selected .scout-row-check {\n  opacity: 1;\n  transform: scale(1);\n}\n\n.scout-batch-heading {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-batch-heading .scout-section-title {\n  min-width: 0;\n  margin-bottom: 0;\n}\n\n.scout-batch-heading .scout-section-title span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-summary {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress {\n  margin-top: 9px;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fafbfa;\n}\n\n.scout-batch-progress-copy {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  color: var(--scout-muted);\n  font-size: 10px;\n}\n\n.scout-batch-progress-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-progress-value {\n  flex: 0 0 auto;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress-bar {\n  position: relative;\n  overflow: hidden;\n  height: 4px;\n  margin-top: 7px;\n  border-radius: 999px;\n  background: #e7ebe8;\n}\n\n.scout-batch-progress-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--scout-accent);\n  transition: width 160ms ease;\n}\n\n.scout-batch-progress-bar[data-mode="indeterminate"]\n  .scout-batch-progress-fill {\n  width: 38%;\n  animation: scout-progress-indeterminate 1.15s ease-in-out infinite;\n}\n\n.scout-batch-list {\n  margin-top: 8px;\n}\n\n.scout-batch-skeleton {\n  display: grid;\n}\n\n.scout-batch-skeleton-row {\n  display: grid;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) 42px;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-batch-skeleton-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-skeleton-check,\n.scout-batch-skeleton-title,\n.scout-batch-skeleton-meta,\n.scout-batch-skeleton-tail {\n  display: block;\n  border-radius: 4px;\n  background: #e7ebe8;\n  animation: scout-skeleton-pulse 1.1s ease-in-out infinite alternate;\n}\n\n.scout-batch-skeleton-check {\n  width: 15px;\n  height: 15px;\n  border-radius: 4px;\n}\n\n.scout-batch-skeleton-copy {\n  display: grid;\n  gap: 5px;\n}\n\n.scout-batch-skeleton-title {\n  width: min(76%, 180px);\n  height: 9px;\n}\n\n.scout-batch-skeleton-meta {\n  width: min(48%, 120px);\n  height: 7px;\n}\n\n.scout-batch-skeleton-tail {\n  width: 40px;\n  height: 7px;\n}\n\n@keyframes scout-progress-indeterminate {\n  from {\n    transform: translateX(-105%);\n  }\n\n  to {\n    transform: translateX(270%);\n  }\n}\n\n@keyframes scout-skeleton-pulse {\n  from {\n    opacity: 0.5;\n  }\n\n  to {\n    opacity: 0.95;\n  }\n}\n\n.scout-batch-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) auto;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-batch-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\n.scout-batch-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #e1a7ba;\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-accent) 35%, white);\n}\n\n.scout-batch-row.is-unmatched {\n  cursor: default;\n  opacity: 0.62;\n}\n\n.scout-batch-checkbox {\n  width: 16px;\n  height: 16px;\n  margin: 0;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-batch-checkbox:disabled {\n  cursor: not-allowed;\n}\n\n.scout-batch-message {\n  margin: 0;\n  padding: 15px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-batch-status {\n  position: relative;\n  margin: 9px 0 0;\n  padding: 8px 9px 8px 26px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f6f8f6;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n\n.scout-batch-status::before {\n  position: absolute;\n  top: 9px;\n  left: 9px;\n  width: 9px;\n  height: 9px;\n  border: 2px solid currentColor;\n  border-radius: 999px;\n  content: "";\n}\n\n.scout-batch-status[data-tone="success"] {\n  border-color: #9ed4bf;\n  background: #eff9f4;\n  color: #126b4c;\n}\n\n.scout-batch-status[data-tone="progress"] {\n  border-color: #a9bee9;\n  background: #f0f5ff;\n  color: #2452a8;\n}\n\n.scout-batch-status[data-tone="progress"]::before {\n  border-color: #2452a8;\n  border-right-color: transparent;\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-batch-status[data-tone="warning"] {\n  border-color: #e4c477;\n  background: #fff9eb;\n  color: #7d5516;\n}\n\n.scout-batch-status[data-tone="error"] {\n  border-color: #e4a1a8;\n  background: #fff3f4;\n  color: #a32f3d;\n}\n\n.scout-batch-status[hidden] {\n  display: none;\n}\n\n.scout-batch-note {\n  margin: 6px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-batch-note[data-tone="warn"] {\n  color: #92631d;\n}\n\n.scout-batch-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-batch-toolbar .scout-button {\n  min-height: 30px;\n  padding: 5px 9px;\n  font-size: 11px;\n}\n\n.scout-batch-load-more {\n  width: 100%;\n  min-height: 34px;\n  margin-top: 6px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font: inherit;\n  font-size: 10px;\n}\n\n.scout-batch-load-more:hover {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-suggestions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-suggestion {\n  display: inline-flex;\n  min-height: 28px;\n  max-width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease;\n}\n\n.scout-suggestion:hover {\n  border-color: #bdc7c0;\n  background: var(--scout-bg);\n}\n\n.scout-suggestion:active {\n  transform: translateY(1px) scale(0.985);\n  background: var(--scout-accent-soft);\n}\n\n.scout-suggestion-title {\n  overflow: hidden;\n  max-width: 215px;\n  font-size: 11px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-suggestion-source {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 9px;\n}\n\n.scout-record-head {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-record-head .scout-section-title {\n  flex: 0 0 auto;\n  margin-bottom: 0;\n}\n\n.scout-record-context {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n}\n\n.scout-record-item {\n  min-width: 0;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-reselect {\n  display: inline-flex;\n  min-height: 24px;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-weight: 650;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-reselect:hover {\n  border-color: #b9caf6;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-reselect:active {\n  transform: scale(0.96);\n}\n\n.scout-reselect .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record:focus {\n  outline: none;\n}\n\n.scout-record-rating-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 0;\n}\n\n.scout-record-value {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-rating-options {\n  display: grid;\n  grid-template-columns: repeat(10, minmax(0, 1fr));\n  gap: 3px;\n  margin-top: 6px;\n}\n\n.scout-rating-option {\n  display: grid;\n  min-width: 0;\n  height: 29px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n  place-items: center;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-review {\n  flex: 1;\n  min-height: 112px;\n  margin-top: 10px;\n  padding: 10px 11px;\n  line-height: 1.65;\n  resize: vertical;\n}\n\n.scout-review-display {\n  position: relative;\n  display: block;\n  flex: 1;\n  min-height: 112px;\n  margin: 10px 0 0;\n  padding: 17px 16px 14px 28px;\n  border: 1px solid #d9e2dc;\n  border-left: 3px solid var(--scout-accent);\n  border-radius: 7px;\n  outline: 0;\n  background: linear-gradient(135deg, #f8faf8, #f2f5f2);\n  color: #26312c;\n  cursor: text;\n}\n\n.scout-review-display:hover,\n.scout-review-display:focus-visible {\n  border-color: #b9c9bf;\n  box-shadow: inset 0 0 0 1px rgb(37 99 235 / 8%);\n}\n\n.scout-review-display-mark {\n  position: absolute;\n  top: 1px;\n  left: 9px;\n  color: color-mix(in srgb, var(--scout-accent) 54%, white);\n  font-family: Georgia, "Songti SC", serif;\n  font-size: 32px;\n  line-height: 1;\n}\n\n.scout-review-display-text {\n  display: block;\n  overflow-wrap: anywhere;\n  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;\n  font-size: 15px;\n  font-weight: 500;\n  line-height: 1.72;\n  white-space: pre-wrap;\n}\n\n.scout-rating-option:hover:not(:disabled) {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-rating-option:active:not(:disabled) {\n  transform: scale(0.94);\n}\n\n.scout-rating-option.is-selected {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-rating-option:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-footer {\n  display: grid;\n  min-width: 0;\n  gap: 7px;\n  margin-top: 9px;\n}\n\n.scout-record-footer .scout-footer-status {\n  min-width: 0;\n  overflow: hidden;\n  padding: 4px 6px;\n  border-radius: 5px;\n  color: var(--scout-muted);\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="progress"] {\n  background: #edf3ff;\n  color: #2452a8;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="success"] {\n  background: #eaf7f1;\n  color: #126b4c;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="warning"] {\n  background: #fff7e7;\n  color: #805713;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="error"] {\n  background: #fff0f2;\n  color: #a32f3d;\n}\n\n.scout-record-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n}\n\n.scout-record-actions .scout-button {\n  min-height: 30px;\n  padding: 4px 8px;\n  font-size: 10px;\n}\n\n@media (max-width: 520px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n.scout-record-remote-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  margin-top: 9px;\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 650;\n  text-decoration: none;\n}\n\n.scout-record-remote-link:hover {\n  text-decoration: underline;\n}\n\n.scout-record-remote-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record-remote-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 10px;\n  margin-top: 9px;\n}\n\n.scout-record-remote-bar .scout-record-remote-link {\n  margin-top: 0;\n}\n\n.scout-record-delete-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  margin-left: auto;\n  padding: 2px 6px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: #a32f3d;\n  font-size: 10px;\n  font-weight: 650;\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    border-color 120ms ease,\n    color 120ms ease;\n}\n\n.scout-record-delete-link:hover:not(:disabled) {\n  border-color: #f0c2c7;\n  background: #fff0f2;\n  color: #87212d;\n}\n\n.scout-record-delete-link:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-delete-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-delete-confirm {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e8b4ba;\n  border-radius: 7px;\n  background: #fff5f6;\n  color: #6e1f29;\n  box-shadow: 0 0 0 3px rgb(193 60 60 / 9%);\n}\n\n.scout-delete-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-delete-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n  color: var(--scout-bad);\n}\n\n.scout-delete-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-delete-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #f0cfd3;\n}\n\n.scout-delete-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-delete-copy strong,\n.scout-delete-copy span,\n.scout-delete-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-delete-copy strong {\n  font-size: 10px;\n}\n\n.scout-delete-copy span,\n.scout-delete-row code {\n  color: #8f3a45;\n  font-size: 9px;\n}\n\n.scout-delete-row code {\n  max-width: 128px;\n}\n\n.scout-delete-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-duplicate-warning {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e6c77a;\n  border-radius: 7px;\n  background: #fffaf0;\n  color: #5f4917;\n}\n\n.scout-duplicate-warning[data-kind="existing"] {\n  border-color: #e49b5a;\n  background: #fff5e9;\n  box-shadow: 0 0 0 3px rgb(228 155 90 / 12%);\n}\n\n.scout-duplicate-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-duplicate-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-duplicate-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-duplicate-list {\n  display: grid;\n  gap: 6px;\n}\n\n.scout-duplicate-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #ead9ad;\n}\n\n.scout-duplicate-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-duplicate-copy strong,\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-duplicate-copy strong {\n  font-size: 10px;\n}\n\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  color: #80672e;\n  font-size: 9px;\n}\n\n.scout-duplicate-row code {\n  max-width: 110px;\n}\n\n.scout-duplicate-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-empty {\n  padding: 18px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-diagnostics {\n  margin-top: 12px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-diagnostics summary {\n  cursor: pointer;\n}\n\n.scout-diagnostics ul {\n  margin: 7px 0 0;\n  padding-left: 18px;\n}\n\n.scout-field {\n  display: grid;\n  gap: 5px;\n  margin-top: 10px;\n}\n\n.scout-field:first-child {\n  margin-top: 0;\n}\n\n.scout-field > span,\n.scout-range-label {\n  color: #3d4641;\n  font-size: 11px;\n  font-weight: 650;\n}\n\n.scout-field-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n\n.scout-switch {\n  display: flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 3px 0;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.scout-switch input {\n  position: relative;\n  width: 34px;\n  height: 19px;\n  flex: 0 0 auto;\n  appearance: none;\n  border: 1px solid #c6ccc8;\n  border-radius: 999px;\n  background: #dfe3df;\n  cursor: pointer;\n  transition: background 120ms ease;\n}\n\n.scout-switch input::after {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 13px;\n  height: 13px;\n  border-radius: 999px;\n  background: #fff;\n  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);\n  content: "";\n  transition: transform 120ms ease;\n}\n\n.scout-switch input:checked {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n}\n\n.scout-switch input:checked::after {\n  transform: translateX(15px);\n}\n\n.scout-range-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.scout-range-head output {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-range {\n  width: 100%;\n  margin: 5px 0 0;\n  accent-color: var(--scout-accent);\n}\n\n.scout-note {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-note[data-tone="good"] {\n  color: #116b49;\n}\n\n.scout-note[data-tone="bad"] {\n  color: #a13c1d;\n}\n\n.scout-onboarding {\n  margin: 10px 0 12px;\n  padding: 10px 11px;\n  border: 1px solid #cdd9f2;\n  border-radius: 7px;\n  background: #f4f7fd;\n}\n\n.scout-onboarding h4 {\n  margin: 0;\n  color: #26334c;\n  font-size: 11px;\n  font-weight: 750;\n}\n\n.scout-onboarding h4 + * {\n  margin-top: 7px;\n}\n\n.scout-onboarding h4:not(:first-child) {\n  margin-top: 11px;\n  padding-top: 10px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-repo-roles {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n\n.scout-repo-role {\n  display: grid;\n  min-width: 0;\n  gap: 3px;\n  padding: 8px;\n  border: 1px solid #d7e1f3;\n  border-radius: 6px;\n  background: #fff;\n}\n\n.scout-repo-role-own {\n  border-color: #bccef0;\n  background: #edf3ff;\n}\n\n.scout-repo-role-label {\n  color: #62708a;\n  font-size: 9px;\n  font-weight: 750;\n}\n\n.scout-repo-role strong {\n  overflow: hidden;\n  color: #25334d;\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-repo-role small {\n  color: #657187;\n  font-size: 9px;\n  line-height: 1.4;\n}\n\n.scout-onboarding ol {\n  margin: 7px 0 9px;\n  padding-left: 18px;\n  color: #4e5c72;\n  font-size: 10px;\n  line-height: 1.55;\n}\n\n.scout-onboarding-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-setup-checklist {\n  display: grid;\n  gap: 4px;\n  margin-top: 9px;\n  padding-top: 9px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-setup-step {\n  display: grid;\n  min-height: 25px;\n  grid-template-columns: 14px minmax(0, 1fr) auto;\n  gap: 6px;\n  align-items: center;\n  color: #4e5c72;\n  font-size: 10px;\n}\n\n.scout-setup-step .lucide {\n  width: 13px;\n  height: 13px;\n  color: #9aa5b8;\n}\n\n.scout-setup-state {\n  overflow: hidden;\n  max-width: 150px;\n  color: #7d879a;\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-setup-step[data-state="ready"] .lucide,\n.scout-setup-step[data-state="ready"] .scout-setup-state {\n  color: #16845b;\n}\n\n.scout-setup-step[data-state="bad"] .lucide,\n.scout-setup-step[data-state="bad"] .scout-setup-state {\n  color: #b33245;\n}\n\n.scout-setup-step[data-state="bad"] {\n  color: #913044;\n}\n\n.scout-setup-summary {\n  margin: 2px 0 0;\n  color: #52627d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n.scout-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-footer-status {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-footer-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: 6px;\n}\n\n.scout-toast {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  left: 10px;\n  display: grid;\n  max-height: min(190px, calc(100% - 20px));\n  grid-template-columns: 22px minmax(0, 1fr) 22px;\n  gap: 9px;\n  align-items: start;\n  overflow: auto;\n  padding: 10px;\n  border: 1px solid rgb(255 255 255 / 18%);\n  border-radius: 8px;\n  background: #17201b;\n  color: #fff;\n  font-size: 11px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);\n  animation: scout-toast-in 160ms ease-out;\n  z-index: 8;\n}\n\n.scout-toast::after {\n  position: absolute;\n  right: 0;\n  bottom: 0;\n  left: 0;\n  height: 2px;\n  background: currentColor;\n  content: "";\n  opacity: 0.42;\n  transform-origin: left;\n}\n\n.scout-toast[data-auto-dismiss="true"]::after {\n  animation: scout-toast-progress var(--scout-toast-duration) linear forwards;\n}\n\n.scout-toast[data-tone="success"] {\n  border-color: #2d9d76;\n  background: #0f3d2e;\n}\n\n.scout-toast[data-tone="warning"] {\n  border-color: #d8a441;\n  background: #49330f;\n}\n\n.scout-toast[data-tone="error"] {\n  border-color: #e16d78;\n  background: #4b1720;\n}\n\n.scout-toast[data-tone="progress"] {\n  border-color: #7295e5;\n  background: #142b55;\n}\n\n.scout-toast-icon {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  border-radius: 999px;\n  background: rgb(255 255 255 / 10%);\n  place-items: center;\n}\n\n.scout-toast-icon .lucide {\n  width: 15px;\n  height: 15px;\n  stroke-width: 2.25;\n}\n\n.scout-toast-copy {\n  min-width: 0;\n}\n\n.scout-toast-title,\n.scout-toast-message {\n  display: block;\n  overflow-wrap: anywhere;\n}\n\n.scout-toast-title {\n  margin: 0 0 2px;\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-toast-message {\n  margin: 0;\n  color: rgb(255 255 255 / 78%);\n  line-height: 1.55;\n  white-space: pre-wrap;\n}\n\n.scout-toast-close {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: rgb(255 255 255 / 70%);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-toast-close:hover {\n  background: rgb(255 255 255 / 12%);\n  color: #fff;\n}\n\n.scout-toast-close .lucide {\n  width: 13px;\n  height: 13px;\n}\n\n@keyframes scout-toast-in {\n  from {\n    opacity: 0;\n    transform: translateY(5px);\n  }\n\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@keyframes scout-toast-progress {\n  from {\n    transform: scaleX(1);\n  }\n\n  to {\n    transform: scaleX(0);\n  }\n}\n\n@media (max-width: 520px) {\n  .scout-root {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher[data-site-mode="passive"] {\n    right: 0;\n    bottom: 0;\n  }\n\n  .scout-panel {\n    right: 12px;\n    bottom: 64px;\n    left: 12px;\n    width: auto;\n    height: min(720px, calc(100vh - 84px));\n    min-width: 0;\n    max-height: calc(100vh - 84px);\n  }\n\n  .scout-resize-handle {\n    display: none;\n  }\n\n  .scout-settings-window {\n    width: calc(100vw - 24px);\n    max-height: calc(100vh - 24px);\n  }\n\n  .scout-repo-roles {\n    grid-template-columns: 1fr;\n  }\n\n  .scout-setup-state {\n    max-width: 120px;\n  }\n}\n\n@container scout-panel (max-width: 380px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n@media (prefers-color-scheme: dark) {\n  :host {\n    --scout-bg: #eef0ed;\n    --scout-panel: #ffffff;\n    --scout-ink: #161917;\n    --scout-muted: #66706a;\n    --scout-line: #dfe3df;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  * {\n    scroll-behavior: auto !important;\n    transition: none !important;\n    animation-duration: 0.01ms !important;\n    animation-iteration-count: 1 !important;\n  }\n}\n\n.scout-mode-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-mode-switch {\n  display: inline-grid;\n  grid-template-columns: repeat(2, minmax(0, auto));\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f1f5f9;\n  gap: 2px;\n}\n\n.scout-mode-option {\n  min-height: 25px;\n  padding: 2px 10px;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 11px;\n  font-weight: 600;\n  transition:\n    background 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-mode-option.is-selected {\n  background: #fff;\n  color: var(--scout-ink);\n  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);\n}\n\n.scout-mode-option[data-mode="watching"].is-selected {\n  color: #0f766e;\n}\n\n.scout-mode-option:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-mode-hint {\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-mode-hint[data-tone="watching"] {\n  color: #0f766e;\n  font-weight: 600;\n}\n\n.scout-mode-hint[data-tone="locked"] {\n  color: #b45309;\n}\n\n.scout-episode-row {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin-bottom: 8px;\n  padding: 7px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f8fafc;\n}\n\n.scout-episode-row.is-known-watching {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n}\n\n.scout-episode-row.is-plan-to-watch {\n  border-color: #f3d17a;\n  background: #fffcf4;\n}\n\n.scout-episode-row[hidden] {\n  display: none;\n}\n\n.scout-episode-head {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 8px;\n}\n\n.scout-episode-meta {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n\n.scout-episode-primary {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n\n.scout-episode-primary .lucide {\n  width: 13px;\n  height: 13px;\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n}\n\n.scout-episode-row.is-known-watching .scout-episode-primary .lucide {\n  color: #0f766e;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-primary .lucide {\n  color: #b45309;\n}\n\n.scout-episode-label {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-label {\n  color: #8a5a00;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label::after {\n  margin-left: 5px;\n  opacity: 0.55;\n  content: "·";\n}\n\n.scout-episode-value {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-value {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-value.is-plan-to-watch {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border: 1px solid #f0c969;\n  border-radius: 999px;\n  background: #fef3c7;\n  color: #8a5a00;\n  font-size: 11px;\n  font-weight: 700;\n}\n\n.scout-episode-sub {\n  padding-left: 18px;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-sub {\n  color: #0f766e;\n  opacity: 0.84;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-sub {\n  color: #9a6700;\n  opacity: 0.88;\n}\n\n.scout-episode-sub[hidden] {\n  display: none;\n}\n\n.scout-episode-controls {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n  margin-left: auto;\n}\n\n.scout-episode-controls[hidden] {\n  display: none;\n}\n\n.scout-episode-latest-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.scout-episode-quick-next,\n.scout-episode-toggle {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-quick-next:not(:disabled),\n.scout-episode-row.is-plan-to-watch .scout-episode-quick-next:not(:disabled) {\n  border-color: #0f766e;\n  background: #fff;\n  color: #0f766e;\n}\n\n.scout-episode-quick-next:hover:not(:disabled),\n.scout-episode-toggle:hover:not(:disabled),\n.scout-episode-row.is-picker-open .scout-episode-toggle {\n  border-color: #0f766e;\n  color: #0f766e;\n  background: #ccfbf1;\n}\n\n.scout-episode-quick-next:disabled,\n.scout-episode-toggle:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-quick-next.is-caught-up:disabled {\n  border-color: #99f6e4;\n  background: #e6fffa;\n  color: #0f766e;\n  opacity: 0.86;\n}\n\n.scout-episode-quick-next .lucide,\n.scout-episode-toggle .lucide {\n  width: 12px;\n  height: 12px;\n  transition: transform 150ms ease;\n}\n\n.scout-episode-row.is-picker-open .scout-episode-toggle .lucide {\n  transform: rotate(180deg);\n}\n\n.scout-episode-picker {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-episode-picker[hidden] {\n  display: none;\n}\n\n.scout-episode-picker-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.scout-episode-quick-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.scout-episode-chip {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 2px;\n  height: 24px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\n.scout-episode-chip .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-episode-chip:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip:hover:not(:disabled) {\n  border-color: #c2850c;\n  color: #8a5a00;\n  background: #fef9ec;\n}\n\n.scout-episode-chip.is-selected {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 600;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip.is-selected {\n  border-color: #b7791f;\n  background: #d69e2e;\n  color: #fff;\n}\n\n.scout-episode-chip:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-jump {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-episode-input {\n  width: 52px;\n  height: 24px;\n  padding: 0 5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  appearance: textfield;\n  -moz-appearance: textfield;\n}\n\n.scout-episode-input::-webkit-outer-spin-button,\n.scout-episode-input::-webkit-inner-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.scout-episode-input:focus {\n  outline: none;\n  border-color: #0f766e;\n  box-shadow: 0 0 0 2px rgb(15 118 110 / 15%);\n}\n\n.scout-episode-input[aria-invalid="true"] {\n  border-color: var(--scout-bad);\n}\n\n.scout-episode-grid {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(0, 1fr));\n  gap: 5px;\n}\n\n.scout-episode-tile {\n  height: 28px;\n  padding: 0 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;\n}\n\n.scout-episode-tile:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-watched {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-unaired {\n  border-style: dashed;\n  color: var(--scout-muted);\n  opacity: 0.72;\n}\n\n.scout-episode-tile.is-selected {\n  border-color: #0f766e;\n  border-style: solid;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 700;\n  opacity: 1;\n}\n\n.scout-episode-tile:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-pager {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.scout-episode-pager[hidden] {\n  display: none;\n}\n\n.scout-episode-page-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  height: 25px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-episode-page-btn .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-episode-page-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-page-btn:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-page-select {\n  height: 25px;\n  padding: 0 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.scout-episode-source {\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.scout-manga-note {\n  margin-top: 10px;\n  padding: 6px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-panel);\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-manga-note[hidden] {\n  display: none;\n}\n\n.scout-result-head.has-cover .scout-manga-note {\n  grid-column: 1 / -1;\n  margin-top: 0;\n}\n\n.scout-manga-main {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 6px;\n}\n\n.scout-manga-trigger {\n  display: inline-flex;\n  flex: 1 1 auto;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 7px;\n  min-width: 0;\n  padding: 2px 5px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-ink);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-trigger:hover,\n.scout-manga-trigger:focus-visible {\n  background: var(--scout-bg);\n}\n\n.scout-manga-trigger.is-copied {\n  background: rgb(22 132 91 / 10%);\n}\n\n.scout-manga-label {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-good);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.scout-manga-label svg {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-manga-summary {\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-copy-hint {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 3px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  opacity: 0.72;\n  transition: opacity 140ms ease, color 140ms ease;\n}\n\n.scout-manga-copy-hint svg {\n  width: 10.5px;\n  height: 10.5px;\n}\n\n.scout-manga-trigger:hover .scout-manga-copy-hint,\n.scout-manga-trigger:focus-visible .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-ink);\n}\n\n.scout-manga-trigger.is-copied .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-good);\n}\n\n.scout-manga-links {\n  display: inline-flex;\n  flex: 0 0 auto;\n  flex-wrap: wrap;\n  gap: 4px;\n  margin-left: auto;\n}\n\n.scout-manga-links[hidden] {\n  display: none;\n}\n\n.scout-manga-link {\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  text-decoration: none;\n  transition: border-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-link:hover {\n  border-color: var(--scout-ink);\n  color: var(--scout-ink);\n}\n\n.scout-manga-range {\n  margin-top: 3px;\n  padding: 0 5px;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-range[hidden] {\n  display: none;\n}\n\n.scout-textarea {\n  width: 100%;\n  min-height: 58px;\n  padding: 7px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-manga-details {\n  margin-top: 8px;\n  padding: 8px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-manga-details > summary {\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.scout-manga-details[open] > summary {\n  margin-bottom: 8px;\n}\n\n.scout-confidence[data-tone="watching"] {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-overview {\n  padding-top: 12px;\n  padding-bottom: 6px;\n  border-top: 0;\n}\n\n.scout-watching-overview[hidden] {\n  display: none;\n}\n\n.scout-watching-overview-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 10px;\n}\n\n.scout-watching-head-left,\n.scout-watching-head-right {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n\n.scout-watching-heading {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.scout-watching-heading[hidden] {\n  display: none;\n}\n\n.scout-watching-heading-label {\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n\n.scout-watching-count {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 19px;\n  height: 18px;\n  padding: 0 6px;\n  border-radius: 999px;\n  background: var(--scout-bg);\n  border: 1px solid var(--scout-line);\n  color: var(--scout-ink);\n  font-size: 10.5px;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-watching-filters {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n}\n\n.scout-watching-filters[hidden] {\n  display: none;\n}\n\n.scout-watching-filter-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 22px;\n  padding: 0 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;\n}\n\n.scout-watching-filter-btn:hover:not(.is-active) {\n  color: var(--scout-ink);\n}\n\n.scout-watching-filter-btn.is-active {\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-weight: 600;\n  box-shadow: 0 1px 2px rgb(18 25 21 / 8%);\n}\n\n.scout-watching-filter-count {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-watching-filter-btn.is-active .scout-watching-filter-count {\n  color: var(--scout-good);\n}\n\n.scout-watching-range {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n\n.scout-watching-range[hidden] {\n  display: none;\n}\n\n.scout-watching-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 26px;\n  height: 26px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  cursor: pointer;\n  flex: 0 0 auto;\n  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;\n}\n\n.scout-watching-refresh:hover:not(:disabled) {\n  border-color: #c4ccc6;\n  background: var(--scout-bg);\n  color: var(--scout-ink);\n}\n\n.scout-watching-refresh:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-watching-refresh .lucide {\n  width: 12.5px;\n  height: 12.5px;\n}\n\n.scout-watching-skeleton-list {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-watching-skeleton-list[hidden] {\n  display: none;\n}\n\n.scout-watching-skeleton-card {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 7px 9px 7px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 10px;\n  background: var(--scout-panel);\n}\n\n.scout-watching-skeleton-thumb,\n.scout-watching-skeleton-line,\n.scout-watching-skeleton-action {\n  display: block;\n  background: linear-gradient(90deg, #eff1ee 25%, #e5e8e4 50%, #eff1ee 75%);\n  background-size: 200% 100%;\n  animation: scout-watching-shimmer 1.3s ease-in-out infinite;\n}\n\n.scout-watching-skeleton-thumb {\n  width: 38px;\n  height: 52px;\n  border-radius: 6px;\n  flex: 0 0 auto;\n}\n\n.scout-watching-skeleton-lines {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-watching-skeleton-line {\n  height: 11px;\n  border-radius: 4px;\n}\n\n.scout-watching-skeleton-line.is-title {\n  width: 72%;\n}\n\n.scout-watching-skeleton-line.is-meta {\n  width: 44%;\n  height: 9px;\n}\n\n.scout-watching-skeleton-action {\n  width: 24px;\n  height: 24px;\n  border-radius: 6px;\n  flex: 0 0 auto;\n}\n\n@keyframes scout-watching-shimmer {\n  0% { background-position: 200% 0; }\n  100% { background-position: -200% 0; }\n}\n\n.scout-watching-list {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-watching-list[hidden] {\n  display: none;\n}\n\n.scout-watching-item {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 7px 8px 7px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 10px;\n  background: var(--scout-panel);\n  box-shadow: 0 1px 2px rgb(18 25 21 / 3%);\n  transition:\n    border-color 150ms ease,\n    background-color 150ms ease,\n    box-shadow 150ms ease,\n    transform 150ms ease;\n}\n\n.scout-watching-item:hover {\n  border-color: #c2cbc4;\n  background: #fcfcfb;\n  box-shadow: 0 4px 12px rgb(18 25 21 / 7%);\n}\n\n.scout-watching-item.is-plan-to-watch:hover {\n  border-color: #e4cfa0;\n  background: #fffdf8;\n}\n\n.scout-watching-item-main {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.scout-watching-thumb {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 38px;\n  height: 52px;\n  flex: 0 0 auto;\n  overflow: hidden;\n  border-radius: 6px;\n  background: linear-gradient(145deg, #e7f4ef 0%, #d5ebe3 100%);\n  box-shadow: inset 0 0 0 1px rgb(18 25 21 / 8%), 0 1px 2px rgb(18 25 21 / 8%);\n}\n\n.scout-watching-thumb.is-plan-to-watch {\n  background: linear-gradient(145deg, #fbf3dc 0%, #f4e4b8 100%);\n}\n\n.scout-watching-thumb img {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-watching-thumb-fallback {\n  color: #166a4d;\n  font-size: 14px;\n  font-weight: 700;\n}\n\n.scout-watching-thumb.is-plan-to-watch .scout-watching-thumb-fallback {\n  color: #9a6510;\n}\n\n.scout-watching-item-copy {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 5px;\n  min-width: 0;\n}\n\n.scout-watching-item-title {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-size: 13px;\n  font-weight: 600;\n  line-height: 1.3;\n  letter-spacing: -0.005em;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-item-meta {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.scout-watching-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 7px;\n  border-radius: 999px;\n  background: #eaf7f1;\n  color: #126b4b;\n  font-size: 10.5px;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.25;\n  white-space: nowrap;\n  flex: 0 0 auto;\n}\n\n.scout-watching-pill-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 999px;\n  background: #16845b;\n  flex: 0 0 auto;\n}\n\n.scout-watching-pill.is-plan-to-watch {\n  background: #fdf4db;\n  color: #8f5c08;\n}\n\n.scout-watching-pill.is-plan-to-watch .scout-watching-pill-dot {\n  background: #d4961a;\n}\n\n.scout-watching-pill.is-empty {\n  background: var(--scout-bg);\n  color: var(--scout-muted);\n}\n\n.scout-watching-pill.is-empty .scout-watching-pill-dot {\n  background: #9aa39d;\n}\n\n.scout-watching-meta-text,\n.scout-watching-meta-sep,\n.scout-watching-rating {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.2;\n  white-space: nowrap;\n}\n\n.scout-watching-meta-text {\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.scout-watching-meta-sep {\n  flex: 0 0 auto;\n  opacity: 0.55;\n}\n\n.scout-watching-rating {\n  flex: 0 0 auto;\n  color: #b4690e;\n  font-weight: 600;\n}\n\n.scout-watching-item-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  flex: 0 0 auto;\n}\n\n.scout-watching-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;\n}\n\n.scout-watching-copy-btn .lucide {\n  width: 13.5px;\n  height: 13.5px;\n}\n\n.scout-watching-copy-btn:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n  color: var(--scout-ink);\n}\n\n.scout-watching-copy-btn.is-copied {\n  border-color: #b7e4d1;\n  background: #eaf7f1;\n  color: #126b4b;\n}\n\n.scout-watching-chevron {\n  width: 14px;\n  height: 14px;\n  color: #aeb6b0;\n  pointer-events: none;\n  transition: transform 140ms ease, color 140ms ease;\n}\n\n.scout-watching-item:hover .scout-watching-chevron {\n  color: var(--scout-muted);\n  transform: translateX(1.5px);\n}\n\n.scout-watching-pager {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  margin-top: 10px;\n  padding-top: 9px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-watching-pager[hidden] {\n  display: none;\n}\n\n.scout-watching-page-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  height: 26px;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 500;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;\n}\n\n.scout-watching-page-btn .lucide {\n  width: 12.5px;\n  height: 12.5px;\n}\n\n.scout-watching-page-btn:hover:not(:disabled) {\n  border-color: #c2cbc4;\n  background: var(--scout-bg);\n}\n\n.scout-watching-page-btn:disabled {\n  opacity: 0.38;\n  cursor: not-allowed;\n}\n\n.scout-watching-page-numbers {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  min-width: 0;\n}\n\n.scout-watching-page-num {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 24px;\n  height: 24px;\n  padding: 0 5px;\n  border: 1px solid transparent;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: background-color 130ms ease, color 130ms ease;\n}\n\n.scout-watching-page-num:hover:not(.is-active) {\n  background: var(--scout-bg);\n  color: var(--scout-ink);\n}\n\n.scout-watching-page-num.is-active {\n  background: var(--scout-ink);\n  color: #fff;\n  font-weight: 600;\n}\n\n.scout-watching-page-ellipsis {\n  padding: 0 2px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  user-select: none;\n}\n\n.scout-watching-overview-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 10px;\n  padding: 7px 9px;\n  border: 1px solid #ead8ad;\n  border-radius: 8px;\n  background: #fdf9ee;\n}\n\n.scout-watching-overview-footer[hidden] {\n  display: none;\n}\n\n.scout-watching-draft-copy {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n\n.scout-watching-draft-badge {\n  flex: 0 0 auto;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: #f6e4b6;\n  color: #8a5607;\n  font-size: 10px;\n  font-weight: 700;\n  line-height: 1.4;\n}\n\n.scout-watching-draft-title {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  font-weight: 500;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-draft-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 1px;\n  flex: 0 0 auto;\n  padding: 2px 6px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: #8a5607;\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: background-color 130ms ease;\n}\n\n.scout-watching-draft-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-watching-draft-link:hover {\n  background: #f6e4b6;\n}\n\n.scout-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 10px;\n}\n\n.scout-review-head + .scout-review,\n.scout-review-head + .scout-review + .scout-review-display {\n  margin-top: 5px;\n}\n\n.scout-lexicon-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-toggle .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-lexicon-toggle-caret {\n  transition: transform 140ms ease;\n}\n\n.scout-lexicon-toggle:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-toggle.is-open {\n  border-color: #b7caf7;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-toggle.is-open .scout-lexicon-toggle-caret {\n  transform: rotate(180deg);\n}\n\n.scout-lexicon-toggle:disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n\n.scout-lexicon {\n  margin-top: 7px;\n  padding: 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-lexicon[hidden] {\n  display: none;\n}\n\n.scout-lexicon-tabs {\n  display: flex;\n  align-items: center;\n  gap: 3px;\n  overflow-x: auto;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--scout-line);\n  scrollbar-width: none;\n}\n\n.scout-lexicon-tabs::-webkit-scrollbar {\n  display: none;\n}\n\n.scout-lexicon-tab {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  flex: 0 0 auto;\n  padding: 3px 7px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n\n.scout-lexicon-tab:hover {\n  background: rgba(255, 255, 255, 0.75);\n  color: var(--scout-ink);\n}\n\n.scout-lexicon-tab.is-active {\n  border-color: var(--scout-line);\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-weight: 600;\n}\n\n.scout-lexicon-tab-count {\n  font-size: 9.5px;\n  font-weight: 500;\n  color: var(--scout-muted);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-lexicon-tab-count[hidden] {\n  display: none;\n}\n\n.scout-lexicon-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.scout-lexicon-toolbar[hidden] {\n  display: none;\n}\n\n.scout-lexicon-search {\n  position: relative;\n  display: flex;\n  align-items: center;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-lexicon-search .lucide {\n  position: absolute;\n  left: 7px;\n  width: 11.5px;\n  height: 11.5px;\n  color: var(--scout-muted);\n  pointer-events: none;\n}\n\n.scout-lexicon-filter {\n  width: 100%;\n  height: 25px;\n  padding: 2px 7px 2px 24px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  line-height: 1.3;\n  outline: none;\n}\n\n.scout-lexicon-filter:focus {\n  border-color: var(--scout-accent);\n}\n\n.scout-lexicon-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 25px;\n  height: 25px;\n  flex: 0 0 auto;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;\n}\n\n.scout-lexicon-refresh .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-lexicon-refresh:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-refresh:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-lexicon-refresh.is-spinning .lucide {\n  animation: scout-lexicon-spin 0.8s linear infinite;\n}\n\n@keyframes scout-lexicon-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-lexicon-status {\n  margin-top: 6px;\n  font-size: 10.5px;\n  line-height: 1.4;\n  color: var(--scout-muted);\n}\n\n.scout-lexicon-status[data-tone="warn"] {\n  color: var(--scout-warn);\n}\n\n.scout-lexicon-status[data-tone="error"] {\n  color: var(--scout-bad);\n}\n\n.scout-lexicon-status[hidden] {\n  display: none;\n}\n\n.scout-lexicon-body {\n  margin-top: 7px;\n}\n\n.scout-lexicon-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  max-height: 146px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.scout-lexicon-chip {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  padding: 2.5px 7.5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  line-height: 1.35;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  cursor: pointer;\n  transition: transform 80ms ease, border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-chip[data-category="characters"] {\n  border-color: #d2e0fb;\n  background: #f1f6ff;\n  color: #1e40af;\n}\n\n.scout-lexicon-chip[data-category="actors"] {\n  border-color: #c7e9e0;\n  background: #effaf7;\n  color: #0f766e;\n}\n\n.scout-lexicon-chip[data-category="staff"] {\n  border-color: #eedbbb;\n  background: #fcf6ec;\n  color: #92400e;\n}\n\n.scout-lexicon-chip[data-category="tags"] {\n  border-color: #dfd8f6;\n  background: #f6f3fd;\n  color: #5b21b6;\n}\n\n.scout-lexicon-chip[data-category="dimensions"] {\n  border-color: #d8ddd8;\n  background: var(--scout-panel);\n  color: #3f4842;\n}\n\n.scout-lexicon-chip:hover {\n  filter: brightness(0.96);\n}\n\n.scout-lexicon-chip:active {\n  transform: scale(0.97);\n}\n\n.scout-lexicon-chip.is-inserted {\n  border-color: var(--scout-good);\n  background: var(--scout-good);\n  color: #fff;\n}\n\n.scout-lexicon-chip.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-lexicon-more {\n  display: inline-flex;\n  margin-top: 6px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--scout-accent);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-lexicon-more:hover {\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}\n\n.scout-lexicon-summary {\n  max-height: 132px;\n  overflow-y: auto;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  line-height: 1.6;\n  white-space: pre-wrap;\n  word-break: break-word;\n  user-select: text;\n}\n\n.scout-lexicon-summary-footer {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.scout-lexicon-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 25px;\n  padding: 0 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-copy-btn .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-lexicon-copy-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-lexicon-copy-btn.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-lexicon-copy-btn:disabled {\n  cursor: not-allowed;\n  opacity: 0.5;\n}\n\n.scout-lexicon-empty {\n  padding: 8px 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  text-align: center;\n}\n\n.scout-lexicon-hint {\n  margin-top: 6px;\n  padding-top: 5px;\n  border-top: 1px dashed var(--scout-line);\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n}\n\n.scout-lexicon-hint[hidden] {\n  display: none;\n}\n\n.scout-review-head-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-toggle[hidden] {\n  display: none;\n}\n\n.scout-ai-review-toggle.is-loading .lucide:first-child {\n  animation: scout-spin 1.1s linear infinite;\n}\n\n.scout-ai-review-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  flex: 0 0 auto;\n}\n\n.scout-ai-review-dot[hidden] {\n  display: none;\n}\n\n.scout-ai-review-dot.is-loading {\n  opacity: 0.55;\n  animation: scout-ai-pulse 1s ease-in-out infinite;\n}\n\n@keyframes scout-ai-pulse {\n  0%, 100% { opacity: 0.35; }\n  50% { opacity: 1; }\n}\n\n.scout-ai-review {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-ai-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-ai-review-context-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 6px 10px;\n  padding: 5px 8px;\n  border-radius: 8px;\n  background: color-mix(in srgb, var(--scout-surface-muted, rgba(127, 127, 127, 0.08)) 85%, transparent);\n  border: 1px solid var(--scout-line);\n  font-size: 11px;\n  color: var(--scout-muted);\n}\n\n.scout-ai-review-context-bar[hidden] {\n  display: none;\n}\n\n.scout-ai-review-context-toggles {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.scout-ai-review-context-label {\n  font-weight: 600;\n  color: var(--scout-muted);\n}\n\n.scout-ai-review-context-check {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  color: var(--scout-text);\n  user-select: none;\n}\n\n.scout-ai-review-context-check input {\n  margin: 0;\n  width: 13px;\n  height: 13px;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-ai-review-context-hint {\n  font-size: 10.5px;\n  color: var(--scout-muted);\n  opacity: 0.85;\n}\n\n.scout-ai-review-context-hint[hidden] {\n  display: none;\n}\n\n.scout-ai-review-context-limit {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  padding: 1px 4px;\n  border-radius: 4px;\n  font: inherit;\n  font-size: 10.5px;\n  color: var(--scout-muted);\n  cursor: pointer;\n  text-decoration: underline dotted;\n  text-underline-offset: 2px;\n}\n\n.scout-ai-review-context-limit:hover {\n  color: var(--scout-accent);\n}\n\n.scout-ai-review-tabs {\n  padding-bottom: 0;\n  border-bottom: 0;\n}\n\n.scout-ai-review-tools {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex: 0 0 auto;\n}\n\n.scout-ai-review-undo {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  padding: 5px 7px;\n  border: 1px solid #c5d3f6;\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  color: var(--scout-text);\n  font-size: 11px;\n}\n\n.scout-ai-review-undo[hidden] {\n  display: none;\n}\n\n.scout-ai-review-undo-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n}\n\n.scout-ai-review-dismiss {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n}\n\n.scout-ai-review-dismiss:hover {\n  background: rgba(15, 23, 42, 0.06);\n  color: var(--scout-text);\n}\n\n.scout-ai-review-dismiss .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-ai-review-polish-controls {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n.scout-ai-review-polish-controls[hidden] {\n  display: none;\n}\n\n.scout-ai-review-polish-bar {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-tweak-input {\n  flex: 1 1 auto;\n  min-width: 0;\n  padding: 5px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-text);\n  font-size: 11.5px;\n  font-family: inherit;\n  outline: none;\n}\n\n.scout-ai-review-tweak-input:focus {\n  border-color: var(--scout-accent);\n}\n\n.scout-ai-review-tweaks {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.scout-ai-review-tweak-chip {\n  padding: 2px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.4;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-ai-review-tweak-chip:hover,\n.scout-ai-review-tweak-chip.is-active {\n  border-color: #b7caf7;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-ai-review-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.scout-ai-review-status {\n  padding: 8px 4px;\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-ai-review-empty {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  line-height: 1.5;\n}\n\n.scout-ai-review-empty p {\n  margin: 0;\n}\n\n.scout-ai-review-empty.is-error {\n  border-color: #f3c6c6;\n  color: #b42318;\n  background: #fff7f7;\n}\n\n.scout-ai-review-summary {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  padding: 6px 8px;\n  border: 1px solid #d5e0fa;\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  color: var(--scout-text);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.scout-ai-review-summary-copy {\n  display: flex;\n  align-items: baseline;\n  gap: 5px;\n  min-width: 0;\n  word-break: break-word;\n}\n\n.scout-ai-review-summary-label {\n  flex: 0 0 auto;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--scout-panel);\n  color: var(--scout-accent);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.scout-ai-review-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.scout-ai-review-card {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  padding: 7px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n}\n\n.scout-ai-review-card-head {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 5px;\n}\n\n.scout-ai-review-tag {\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-bg);\n  border: 1px solid var(--scout-line);\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  font-weight: 500;\n  line-height: 1.4;\n}\n\n.scout-ai-review-note {\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.4;\n}\n\n.scout-ai-review-text {\n  margin: 0;\n  color: var(--scout-text);\n  font-size: 12px;\n  line-height: 1.55;\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n\n.scout-ai-review-card-actions {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  padding: 3px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-text);\n  font-size: 11px;\n  font-family: inherit;\n  line-height: 1.35;\n  cursor: pointer;\n  flex: 0 0 auto;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-ai-review-btn .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-ai-review-btn:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-ai-review-btn-primary {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-ai-review-btn-primary:hover:not(:disabled) {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n  filter: brightness(0.95);\n}\n\n.scout-ai-review-btn-ghost {\n  border-color: transparent;\n  background: transparent;\n  color: var(--scout-muted);\n  padding: 2px 5px;\n}\n\n.scout-ai-review-btn-ghost:hover:not(:disabled) {\n  border-color: transparent;\n  background: rgba(15, 23, 42, 0.05);\n  color: var(--scout-text);\n}\n\n.scout-ai-review-btn.is-copied {\n  color: #0f766e;\n}\n\n.scout-ai-review-btn:disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n\n.scout-ai-review-meta {\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-field-grid-3 {\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n}\n';
 
   // src/ui/panel.js
   var WATCHING_SHELF_CACHE_KEY = "bangumi-scout.watching-shelf.v1";
@@ -11101,12 +11926,14 @@ Source: Bilibili follow page in Tampermonkey`,
       this.reviewAiSuggestError = "";
       this.reviewAiSuggestData = null;
       this.reviewAiSuggestFromCache = false;
+      this.reviewAiSuggestContextMeta = null;
       this.reviewAiSuggestKey = null;
       this.reviewAiSuggestRequestId = 0;
       this.reviewAiAutoTriggeredItemId = null;
       this.reviewAiPolishLoading = false;
       this.reviewAiPolishError = "";
       this.reviewAiPolishData = null;
+      this.reviewAiPolishContextMeta = null;
       this.reviewAiPolishTweak = "";
       this.reviewAiPolishRequestId = 0;
       this.reviewAiUndoValue = null;
@@ -12385,6 +13212,61 @@ Source: Bilibili follow page in Tampermonkey`,
           ])
         ]
       );
+      this.reviewAiQuickCommentsToggle = element("input", {
+        type: "checkbox",
+        attrs: { "aria-label": "附带当前页评论" },
+        on: {
+          change: () => this.updateAiReviewContextOption({
+            includePageComments: this.reviewAiQuickCommentsToggle.checked
+          })
+        }
+      });
+      this.reviewAiQuickPageTextToggle = element("input", {
+        type: "checkbox",
+        attrs: { "aria-label": "附带清洗后的页面文本" },
+        on: {
+          change: () => this.updateAiReviewContextOption({
+            includePageText: this.reviewAiQuickPageTextToggle.checked
+          })
+        }
+      });
+      this.reviewAiQuickLimitButton = element("button", {
+        className: "scout-ai-review-context-limit",
+        attrs: { type: "button", title: "前往设置调整页面语料上限字符数" },
+        on: { click: () => this.openSettings({ focus: "aiReviewPageContext" }) }
+      });
+      this.reviewAiContextHint = element("span", {
+        className: "scout-ai-review-context-hint",
+        text: "非当前页",
+        attrs: { hidden: "", title: "当前展示的是其他作品的记录，不会抓取本页 DOM 语料" }
+      });
+      this.reviewAiContextBar = element(
+        "div",
+        { className: "scout-ai-review-context-bar", attrs: { hidden: "" } },
+        [
+          element("div", { className: "scout-ai-review-context-toggles" }, [
+            element("span", { className: "scout-ai-review-context-label", text: "语料" }),
+            element(
+              "label",
+              {
+                className: "scout-ai-review-context-check",
+                attrs: { title: "附带当前页清洗后的评论（支持 B 站评论区与番剧短评）" }
+              },
+              [this.reviewAiQuickCommentsToggle, element("span", { text: "评论" })]
+            ),
+            element(
+              "label",
+              {
+                className: "scout-ai-review-context-check",
+                attrs: { title: "附带当前页清洗后的正文与讨论文本（自动跳过侧栏推荐与播放器）" }
+              },
+              [this.reviewAiQuickPageTextToggle, element("span", { text: "页面文本" })]
+            ),
+            this.reviewAiContextHint
+          ]),
+          this.reviewAiQuickLimitButton
+        ]
+      );
       this.reviewAiUndoButton = element(
         "button",
         {
@@ -12489,6 +13371,7 @@ Source: Bilibili follow page in Tampermonkey`,
         },
         [
           this.reviewAiHead,
+          this.reviewAiContextBar,
           this.reviewAiUndoBar,
           this.reviewAiPolishControls,
           this.reviewAiBody
@@ -13113,7 +13996,22 @@ Source: Bilibili follow page in Tampermonkey`,
       this.aiReviewIncludePageComments = element("input", {
         type: "checkbox",
         name: "aiReview.includePageComments",
-        checked: settings.aiReview.includePageComments
+        checked: settings.aiReview.includePageComments,
+        on: { change: () => this.syncSettingsDisabledState() }
+      });
+      this.aiReviewIncludePageText = element("input", {
+        type: "checkbox",
+        name: "aiReview.includePageText",
+        checked: settings.aiReview.includePageText,
+        on: { change: () => this.syncSettingsDisabledState() }
+      });
+      this.aiReviewMaxPageContextChars = element("input", {
+        type: "number",
+        name: "aiReview.maxPageContextChars",
+        min: String(MIN_AI_REVIEW_PAGE_CONTEXT_CHARS),
+        max: String(MAX_AI_REVIEW_PAGE_CONTEXT_CHARS),
+        step: "100",
+        value: String(settings.aiReview.maxPageContextChars)
       });
       this.aiReviewAvoidSpoilers = element("input", {
         type: "checkbox",
@@ -13172,6 +14070,7 @@ Source: Bilibili follow page in Tampermonkey`,
           this.reviewAiService?.clear();
           this.reviewAiSuggestData = null;
           this.reviewAiSuggestFromCache = false;
+          this.reviewAiSuggestContextMeta = null;
           this.reviewAiSuggestKey = null;
           this.reviewAiSuggestError = "";
           this.reviewAiAutoTriggeredItemId = null;
@@ -13463,7 +14362,13 @@ Source: Bilibili follow page in Tampermonkey`,
               this.field("候选条数", this.aiReviewSuggestionCount)
             ]),
             this.switchRow("附带词盘上下文（简介、角色、声优、标签）", this.aiReviewIncludeLexicon),
-            this.switchRow("附带当前页评论作为语境参考", this.aiReviewIncludePageComments),
+            this.switchRow("附带当前页评论作为语境参考（支持 B 站评论区）", this.aiReviewIncludePageComments),
+            this.switchRow("附带清洗后的页面正文与讨论文本", this.aiReviewIncludePageText),
+            this.field("页面语料上限（字符）", this.aiReviewMaxPageContextChars),
+            element("p", {
+              className: "scout-note",
+              text: `评论与页面文本共用此上限（${MIN_AI_REVIEW_PAGE_CONTEXT_CHARS}–${MAX_AI_REVIEW_PAGE_CONTEXT_CHARS} 字）；同时开启时优先给评论最多 60% 并自动去重，仅在生成或润色时读取当前页。`
+            }),
             this.switchRow("提醒 AI 避免剧透", this.aiReviewAvoidSpoilers),
             this.field("补充要求（可选）", this.aiReviewExtraInstruction),
             element("details", { className: "scout-manga-details" }, [
@@ -13704,6 +14609,8 @@ Source: Bilibili follow page in Tampermonkey`,
       this.aiReviewSuggestionCount.disabled = aiReviewDisabled;
       this.aiReviewIncludeLexicon.disabled = aiReviewDisabled;
       this.aiReviewIncludePageComments.disabled = aiReviewDisabled;
+      this.aiReviewIncludePageText.disabled = aiReviewDisabled;
+      this.aiReviewMaxPageContextChars.disabled = aiReviewDisabled || !this.aiReviewIncludePageComments.checked && !this.aiReviewIncludePageText.checked;
       this.aiReviewAvoidSpoilers.disabled = aiReviewDisabled;
       this.aiReviewExtraInstruction.disabled = aiReviewDisabled;
       this.aiReviewSystemPrompt.disabled = aiReviewDisabled;
@@ -13802,6 +14709,8 @@ Source: Bilibili follow page in Tampermonkey`,
       this.aiReviewSuggestionCount.value = String(config.suggestionCount);
       this.aiReviewIncludeLexicon.checked = config.includeLexicon;
       this.aiReviewIncludePageComments.checked = config.includePageComments;
+      this.aiReviewIncludePageText.checked = config.includePageText;
+      this.aiReviewMaxPageContextChars.value = String(config.maxPageContextChars);
       this.aiReviewAvoidSpoilers.checked = config.avoidSpoilers;
       this.aiReviewExtraInstruction.value = config.extraInstruction;
       this.aiReviewSystemPrompt.value = config.systemPrompt;
@@ -13819,6 +14728,8 @@ Source: Bilibili follow page in Tampermonkey`,
         suggestionCount: Number(this.aiReviewSuggestionCount.value),
         includeLexicon: this.aiReviewIncludeLexicon.checked,
         includePageComments: this.aiReviewIncludePageComments.checked,
+        includePageText: this.aiReviewIncludePageText.checked,
+        maxPageContextChars: Number(this.aiReviewMaxPageContextChars.value),
         avoidSpoilers: this.aiReviewAvoidSpoilers.checked,
         extraInstruction: this.aiReviewExtraInstruction.value,
         systemPrompt: this.aiReviewSystemPrompt.value,
@@ -16431,15 +17342,55 @@ Source: Bilibili follow page in Tampermonkey`,
     getAiReviewConfig(settings = this.settingsStore.get()) {
       return normalizeAiReviewConfig(settings?.aiReview);
     }
-    getCurrentPageCommentsForItem(item) {
+    isCurrentPageMatchingRecordItem(item) {
       if (!item?.id || this.currentResult?.best?.item?.id !== item.id) {
-        return [];
+        return false;
       }
-      return Array.isArray(this.currentResult?.context?.comments) ? this.currentResult.context.comments : [];
+      const resultUrl = String(this.currentResult?.context?.url ?? "").split("#")[0];
+      if (!resultUrl || typeof location === "undefined") {
+        return true;
+      }
+      return resultUrl === String(location.href ?? "").split("#")[0];
     }
-    buildCurrentReviewAiSnapshot(item, config, lexiconData = null) {
+    getCurrentPageContextForItem(item, {
+      captureLivePage = false,
+      includeComments = false,
+      includePageText = false,
+      maxPageContextChars = DEFAULT_AI_REVIEW_CONFIG.maxPageContextChars
+    } = {}) {
+      if (!item?.id || this.currentResult?.best?.item?.id !== item.id) {
+        return { comments: [], pageText: "", matchesPage: false };
+      }
+      const matchesLivePage = this.isCurrentPageMatchingRecordItem(item);
+      const storedComments = Array.isArray(this.currentResult?.context?.comments) ? this.currentResult.context.comments : [];
+      let comments = [];
+      if (includeComments) {
+        const liveComments = captureLivePage && matchesLivePage ? collectLivePageComments({ limit: 40 }) : [];
+        comments = [...liveComments, ...storedComments];
+      }
+      let pageText = "";
+      if (includePageText) {
+        if (captureLivePage && matchesLivePage) {
+          pageText = collectCleanedPageText(maxPageContextChars * 2);
+        }
+        if (!pageText && this.currentResult?.context?.excerpt) {
+          pageText = cleanPageText(
+            this.currentResult.context.excerpt,
+            maxPageContextChars * 2
+          );
+        }
+      }
+      return { comments, pageText, matchesPage: matchesLivePage };
+    }
+    buildCurrentReviewAiSnapshot(item, config, lexiconData = null, options = {}) {
       const lexiconContext = this.getReviewLexiconContext(item);
       const activeLexicon = lexiconData ?? (this.reviewLexiconItemId === item?.id ? this.reviewLexiconData : null);
+      const pageContext = this.getCurrentPageContextForItem(item, {
+        captureLivePage: Boolean(options.captureLivePage),
+        includeComments: config.includePageComments,
+        includePageText: config.includePageText,
+        maxPageContextChars: config.maxPageContextChars
+      });
       return buildReviewAiContextSnapshot(item, {
         displayTitle: itemDisplayTitle2(item),
         season: seasonLabelFromItem(item),
@@ -16450,8 +17401,57 @@ Source: Bilibili follow page in Tampermonkey`,
         rating: this.recordRating,
         summary: lexiconContext.fallbackSummary,
         lexicon: config.includeLexicon ? activeLexicon : null,
-        comments: config.includePageComments ? this.getCurrentPageCommentsForItem(item) : []
+        comments: pageContext.comments,
+        pageText: pageContext.pageText,
+        includePageComments: config.includePageComments,
+        includePageText: config.includePageText,
+        maxPageContextChars: config.maxPageContextChars
       });
+    }
+    updateAiReviewContextOption(patch) {
+      const current = this.getAiReviewConfig();
+      const updatedSettings = this.settingsStore.update({
+        aiReview: {
+          ...current,
+          ...patch
+        }
+      });
+      const nextConfig = this.getAiReviewConfig(updatedSettings);
+      if (this.aiReviewIncludePageComments) {
+        this.aiReviewIncludePageComments.checked = nextConfig.includePageComments;
+      }
+      if (this.aiReviewIncludePageText) {
+        this.aiReviewIncludePageText.checked = nextConfig.includePageText;
+      }
+      if (this.aiReviewMaxPageContextChars) {
+        this.aiReviewMaxPageContextChars.value = String(nextConfig.maxPageContextChars);
+      }
+      this.syncSettingsDisabledState();
+      this.syncReviewAiCachePreview();
+    }
+    formatReviewAiContextMeta(meta, config, { matchesPage = false, isSuggest = true } = {}) {
+      if (!config.includePageComments && !config.includePageText) {
+        return "未附带页面语料";
+      }
+      if (!meta) {
+        return "";
+      }
+      if (meta.totalChars > 0) {
+        if (meta.commentCount > 0 && meta.pageTextChars > 0) {
+          return `参考 ${meta.commentCount} 条评论 + 页面文本，共 ${meta.totalChars} 字`;
+        }
+        if (meta.commentCount > 0) {
+          return `参考 ${meta.commentCount} 条评论（${meta.totalChars} 字）`;
+        }
+        return `参考页面文本（${meta.totalChars} 字）`;
+      }
+      if (!matchesPage) {
+        return "非当前页记录，未读取页面语料";
+      }
+      if (config.includePageComments) {
+        return isSuggest ? "当前页未抓到可用评论（向下滚加载后点刷新）" : "当前页未抓到可用评论（向下滚加载后重试）";
+      }
+      return "当前页未抓到可用正文";
     }
     async resolveLexiconForAiReview(item, config) {
       if (!config.includeLexicon || !item?.id) {
@@ -16490,11 +17490,13 @@ Source: Bilibili follow page in Tampermonkey`,
       this.reviewAiSuggestError = "";
       this.reviewAiSuggestData = null;
       this.reviewAiSuggestFromCache = false;
+      this.reviewAiSuggestContextMeta = null;
       this.reviewAiSuggestKey = null;
       this.reviewAiAutoTriggeredItemId = null;
       this.reviewAiPolishLoading = false;
       this.reviewAiPolishError = "";
       this.reviewAiPolishData = null;
+      this.reviewAiPolishContextMeta = null;
       this.reviewAiPolishTweak = "";
       this.reviewAiUndoValue = null;
       if (this.reviewAiTweakInput) {
@@ -16519,11 +17521,13 @@ Source: Bilibili follow page in Tampermonkey`,
         this.reviewAiItemId = item.id;
         this.reviewAiSuggestData = cached.data;
         this.reviewAiSuggestFromCache = true;
+        this.reviewAiSuggestContextMeta = cached.contextMeta ?? null;
         this.reviewAiSuggestKey = cached.key;
         this.reviewAiSuggestError = "";
       } else if (this.reviewAiSuggestKey && cached.key && this.reviewAiSuggestKey !== cached.key && !this.reviewAiSuggestLoading) {
         this.reviewAiSuggestData = null;
         this.reviewAiSuggestFromCache = false;
+        this.reviewAiSuggestContextMeta = null;
         this.reviewAiSuggestKey = null;
       }
       this.renderReviewAi();
@@ -16559,6 +17563,7 @@ Source: Bilibili follow page in Tampermonkey`,
         this.reviewAiItemId = item.id;
         this.reviewAiSuggestData = cached.data;
         this.reviewAiSuggestFromCache = true;
+        this.reviewAiSuggestContextMeta = cached.contextMeta ?? null;
         this.reviewAiSuggestKey = cached.key;
         this.reviewAiSuggestError = "";
         this.reviewAiAutoTriggeredItemId = item.id;
@@ -16633,7 +17638,9 @@ Source: Bilibili follow page in Tampermonkey`,
         if (requestId !== this.reviewAiSuggestRequestId || this.recordItem?.id !== item.id) {
           return;
         }
-        const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon);
+        const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon, {
+          captureLivePage: true
+        });
         const result = await this.reviewAiService.resolveSuggestions(
           item,
           settings,
@@ -16646,6 +17653,7 @@ Source: Bilibili follow page in Tampermonkey`,
         this.reviewAiSuggestLoading = false;
         this.reviewAiSuggestData = result?.data ?? null;
         this.reviewAiSuggestFromCache = Boolean(result?.fromCache);
+        this.reviewAiSuggestContextMeta = result?.contextMeta ?? summarizeReviewAiContext(snapshot);
         this.reviewAiSuggestKey = result?.key ?? null;
         this.reviewAiSuggestError = "";
         this.renderReviewAi();
@@ -16692,7 +17700,9 @@ Source: Bilibili follow page in Tampermonkey`,
         if (requestId !== this.reviewAiPolishRequestId || this.recordItem?.id !== item.id) {
           return;
         }
-        const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon);
+        const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon, {
+          captureLivePage: true
+        });
         const data = await this.reviewAiService.polish(settings, snapshot, {
           draft,
           tweak: this.reviewAiPolishTweak
@@ -16702,6 +17712,7 @@ Source: Bilibili follow page in Tampermonkey`,
         }
         this.reviewAiPolishLoading = false;
         this.reviewAiPolishData = data;
+        this.reviewAiPolishContextMeta = summarizeReviewAiContext(snapshot);
         this.reviewAiPolishError = "";
         this.renderReviewAi();
       } catch (error) {
@@ -16872,6 +17883,14 @@ Source: Bilibili follow page in Tampermonkey`,
       this.reviewAiRefreshButton.hidden = !isSuggest;
       this.reviewAiRefreshButton.disabled = this.reviewAiSuggestLoading || !hasKey;
       this.reviewAiRefreshButton.classList.toggle("is-loading", this.reviewAiSuggestLoading);
+      const matchesPage = this.isCurrentPageMatchingRecordItem(this.recordItem);
+      this.reviewAiContextBar.hidden = !hasKey;
+      if (hasKey) {
+        this.reviewAiQuickCommentsToggle.checked = config.includePageComments;
+        this.reviewAiQuickPageTextToggle.checked = config.includePageText;
+        this.reviewAiQuickLimitButton.textContent = `上限 ${config.maxPageContextChars} 字`;
+        this.reviewAiContextHint.hidden = matchesPage;
+      }
       this.reviewAiUndoBar.hidden = this.reviewAiUndoValue === null;
       this.reviewAiPolishControls.hidden = isSuggest || !hasKey;
       if (!isSuggest) {
@@ -16983,10 +18002,19 @@ Source: Bilibili follow page in Tampermonkey`,
         );
         this.reviewAiBody.append(list);
         const lengthLabel = REVIEW_AI_LENGTH_OPTIONS.find((item) => item.id === config.length)?.label ?? "";
+        const contextSummary = this.formatReviewAiContextMeta(
+          this.reviewAiSuggestContextMeta,
+          config,
+          { matchesPage, isSuggest: true }
+        );
         this.reviewAiBody.append(
           element("div", {
             className: "scout-ai-review-meta",
-            text: `${this.reviewAiSuggestFromCache ? "来自本机 7 天缓存" : "刚刚生成"}${lengthLabel ? ` · ${lengthLabel}` : ""}`
+            text: [
+              this.reviewAiSuggestFromCache ? "来自本机 7 天缓存" : "刚刚生成",
+              lengthLabel,
+              contextSummary
+            ].filter(Boolean).join(" · ")
           })
         );
         return;
@@ -17039,6 +18067,19 @@ Source: Bilibili follow page in Tampermonkey`,
           )
         )
       );
+      const polishContextSummary = this.formatReviewAiContextMeta(
+        this.reviewAiPolishContextMeta,
+        config,
+        { matchesPage, isSuggest: false }
+      );
+      if (polishContextSummary) {
+        this.reviewAiBody.append(
+          element("div", {
+            className: "scout-ai-review-meta",
+            text: polishContextSummary
+          })
+        );
+      }
     }
     openCoverViewer() {
       if (!this.currentCoverUrl) {
@@ -18768,6 +19809,19 @@ ${detail}${lastProgress ? `
       if (target === "aiReview" && this.aiReviewSection) {
         this.aiReviewSection.scrollIntoView?.({ block: "start", behavior: "instant" });
         this.aiReviewEnabled?.focus({ preventScroll: true });
+        return;
+      }
+      if (target === "aiReviewPageContext" && this.aiReviewMaxPageContextChars) {
+        this.aiReviewMaxPageContextChars.scrollIntoView?.({
+          block: "center",
+          behavior: "instant"
+        });
+        if (!this.aiReviewMaxPageContextChars.disabled) {
+          this.aiReviewMaxPageContextChars.focus({ preventScroll: true });
+          this.aiReviewMaxPageContextChars.select?.();
+        } else {
+          this.aiReviewIncludePageComments?.focus({ preventScroll: true });
+        }
         return;
       }
       this.indexEnabled?.focus({ preventScroll: true });

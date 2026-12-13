@@ -17,6 +17,12 @@ import {
 import { createReviewAiService } from "../src/core/review-ai-cache.js";
 import { sanitizeSettings } from "../src/core/settings.js";
 import { requestDeepSeekJson } from "../src/recognizers/deepseek.js";
+import {
+  cleanCommentText,
+  cleanPageText,
+  collectBilibiliShadowComments,
+  collectCleanedPageText,
+} from "../src/recognizers/page-context.js";
 
 const sampleItem = {
   id: "bgm-525565",
@@ -335,4 +341,263 @@ test("createReviewAiService caches suggestions, deduplicates in-flight calls, an
   assert.equal(service.peekSuggestions(sampleItem, settings, snapshot).hit, true);
   clock += 8 * 24 * 60 * 60 * 1000;
   assert.equal(service.peekSuggestions(sampleItem, settings, snapshot).hit, false);
+});
+
+function fakeText(value) {
+  return { nodeType: 3, nodeValue: value };
+}
+
+function fakeEl(tagName, { id = "", className = "", attrs = {}, children = [], shadowChildren = null, hidden = false } = {}) {
+  const el = {
+    nodeType: 1,
+    tagName: tagName.toUpperCase(),
+    id,
+    className,
+    hidden,
+    childNodes: [],
+    children: [],
+    parentNode: null,
+    parentElement: null,
+    shadowRoot: null,
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+    },
+    get textContent() {
+      return this.childNodes.map((child) => (child.nodeType === 3 ? child.nodeValue : child.textContent)).join("");
+    },
+  };
+  for (const child of children) {
+    child.parentNode = el;
+    if (child.nodeType === 1) {
+      child.parentElement = el;
+      el.children.push(child);
+    }
+    el.childNodes.push(child);
+  }
+  if (shadowChildren !== null) {
+    const sr = {
+      nodeType: 11,
+      host: el,
+      childNodes: [],
+      children: [],
+      querySelector(selector) {
+        if (!selector.startsWith("#")) {
+          return null;
+        }
+        const targetId = selector.slice(1);
+        const queue = [...this.childNodes];
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          if (cur.nodeType === 1 && cur.id === targetId) {
+            return cur;
+          }
+          if (cur.childNodes) {
+            queue.push(...cur.childNodes);
+          }
+        }
+        return null;
+      },
+    };
+    for (const child of shadowChildren) {
+      child.parentNode = sr;
+      if (child.nodeType === 1) {
+        sr.children.push(child);
+      }
+      sr.childNodes.push(child);
+    }
+    el.shadowRoot = sr;
+  }
+  return el;
+}
+
+test("cleanCommentText strips reply prefixes and removes emoji-only or fluff comments", () => {
+  assert.equal(
+    cleanCommentText("回复 @路人甲 :  这一集的转场和配乐衔接太丝滑了\u200B"),
+    "这一集的转场和配乐衔接太丝滑了",
+  );
+  assert.equal(cleanCommentText("[doge][热词系列_妙啊]"), "");
+  assert.equal(cleanCommentText("打卡"), "");
+  assert.equal(cleanCommentText("666"), "");
+  assert.equal(cleanCommentText("哈哈哈哈"), "");
+  assert.equal(cleanCommentText("？？"), "");
+  assert.equal(cleanCommentText("节奏明快，作画稳定！"), "节奏明快，作画稳定！");
+});
+
+test("cleanPageText strips Bilibili boilerplate lines, deduplicates, and truncates by code points", () => {
+  const raw = [
+    "IP属地：上海",
+    "2026-12-12 20:30",
+    "1.2万",
+    "01:23",
+    "展开更多回复",
+    "共 18 条回复",
+    "第 4 集把主角心理落差铺得很细。",
+    "点赞",
+    "第 4 集把主角心理落差铺得很细。",
+    "结尾 ED 切入时机刚好。",
+  ].join("\n");
+  assert.equal(
+    cleanPageText(raw, 200),
+    "第 4 集把主角心理落差铺得很细。\n结尾 ED 切入时机刚好。",
+  );
+  const mixedLine = "剧评😀😀剧评";
+  const truncated = cleanPageText(mixedLine, 5);
+  assert.equal([...truncated].length, 5);
+  assert.equal(truncated, "剧评😀😀…");
+  assert.equal(cleanPageText("😀😀😀😀", 5), "");
+});
+
+test("collectBilibiliShadowComments and collectCleanedPageText traverse open shadowRoot and skip noisy nodes", () => {
+  const richText = (text) =>
+    fakeEl("bili-rich-text", {
+      shadowChildren: [fakeEl("p", { id: "contents", children: [fakeText(text)] })],
+    });
+  const thread = fakeEl("bili-comment-thread-renderer", {
+    shadowChildren: [
+      fakeEl("bili-comment-renderer", {
+        id: "comment",
+        shadowChildren: [richText("分镜很有电影感，日常对话也自然。")],
+      }),
+      fakeEl("bili-comment-replies-renderer", {
+        shadowChildren: [
+          fakeEl("bili-comment-reply-renderer", {
+            shadowChildren: [richText("回复 @阿明 : 同感，这一段配乐压得很克制。")],
+          }),
+          fakeEl("bili-comment-reply-renderer", {
+            shadowChildren: [richText("确实啊")],
+          }),
+          fakeEl("bili-comment-reply-renderer", {
+            shadowChildren: [richText("[doge]")],
+          }),
+        ],
+      }),
+    ],
+  });
+  const secondThread = fakeEl("bili-comment-thread-renderer", {
+    shadowChildren: [
+      fakeEl("bili-comment-renderer", {
+        id: "comment",
+        shadowChildren: [richText("前排")],
+      }),
+    ],
+  });
+  const biliComments = fakeEl("bili-comments", {
+    shadowChildren: [thread, secondThread],
+  });
+  const pageRoot = fakeEl("div", {
+    id: "mirror-vdcon",
+    children: [
+      fakeEl("h1", { children: [fakeText("相反的你和我 第4话 讨论")] }),
+      fakeEl("script", { children: [fakeText("window.__INITIAL_STATE__ = {}")] }),
+      fakeEl("div", {
+        className: "right-container",
+        children: [fakeEl("p", { children: [fakeText("侧栏推荐视频不应该被抓取")] })],
+      }),
+      fakeEl("div", {
+        id: "bangumi-scout-host",
+        shadowChildren: [fakeEl("p", { children: [fakeText("脚本自身面板文本不应被抓取")] })],
+      }),
+      biliComments,
+    ],
+  });
+
+  const comments = collectBilibiliShadowComments(pageRoot, 20);
+  assert.deepEqual(comments, [
+    "分镜很有电影感，日常对话也自然。",
+    "同感，这一段配乐压得很克制。",
+  ]);
+
+  const cleanedText = collectCleanedPageText(500, pageRoot);
+  assert.match(cleanedText, /相反的你和我 第4话 讨论/u);
+  assert.match(cleanedText, /分镜很有电影感/u);
+  assert.doesNotMatch(cleanedText, /INITIAL_STATE/u);
+  assert.doesNotMatch(cleanedText, /侧栏推荐视频/u);
+  assert.doesNotMatch(cleanedText, /脚本自身面板文本/u);
+});
+
+test("maxPageContextChars clamps to 200–12000, prioritizes comments up to 60%, deduplicates pageText, and invalidates cache", () => {
+  assert.equal(DEFAULT_AI_REVIEW_CONFIG.includePageText, false);
+  assert.equal(DEFAULT_AI_REVIEW_CONFIG.maxPageContextChars, 2000);
+  assert.equal(normalizeAiReviewConfig({ maxPageContextChars: 50 }).maxPageContextChars, 200);
+  assert.equal(normalizeAiReviewConfig({ maxPageContextChars: 99999 }).maxPageContextChars, 12000);
+  assert.equal(normalizeAiReviewConfig({ maxPageContextChars: 3456.4 }).maxPageContextChars, 3456);
+
+  const dupComment = "分镜衔接很自然，日常节奏拿捏得很稳。";
+  const longComments = [
+    dupComment,
+    ...Array.from({ length: 12 }, (_, idx) => `第${idx + 1}条观众讨论：${"演出细节".repeat(10)}`),
+  ];
+  const longPageText = [
+    dupComment,
+    ...Array.from({ length: 12 }, (_, idx) => `正文段落${idx + 1}：${"背景设定".repeat(10)}`),
+  ].join("\n");
+
+  const snapshot = buildReviewAiContextSnapshot(sampleItem, {
+    comments: longComments,
+    pageText: longPageText,
+    includePageComments: true,
+    includePageText: true,
+    maxPageContextChars: 400,
+  });
+  assert.ok(snapshot.commentChars <= 240, `expected commentChars <= 240, got ${snapshot.commentChars}`);
+  assert.ok(snapshot.commentChars > 0);
+  assert.ok(snapshot.pageTextChars > 0);
+  assert.ok(
+    snapshot.commentChars + snapshot.pageTextChars <= 400,
+    `expected total <= 400, got ${snapshot.commentChars + snapshot.pageTextChars}`,
+  );
+  assert.doesNotMatch(snapshot.pageText, new RegExp(dupComment));
+
+  const customSettings = sanitizeSettings({
+    aiReview: {
+      includePageComments: true,
+      includePageText: true,
+      maxPageContextChars: 400,
+      suggestTemplate: "评论：{comments}\n正文：{pageText}",
+    },
+  });
+  const prompt = buildSuggestPrompt(customSettings, snapshot);
+  assert.match(prompt.user, /分镜衔接很自然/u);
+  assert.match(prompt.user, /正文段落1/u);
+
+  const defaultPrompt = buildSuggestPrompt(
+    sanitizeSettings({
+      aiReview: {
+        includePageComments: true,
+        includePageText: true,
+        maxPageContextChars: 400,
+      },
+    }),
+    snapshot,
+  );
+  assert.match(defaultPrompt.user, /页面短评氛围参考（仅供把握讨论点，勿照搬）：/u);
+  assert.match(defaultPrompt.user, /页面正文与讨论摘录（已清洗，仅供把握语境，勿照搬）：/u);
+
+  const storage = new Map();
+  const service = createReviewAiService({
+    storageGet: (key, fallback) => (storage.has(key) ? storage.get(key) : fallback),
+    storageSet: (key, value) => storage.set(key, value),
+    suggestFetcher: async () => ({
+      summary: "短评总结",
+      suggestions: [{ angle: "整体", text: "轻快好追。" }],
+    }),
+  });
+  const baseSettings = sanitizeSettings({
+    ai: { apiKey: "sk-local" },
+    aiReview: { includePageComments: true, includePageText: false, maxPageContextChars: 2000 },
+  });
+  return service.resolveSuggestions(sampleItem, baseSettings, snapshot).then((res) => {
+    assert.equal(res.contextMeta.commentCount, snapshot.commentCount);
+    assert.equal(service.peekSuggestions(sampleItem, baseSettings, snapshot).hit, true);
+    const withPageText = sanitizeSettings({
+      ai: { apiKey: "sk-local" },
+      aiReview: { includePageComments: true, includePageText: true, maxPageContextChars: 2000 },
+    });
+    assert.equal(service.peekSuggestions(sampleItem, withPageText, snapshot).hit, false);
+    const withNewCap = sanitizeSettings({
+      ai: { apiKey: "sk-local" },
+      aiReview: { includePageComments: true, includePageText: false, maxPageContextChars: 4000 },
+    });
+    assert.equal(service.peekSuggestions(sampleItem, withNewCap, snapshot).hit, false);
+  });
 });

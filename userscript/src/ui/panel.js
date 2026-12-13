@@ -47,6 +47,8 @@ import {
 import {
   AI_REVIEW_PLACEHOLDERS,
   DEFAULT_AI_REVIEW_CONFIG,
+  MAX_AI_REVIEW_PAGE_CONTEXT_CHARS,
+  MIN_AI_REVIEW_PAGE_CONTEXT_CHARS,
   POLISH_QUICK_TWEAKS,
   REVIEW_AI_LENGTH_OPTIONS,
   REVIEW_AI_MODES,
@@ -56,6 +58,7 @@ import {
   hasAiReviewApiKey,
   isAiReviewReady,
   normalizeAiReviewConfig,
+  summarizeReviewAiContext,
 } from "../core/review-ai.js";
 import { createReviewAiService } from "../core/review-ai-cache.js";
 import { normalizeCoverUrl } from "../core/cover-url.js";
@@ -116,7 +119,12 @@ import {
 } from "../core/watching.js";
 import { toErrorMessage } from "../core/network.js";
 import { INDEX_STATES } from "../index/index-service.js";
-import { detectPageKind } from "../recognizers/page-context.js";
+import {
+  cleanPageText,
+  collectCleanedPageText,
+  collectLivePageComments,
+  detectPageKind,
+} from "../recognizers/page-context.js";
 import { SITE_MODES } from "../core/site-allowlist.js";
 
 const WATCHING_SHELF_CACHE_KEY = "bangumi-scout.watching-shelf.v1";
@@ -472,12 +480,14 @@ export class ScoutPanel {
     this.reviewAiSuggestError = "";
     this.reviewAiSuggestData = null;
     this.reviewAiSuggestFromCache = false;
+    this.reviewAiSuggestContextMeta = null;
     this.reviewAiSuggestKey = null;
     this.reviewAiSuggestRequestId = 0;
     this.reviewAiAutoTriggeredItemId = null;
     this.reviewAiPolishLoading = false;
     this.reviewAiPolishError = "";
     this.reviewAiPolishData = null;
+    this.reviewAiPolishContextMeta = null;
     this.reviewAiPolishTweak = "";
     this.reviewAiPolishRequestId = 0;
     this.reviewAiUndoValue = null;
@@ -1791,6 +1801,63 @@ export class ScoutPanel {
         ]),
       ],
     );
+    this.reviewAiQuickCommentsToggle = element("input", {
+      type: "checkbox",
+      attrs: { "aria-label": "附带当前页评论" },
+      on: {
+        change: () =>
+          this.updateAiReviewContextOption({
+            includePageComments: this.reviewAiQuickCommentsToggle.checked,
+          }),
+      },
+    });
+    this.reviewAiQuickPageTextToggle = element("input", {
+      type: "checkbox",
+      attrs: { "aria-label": "附带清洗后的页面文本" },
+      on: {
+        change: () =>
+          this.updateAiReviewContextOption({
+            includePageText: this.reviewAiQuickPageTextToggle.checked,
+          }),
+      },
+    });
+    this.reviewAiQuickLimitButton = element("button", {
+      className: "scout-ai-review-context-limit",
+      attrs: { type: "button", title: "前往设置调整页面语料上限字符数" },
+      on: { click: () => this.openSettings({ focus: "aiReviewPageContext" }) },
+    });
+    this.reviewAiContextHint = element("span", {
+      className: "scout-ai-review-context-hint",
+      text: "非当前页",
+      attrs: { hidden: "", title: "当前展示的是其他作品的记录，不会抓取本页 DOM 语料" },
+    });
+    this.reviewAiContextBar = element(
+      "div",
+      { className: "scout-ai-review-context-bar", attrs: { hidden: "" } },
+      [
+        element("div", { className: "scout-ai-review-context-toggles" }, [
+          element("span", { className: "scout-ai-review-context-label", text: "语料" }),
+          element(
+            "label",
+            {
+              className: "scout-ai-review-context-check",
+              attrs: { title: "附带当前页清洗后的评论（支持 B 站评论区与番剧短评）" },
+            },
+            [this.reviewAiQuickCommentsToggle, element("span", { text: "评论" })],
+          ),
+          element(
+            "label",
+            {
+              className: "scout-ai-review-context-check",
+              attrs: { title: "附带当前页清洗后的正文与讨论文本（自动跳过侧栏推荐与播放器）" },
+            },
+            [this.reviewAiQuickPageTextToggle, element("span", { text: "页面文本" })],
+          ),
+          this.reviewAiContextHint,
+        ]),
+        this.reviewAiQuickLimitButton,
+      ],
+    );
     this.reviewAiUndoButton = element(
       "button",
       {
@@ -1895,6 +1962,7 @@ export class ScoutPanel {
       },
       [
         this.reviewAiHead,
+        this.reviewAiContextBar,
         this.reviewAiUndoBar,
         this.reviewAiPolishControls,
         this.reviewAiBody,
@@ -2530,6 +2598,21 @@ export class ScoutPanel {
       type: "checkbox",
       name: "aiReview.includePageComments",
       checked: settings.aiReview.includePageComments,
+      on: { change: () => this.syncSettingsDisabledState() },
+    });
+    this.aiReviewIncludePageText = element("input", {
+      type: "checkbox",
+      name: "aiReview.includePageText",
+      checked: settings.aiReview.includePageText,
+      on: { change: () => this.syncSettingsDisabledState() },
+    });
+    this.aiReviewMaxPageContextChars = element("input", {
+      type: "number",
+      name: "aiReview.maxPageContextChars",
+      min: String(MIN_AI_REVIEW_PAGE_CONTEXT_CHARS),
+      max: String(MAX_AI_REVIEW_PAGE_CONTEXT_CHARS),
+      step: "100",
+      value: String(settings.aiReview.maxPageContextChars),
     });
     this.aiReviewAvoidSpoilers = element("input", {
       type: "checkbox",
@@ -2588,6 +2671,7 @@ export class ScoutPanel {
         this.reviewAiService?.clear();
         this.reviewAiSuggestData = null;
         this.reviewAiSuggestFromCache = false;
+        this.reviewAiSuggestContextMeta = null;
         this.reviewAiSuggestKey = null;
         this.reviewAiSuggestError = "";
         this.reviewAiAutoTriggeredItemId = null;
@@ -2883,7 +2967,13 @@ export class ScoutPanel {
             this.field("候选条数", this.aiReviewSuggestionCount),
           ]),
           this.switchRow("附带词盘上下文（简介、角色、声优、标签）", this.aiReviewIncludeLexicon),
-          this.switchRow("附带当前页评论作为语境参考", this.aiReviewIncludePageComments),
+          this.switchRow("附带当前页评论作为语境参考（支持 B 站评论区）", this.aiReviewIncludePageComments),
+          this.switchRow("附带清洗后的页面正文与讨论文本", this.aiReviewIncludePageText),
+          this.field("页面语料上限（字符）", this.aiReviewMaxPageContextChars),
+          element("p", {
+            className: "scout-note",
+            text: `评论与页面文本共用此上限（${MIN_AI_REVIEW_PAGE_CONTEXT_CHARS}–${MAX_AI_REVIEW_PAGE_CONTEXT_CHARS} 字）；同时开启时优先给评论最多 60% 并自动去重，仅在生成或润色时读取当前页。`,
+          }),
           this.switchRow("提醒 AI 避免剧透", this.aiReviewAvoidSpoilers),
           this.field("补充要求（可选）", this.aiReviewExtraInstruction),
           element("details", { className: "scout-manga-details" }, [
@@ -3139,6 +3229,11 @@ export class ScoutPanel {
     this.aiReviewSuggestionCount.disabled = aiReviewDisabled;
     this.aiReviewIncludeLexicon.disabled = aiReviewDisabled;
     this.aiReviewIncludePageComments.disabled = aiReviewDisabled;
+    this.aiReviewIncludePageText.disabled = aiReviewDisabled;
+    this.aiReviewMaxPageContextChars.disabled =
+      aiReviewDisabled ||
+      (!this.aiReviewIncludePageComments.checked &&
+        !this.aiReviewIncludePageText.checked);
     this.aiReviewAvoidSpoilers.disabled = aiReviewDisabled;
     this.aiReviewExtraInstruction.disabled = aiReviewDisabled;
     this.aiReviewSystemPrompt.disabled = aiReviewDisabled;
@@ -3255,6 +3350,8 @@ export class ScoutPanel {
     this.aiReviewSuggestionCount.value = String(config.suggestionCount);
     this.aiReviewIncludeLexicon.checked = config.includeLexicon;
     this.aiReviewIncludePageComments.checked = config.includePageComments;
+    this.aiReviewIncludePageText.checked = config.includePageText;
+    this.aiReviewMaxPageContextChars.value = String(config.maxPageContextChars);
     this.aiReviewAvoidSpoilers.checked = config.avoidSpoilers;
     this.aiReviewExtraInstruction.value = config.extraInstruction;
     this.aiReviewSystemPrompt.value = config.systemPrompt;
@@ -3273,6 +3370,8 @@ export class ScoutPanel {
       suggestionCount: Number(this.aiReviewSuggestionCount.value),
       includeLexicon: this.aiReviewIncludeLexicon.checked,
       includePageComments: this.aiReviewIncludePageComments.checked,
+      includePageText: this.aiReviewIncludePageText.checked,
+      maxPageContextChars: Number(this.aiReviewMaxPageContextChars.value),
       avoidSpoilers: this.aiReviewAvoidSpoilers.checked,
       extraInstruction: this.aiReviewExtraInstruction.value,
       systemPrompt: this.aiReviewSystemPrompt.value,
@@ -6292,20 +6391,67 @@ export class ScoutPanel {
     return normalizeAiReviewConfig(settings?.aiReview);
   }
 
-  getCurrentPageCommentsForItem(item) {
+  isCurrentPageMatchingRecordItem(item) {
     if (!item?.id || this.currentResult?.best?.item?.id !== item.id) {
-      return [];
+      return false;
     }
-    return Array.isArray(this.currentResult?.context?.comments)
-      ? this.currentResult.context.comments
-      : [];
+    const resultUrl = String(this.currentResult?.context?.url ?? "").split("#")[0];
+    if (!resultUrl || typeof location === "undefined") {
+      return true;
+    }
+    return resultUrl === String(location.href ?? "").split("#")[0];
   }
 
-  buildCurrentReviewAiSnapshot(item, config, lexiconData = null) {
+  getCurrentPageContextForItem(
+    item,
+    {
+      captureLivePage = false,
+      includeComments = false,
+      includePageText = false,
+      maxPageContextChars = DEFAULT_AI_REVIEW_CONFIG.maxPageContextChars,
+    } = {},
+  ) {
+    if (!item?.id || this.currentResult?.best?.item?.id !== item.id) {
+      return { comments: [], pageText: "", matchesPage: false };
+    }
+    const matchesLivePage = this.isCurrentPageMatchingRecordItem(item);
+    const storedComments = Array.isArray(this.currentResult?.context?.comments)
+      ? this.currentResult.context.comments
+      : [];
+    let comments = [];
+    if (includeComments) {
+      const liveComments =
+        captureLivePage && matchesLivePage
+          ? collectLivePageComments({ limit: 40 })
+          : [];
+      comments = [...liveComments, ...storedComments];
+    }
+    let pageText = "";
+    if (includePageText) {
+      if (captureLivePage && matchesLivePage) {
+        pageText = collectCleanedPageText(maxPageContextChars * 2);
+      }
+      if (!pageText && this.currentResult?.context?.excerpt) {
+        pageText = cleanPageText(
+          this.currentResult.context.excerpt,
+          maxPageContextChars * 2,
+        );
+      }
+    }
+    return { comments, pageText, matchesPage: matchesLivePage };
+  }
+
+  buildCurrentReviewAiSnapshot(item, config, lexiconData = null, options = {}) {
     const lexiconContext = this.getReviewLexiconContext(item);
     const activeLexicon =
       lexiconData ??
       (this.reviewLexiconItemId === item?.id ? this.reviewLexiconData : null);
+    const pageContext = this.getCurrentPageContextForItem(item, {
+      captureLivePage: Boolean(options.captureLivePage),
+      includeComments: config.includePageComments,
+      includePageText: config.includePageText,
+      maxPageContextChars: config.maxPageContextChars,
+    });
     return buildReviewAiContextSnapshot(item, {
       displayTitle: itemDisplayTitle(item),
       season: seasonLabelFromItem(item),
@@ -6316,10 +6462,61 @@ export class ScoutPanel {
       rating: this.recordRating,
       summary: lexiconContext.fallbackSummary,
       lexicon: config.includeLexicon ? activeLexicon : null,
-      comments: config.includePageComments
-        ? this.getCurrentPageCommentsForItem(item)
-        : [],
+      comments: pageContext.comments,
+      pageText: pageContext.pageText,
+      includePageComments: config.includePageComments,
+      includePageText: config.includePageText,
+      maxPageContextChars: config.maxPageContextChars,
     });
+  }
+
+  updateAiReviewContextOption(patch) {
+    const current = this.getAiReviewConfig();
+    const updatedSettings = this.settingsStore.update({
+      aiReview: {
+        ...current,
+        ...patch,
+      },
+    });
+    const nextConfig = this.getAiReviewConfig(updatedSettings);
+    if (this.aiReviewIncludePageComments) {
+      this.aiReviewIncludePageComments.checked = nextConfig.includePageComments;
+    }
+    if (this.aiReviewIncludePageText) {
+      this.aiReviewIncludePageText.checked = nextConfig.includePageText;
+    }
+    if (this.aiReviewMaxPageContextChars) {
+      this.aiReviewMaxPageContextChars.value = String(nextConfig.maxPageContextChars);
+    }
+    this.syncSettingsDisabledState();
+    this.syncReviewAiCachePreview();
+  }
+
+  formatReviewAiContextMeta(meta, config, { matchesPage = false, isSuggest = true } = {}) {
+    if (!config.includePageComments && !config.includePageText) {
+      return "未附带页面语料";
+    }
+    if (!meta) {
+      return "";
+    }
+    if (meta.totalChars > 0) {
+      if (meta.commentCount > 0 && meta.pageTextChars > 0) {
+        return `参考 ${meta.commentCount} 条评论 + 页面文本，共 ${meta.totalChars} 字`;
+      }
+      if (meta.commentCount > 0) {
+        return `参考 ${meta.commentCount} 条评论（${meta.totalChars} 字）`;
+      }
+      return `参考页面文本（${meta.totalChars} 字）`;
+    }
+    if (!matchesPage) {
+      return "非当前页记录，未读取页面语料";
+    }
+    if (config.includePageComments) {
+      return isSuggest
+        ? "当前页未抓到可用评论（向下滚加载后点刷新）"
+        : "当前页未抓到可用评论（向下滚加载后重试）";
+    }
+    return "当前页未抓到可用正文";
   }
 
   async resolveLexiconForAiReview(item, config) {
@@ -6360,11 +6557,13 @@ export class ScoutPanel {
     this.reviewAiSuggestError = "";
     this.reviewAiSuggestData = null;
     this.reviewAiSuggestFromCache = false;
+    this.reviewAiSuggestContextMeta = null;
     this.reviewAiSuggestKey = null;
     this.reviewAiAutoTriggeredItemId = null;
     this.reviewAiPolishLoading = false;
     this.reviewAiPolishError = "";
     this.reviewAiPolishData = null;
+    this.reviewAiPolishContextMeta = null;
     this.reviewAiPolishTweak = "";
     this.reviewAiUndoValue = null;
     if (this.reviewAiTweakInput) {
@@ -6390,6 +6589,7 @@ export class ScoutPanel {
       this.reviewAiItemId = item.id;
       this.reviewAiSuggestData = cached.data;
       this.reviewAiSuggestFromCache = true;
+      this.reviewAiSuggestContextMeta = cached.contextMeta ?? null;
       this.reviewAiSuggestKey = cached.key;
       this.reviewAiSuggestError = "";
     } else if (
@@ -6400,6 +6600,7 @@ export class ScoutPanel {
     ) {
       this.reviewAiSuggestData = null;
       this.reviewAiSuggestFromCache = false;
+      this.reviewAiSuggestContextMeta = null;
       this.reviewAiSuggestKey = null;
     }
     this.renderReviewAi();
@@ -6455,6 +6656,7 @@ export class ScoutPanel {
       this.reviewAiItemId = item.id;
       this.reviewAiSuggestData = cached.data;
       this.reviewAiSuggestFromCache = true;
+      this.reviewAiSuggestContextMeta = cached.contextMeta ?? null;
       this.reviewAiSuggestKey = cached.key;
       this.reviewAiSuggestError = "";
       this.reviewAiAutoTriggeredItemId = item.id;
@@ -6555,7 +6757,9 @@ export class ScoutPanel {
       ) {
         return;
       }
-      const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon);
+      const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon, {
+        captureLivePage: true,
+      });
       const result = await this.reviewAiService.resolveSuggestions(
         item,
         settings,
@@ -6571,6 +6775,8 @@ export class ScoutPanel {
       this.reviewAiSuggestLoading = false;
       this.reviewAiSuggestData = result?.data ?? null;
       this.reviewAiSuggestFromCache = Boolean(result?.fromCache);
+      this.reviewAiSuggestContextMeta =
+        result?.contextMeta ?? summarizeReviewAiContext(snapshot);
       this.reviewAiSuggestKey = result?.key ?? null;
       this.reviewAiSuggestError = "";
       this.renderReviewAi();
@@ -6624,7 +6830,9 @@ export class ScoutPanel {
       ) {
         return;
       }
-      const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon);
+      const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon, {
+        captureLivePage: true,
+      });
       const data = await this.reviewAiService.polish(settings, snapshot, {
         draft,
         tweak: this.reviewAiPolishTweak,
@@ -6637,6 +6845,7 @@ export class ScoutPanel {
       }
       this.reviewAiPolishLoading = false;
       this.reviewAiPolishData = data;
+      this.reviewAiPolishContextMeta = summarizeReviewAiContext(snapshot);
       this.reviewAiPolishError = "";
       this.renderReviewAi();
     } catch (error) {
@@ -6828,6 +7037,14 @@ export class ScoutPanel {
     this.reviewAiRefreshButton.hidden = !isSuggest;
     this.reviewAiRefreshButton.disabled = this.reviewAiSuggestLoading || !hasKey;
     this.reviewAiRefreshButton.classList.toggle("is-loading", this.reviewAiSuggestLoading);
+    const matchesPage = this.isCurrentPageMatchingRecordItem(this.recordItem);
+    this.reviewAiContextBar.hidden = !hasKey;
+    if (hasKey) {
+      this.reviewAiQuickCommentsToggle.checked = config.includePageComments;
+      this.reviewAiQuickPageTextToggle.checked = config.includePageText;
+      this.reviewAiQuickLimitButton.textContent = `上限 ${config.maxPageContextChars} 字`;
+      this.reviewAiContextHint.hidden = matchesPage;
+    }
     this.reviewAiUndoBar.hidden = this.reviewAiUndoValue === null;
     this.reviewAiPolishControls.hidden = isSuggest || !hasKey;
     if (!isSuggest) {
@@ -6946,10 +7163,21 @@ export class ScoutPanel {
       this.reviewAiBody.append(list);
       const lengthLabel =
         REVIEW_AI_LENGTH_OPTIONS.find((item) => item.id === config.length)?.label ?? "";
+      const contextSummary = this.formatReviewAiContextMeta(
+        this.reviewAiSuggestContextMeta,
+        config,
+        { matchesPage, isSuggest: true },
+      );
       this.reviewAiBody.append(
         element("div", {
           className: "scout-ai-review-meta",
-          text: `${this.reviewAiSuggestFromCache ? "来自本机 7 天缓存" : "刚刚生成"}${lengthLabel ? ` · ${lengthLabel}` : ""}`,
+          text: [
+            this.reviewAiSuggestFromCache ? "来自本机 7 天缓存" : "刚刚生成",
+            lengthLabel,
+            contextSummary,
+          ]
+            .filter(Boolean)
+            .join(" · "),
         }),
       );
       return;
@@ -7006,6 +7234,19 @@ export class ScoutPanel {
         ),
       ),
     );
+    const polishContextSummary = this.formatReviewAiContextMeta(
+      this.reviewAiPolishContextMeta,
+      config,
+      { matchesPage, isSuggest: false },
+    );
+    if (polishContextSummary) {
+      this.reviewAiBody.append(
+        element("div", {
+          className: "scout-ai-review-meta",
+          text: polishContextSummary,
+        }),
+      );
+    }
   }
 
   openCoverViewer() {
@@ -9100,6 +9341,19 @@ export class ScoutPanel {
     if (target === "aiReview" && this.aiReviewSection) {
       this.aiReviewSection.scrollIntoView?.({ block: "start", behavior: "instant" });
       this.aiReviewEnabled?.focus({ preventScroll: true });
+      return;
+    }
+    if (target === "aiReviewPageContext" && this.aiReviewMaxPageContextChars) {
+      this.aiReviewMaxPageContextChars.scrollIntoView?.({
+        block: "center",
+        behavior: "instant",
+      });
+      if (!this.aiReviewMaxPageContextChars.disabled) {
+        this.aiReviewMaxPageContextChars.focus({ preventScroll: true });
+        this.aiReviewMaxPageContextChars.select?.();
+      } else {
+        this.aiReviewIncludePageComments?.focus({ preventScroll: true });
+      }
       return;
     }
     this.indexEnabled?.focus({ preventScroll: true });

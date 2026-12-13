@@ -3,6 +3,7 @@ import {
   hashPromptFingerprint,
   normalizeAiReviewConfig,
   polishReviewWithDeepSeek,
+  summarizeReviewAiContext,
 } from "./review-ai.js";
 
 export const REVIEW_AI_CACHE_KEY = "bangumi-scout.review-ai-cache.v1";
@@ -52,6 +53,21 @@ function hasValidSuggestData(data) {
   );
 }
 
+function normalizeContextMeta(meta) {
+  if (!meta || typeof meta !== "object") {
+    return null;
+  }
+  const commentCount = Math.max(0, Math.round(Number(meta.commentCount) || 0));
+  const commentChars = Math.max(0, Math.round(Number(meta.commentChars) || 0));
+  const pageTextChars = Math.max(0, Math.round(Number(meta.pageTextChars) || 0));
+  return {
+    commentCount,
+    commentChars,
+    pageTextChars,
+    totalChars: commentChars + pageTextChars,
+  };
+}
+
 export function buildReviewAiCacheKey(item, settings, snapshot) {
   const sites = item?.sites ?? item?.externalIds ?? {};
   const itemKey = sites.bangumi
@@ -76,6 +92,8 @@ export function buildReviewAiCacheKey(item, settings, snapshot) {
       suggestionCount: config.suggestionCount,
       includeLexicon: config.includeLexicon,
       includePageComments: config.includePageComments,
+      includePageText: config.includePageText,
+      maxPageContextChars: config.maxPageContextChars,
       avoidSpoilers: config.avoidSpoilers,
       extraInstruction: config.extraInstruction,
       systemPrompt: config.systemPrompt,
@@ -118,11 +136,11 @@ export function createReviewAiService(options = {}) {
 
   function readFreshEntry(key) {
     if (!key) {
-      return { hit: false, data: null, updatedAt: 0 };
+      return { hit: false, data: null, updatedAt: 0, contextMeta: null };
     }
     const entry = cache[key];
     if (!entry || typeof entry !== "object") {
-      return { hit: false, data: null, updatedAt: 0 };
+      return { hit: false, data: null, updatedAt: 0, contextMeta: null };
     }
     const updatedAt = Number(entry.updatedAt);
     if (
@@ -130,9 +148,14 @@ export function createReviewAiService(options = {}) {
       now() - updatedAt >= cacheAge ||
       !hasValidSuggestData(entry.data)
     ) {
-      return { hit: false, data: null, updatedAt: 0 };
+      return { hit: false, data: null, updatedAt: 0, contextMeta: null };
     }
-    return { hit: true, data: entry.data, updatedAt };
+    return {
+      hit: true,
+      data: entry.data,
+      updatedAt,
+      contextMeta: normalizeContextMeta(entry.contextMeta),
+    };
   }
 
   function peekSuggestions(item, settings, snapshot) {
@@ -144,6 +167,7 @@ export function createReviewAiService(options = {}) {
       data: fresh.data,
       fromCache: fresh.hit,
       updatedAt: fresh.updatedAt,
+      contextMeta: fresh.contextMeta,
     };
   }
 
@@ -158,6 +182,7 @@ export function createReviewAiService(options = {}) {
           data: fresh.data,
           fromCache: true,
           updatedAt: fresh.updatedAt,
+          contextMeta: fresh.contextMeta,
         };
       }
       if (pending.has(key)) {
@@ -165,12 +190,13 @@ export function createReviewAiService(options = {}) {
       }
     }
 
+    const contextMeta = summarizeReviewAiContext(snapshot);
     const request = Promise.resolve()
       .then(() => suggestFetcher(settings, snapshot, callOptions))
       .then((data) => {
         const updatedAt = now();
         if (key && hasValidSuggestData(data)) {
-          cache[key] = { data, updatedAt };
+          cache[key] = { data, updatedAt, contextMeta };
           persistCache();
         }
         return {
@@ -178,6 +204,7 @@ export function createReviewAiService(options = {}) {
           data,
           fromCache: false,
           updatedAt,
+          contextMeta,
         };
       })
       .finally(() => {

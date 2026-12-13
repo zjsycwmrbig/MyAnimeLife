@@ -1,5 +1,18 @@
 import { requestDeepSeekJson } from "../recognizers/deepseek.js";
+import {
+  cleanCommentText,
+  cleanPageText,
+  sliceByCodePoints,
+} from "../recognizers/page-context.js";
+import { normalizeTitle } from "./title-normalize.js";
 import { hasNumericRating, WATCH_MODES } from "./watching.js";
+
+export const MIN_AI_REVIEW_PAGE_CONTEXT_CHARS = 200;
+export const MAX_AI_REVIEW_PAGE_CONTEXT_CHARS = 12000;
+export const DEFAULT_AI_REVIEW_PAGE_CONTEXT_CHARS = 2000;
+const MAX_AI_REVIEW_COMMENTS = 40;
+const COMMENT_BUDGET_SHARE_WHEN_COMBINED = 0.6;
+const MIN_TRUNCATED_COMMENT_CHARS = 18;
 
 export const REVIEW_AI_MODES = Object.freeze({
   SUGGEST: "suggest",
@@ -85,6 +98,7 @@ export const AI_REVIEW_PLACEHOLDERS = Object.freeze([
   "{staff}",
   "{tags}",
   "{comments}",
+  "{pageText}",
   "{draft}",
   "{tweak}",
   "{style}",
@@ -107,6 +121,8 @@ export const DEFAULT_AI_REVIEW_CONFIG = Object.freeze({
   suggestionCount: 3,
   includeLexicon: true,
   includePageComments: true,
+  includePageText: false,
+  maxPageContextChars: DEFAULT_AI_REVIEW_PAGE_CONTEXT_CHARS,
   avoidSpoilers: true,
   extraInstruction: "",
   systemPrompt: "",
@@ -154,6 +170,121 @@ function clampSuggestionCount(value) {
   return Math.min(5, Math.max(2, Math.round(number)));
 }
 
+export function clampPageContextChars(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) {
+    return DEFAULT_AI_REVIEW_PAGE_CONTEXT_CHARS;
+  }
+  return Math.min(
+    MAX_AI_REVIEW_PAGE_CONTEXT_CHARS,
+    Math.max(MIN_AI_REVIEW_PAGE_CONTEXT_CHARS, Math.round(number)),
+  );
+}
+
+function codePointLength(value) {
+  return [...String(value ?? "")].length;
+}
+
+function contextDedupeKey(value) {
+  const text = String(value ?? "").trim();
+  return normalizeTitle(text) || text.toLocaleLowerCase();
+}
+
+function packCommentsToBudget(rawComments, budget, maxCount = MAX_AI_REVIEW_COMMENTS) {
+  if (budget <= 0 || maxCount <= 0) {
+    return { comments: [], chars: 0 };
+  }
+  const seen = new Set();
+  const comments = [];
+  let usedChars = 0;
+  for (const raw of Array.isArray(rawComments) ? rawComments : []) {
+    const cleaned = cleanCommentText(raw, 240);
+    const key = contextDedupeKey(cleaned);
+    if (!cleaned || !key || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const length = codePointLength(cleaned);
+    if (usedChars + length <= budget) {
+      comments.push(cleaned);
+      usedChars += length;
+    } else {
+      const remaining = budget - usedChars;
+      if (remaining >= MIN_TRUNCATED_COMMENT_CHARS) {
+        const clipped = sliceByCodePoints(cleaned, remaining, { ellipsis: true });
+        if (clipped) {
+          comments.push(clipped);
+          usedChars += codePointLength(clipped);
+        }
+      }
+      break;
+    }
+    if (comments.length >= maxCount) {
+      break;
+    }
+  }
+  return { comments, chars: usedChars };
+}
+
+function deduplicatePageTextAgainstComments(cleanedPageText, comments, budget) {
+  if (!cleanedPageText || budget <= 0) {
+    return { pageText: "", chars: 0 };
+  }
+  const commentKeySet = new Set();
+  const commentKeyList = [];
+  for (const comment of comments) {
+    const key = contextDedupeKey(comment.replace(/…$/u, ""));
+    if (key && !commentKeySet.has(key)) {
+      commentKeySet.add(key);
+      commentKeyList.push(key);
+    }
+  }
+  const keptLines = [];
+  for (const line of cleanedPageText.split("\n")) {
+    const key = contextDedupeKey(line);
+    if (!key) {
+      continue;
+    }
+    if (commentKeySet.has(key)) {
+      continue;
+    }
+    const overlapsComment = commentKeyList.some(
+      (commentKey) =>
+        (key.length >= 8 && commentKey.includes(key)) ||
+        (commentKey.length >= 10 &&
+          key.includes(commentKey) &&
+          key.length <= commentKey.length + 24),
+    );
+    if (overlapsComment) {
+      continue;
+    }
+    keptLines.push(line);
+  }
+  if (keptLines.length === 0) {
+    return { pageText: "", chars: 0 };
+  }
+  const pageText = sliceByCodePoints(keptLines.join("\n"), budget, { ellipsis: true });
+  return { pageText, chars: codePointLength(pageText) };
+}
+
+export function summarizeReviewAiContext(snapshot) {
+  const commentCount = Array.isArray(snapshot?.comments) ? snapshot.comments.length : 0;
+  const commentChars = Number.isFinite(Number(snapshot?.commentChars))
+    ? Math.max(0, Math.round(Number(snapshot.commentChars)))
+    : (Array.isArray(snapshot?.comments)
+        ? snapshot.comments.reduce((sum, entry) => sum + codePointLength(entry), 0)
+        : 0);
+  const pageTextChars = Number.isFinite(Number(snapshot?.pageTextChars))
+    ? Math.max(0, Math.round(Number(snapshot.pageTextChars)))
+    : codePointLength(snapshot?.pageText ?? "");
+  return {
+    commentCount,
+    commentChars,
+    pageTextChars,
+    totalChars: commentChars + pageTextChars,
+  };
+}
+
 export function normalizeAiReviewConfig(value) {
   const input = value && typeof value === "object" ? value : {};
   const boolOrDefault = (key) =>
@@ -176,6 +307,8 @@ export function normalizeAiReviewConfig(value) {
     suggestionCount: clampSuggestionCount(input.suggestionCount),
     includeLexicon: boolOrDefault("includeLexicon"),
     includePageComments: boolOrDefault("includePageComments"),
+    includePageText: boolOrDefault("includePageText"),
+    maxPageContextChars: clampPageContextChars(input.maxPageContextChars),
     avoidSpoilers: boolOrDefault("avoidSpoilers"),
     extraInstruction: normalizePromptText(input.extraInstruction, 400),
     systemPrompt: normalizePromptText(input.systemPrompt, 1600),
@@ -313,7 +446,32 @@ export function buildReviewAiContextSnapshot(item, options = {}) {
     10,
     24,
   );
-  const comments = uniqueTexts(options.comments, 10, 120);
+  const includePageComments =
+    options.includePageComments === undefined
+      ? true
+      : Boolean(options.includePageComments);
+  const includePageText =
+    options.includePageText === undefined
+      ? Boolean(options.pageText)
+      : Boolean(options.includePageText);
+  const maxPageContextChars = clampPageContextChars(options.maxPageContextChars);
+  const preCleanedPageText = includePageText
+    ? cleanPageText(options.pageText ?? "", maxPageContextChars * 2)
+    : "";
+  const commentBudget = !includePageComments
+    ? 0
+    : preCleanedPageText
+      ? Math.round(maxPageContextChars * COMMENT_BUDGET_SHARE_WHEN_COMBINED)
+      : maxPageContextChars;
+  const packedComments = packCommentsToBudget(options.comments, commentBudget);
+  const pageTextBudget = includePageText
+    ? Math.max(0, maxPageContextChars - packedComments.chars)
+    : 0;
+  const packedPageText = deduplicatePageTextAgainstComments(
+    preCleanedPageText,
+    packedComments.comments,
+    pageTextBudget,
+  );
 
   return {
     title,
@@ -334,7 +492,13 @@ export function buildReviewAiContextSnapshot(item, options = {}) {
     actors,
     staff,
     tags,
-    comments,
+    comments: packedComments.comments,
+    pageText: packedPageText.pageText,
+    commentCount: packedComments.comments.length,
+    commentChars: packedComments.chars,
+    pageTextChars: packedPageText.chars,
+    pageContextChars: packedComments.chars + packedPageText.chars,
+    maxPageContextChars,
   };
 }
 
@@ -384,6 +548,11 @@ function buildContextLines(snapshot, config) {
         .join("\n")}`,
     );
   }
+  if (config.includePageText && snapshot.pageText) {
+    lines.push(
+      `页面正文与讨论摘录（已清洗，仅供把握语境，勿照搬）：\n${snapshot.pageText}`,
+    );
+  }
   return lines;
 }
 
@@ -405,6 +574,8 @@ function buildTemplateTokens(snapshot, config, extra = {}) {
       config.includePageComments && snapshot.comments.length > 0
         ? snapshot.comments.join("；")
         : "",
+    pageText:
+      config.includePageText && snapshot.pageText ? snapshot.pageText : "",
     draft: String(extra.draft ?? ""),
     tweak: String(extra.tweak ?? ""),
     style: `${styleOption.label}（${styleOption.guidance}）`,

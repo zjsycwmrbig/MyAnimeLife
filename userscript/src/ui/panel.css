@@ -3979,6 +3979,81 @@ button.scout-list-row:active {
   border-bottom: 1px solid var(--scout-line);
 }
 
+.scout-ai-review-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--scout-surface-muted, rgba(127, 127, 127, 0.08)) 85%, transparent);
+  border: 1px solid var(--scout-line);
+  font-size: 11px;
+  color: var(--scout-muted);
+}
+
+.scout-ai-review-context-bar[hidden] {
+  display: none;
+}
+
+.scout-ai-review-context-toggles {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.scout-ai-review-context-label {
+  font-weight: 600;
+  color: var(--scout-muted);
+}
+
+.scout-ai-review-context-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: var(--scout-text);
+  user-select: none;
+}
+
+.scout-ai-review-context-check input {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  accent-color: var(--scout-accent);
+  cursor: pointer;
+}
+
+.scout-ai-review-context-hint {
+  font-size: 10.5px;
+  color: var(--scout-muted);
+  opacity: 0.85;
+}
+
+.scout-ai-review-context-hint[hidden] {
+  display: none;
+}
+
+.scout-ai-review-context-limit {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 10.5px;
+  color: var(--scout-muted);
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.scout-ai-review-context-limit:hover {
+  color: var(--scout-accent);
+}
+
 .scout-ai-review-tabs {
   padding-bottom: 0;
   border-bottom: 0;
