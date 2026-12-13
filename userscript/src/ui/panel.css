@@ -2293,76 +2293,20 @@ button.scout-list-row:active {
   color: #b45309;
 }
 
-.scout-watching-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 7px 9px;
-  border: 1px solid #99f6e4;
-  border-radius: 6px;
-  background: #f0fdfa;
-  color: #115e59;
-  font-size: 11px;
-}
-
-.scout-watching-banner[hidden] {
-  display: none;
-}
-
-.scout-watching-banner-copy {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-}
-
-.scout-watching-banner-copy .lucide {
-  width: 14px;
-  height: 14px;
-  flex: 0 0 auto;
-  color: #0f766e;
-}
-
-.scout-watching-banner-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.scout-quick-archive {
-  min-height: 26px;
-  flex: 0 0 auto;
-  padding: 3px 9px;
-  border-color: #0f766e;
-  background: #0f766e;
-  color: #fff;
-  font-size: 11px;
-}
-
-.scout-quick-archive:hover:not(:disabled) {
-  border-color: #115e59;
-  background: #115e59;
-  color: #fff;
-}
-
-.scout-watching-banner.is-plan-to-watch {
-  border-color: #f3d17a;
-  background: #fef9ec;
-  color: #8a5a00;
-}
-
 .scout-episode-row {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-bottom: 8px;
-  padding: 7px 9px;
+  padding: 7px 10px;
   border: 1px solid var(--scout-line);
   border-radius: 6px;
   background: #f8fafc;
+}
+
+.scout-episode-row.is-known-watching {
+  border-color: #99f6e4;
+  background: #f0fdfa;
 }
 
 .scout-episode-row.is-plan-to-watch {
@@ -2376,24 +2320,76 @@ button.scout-list-row:active {
 
 .scout-episode-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .scout-episode-meta {
   display: flex;
-  align-items: center;
-  gap: 7px;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
 
-.scout-episode-value {
-  font-variant-numeric: tabular-nums;
+.scout-episode-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.scout-episode-primary .lucide {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  color: var(--scout-muted);
+}
+
+.scout-episode-row.is-known-watching .scout-episode-primary .lucide {
+  color: #0f766e;
+}
+
+.scout-episode-row.is-plan-to-watch .scout-episode-primary .lucide {
+  color: #b45309;
+}
+
+.scout-episode-label {
+  color: var(--scout-muted);
+  font-size: 11px;
+  font-weight: 600;
   white-space: nowrap;
 }
 
-.scout-episode-value.is-plan-to-watch {
+.scout-episode-row.is-known-watching .scout-episode-label {
+  color: #115e59;
+}
+
+.scout-episode-row.is-plan-to-watch .scout-episode-label {
+  color: #8a5a00;
+}
+
+.scout-episode-row.is-known-watching .scout-episode-label::after {
+  margin-left: 5px;
+  opacity: 0.55;
+  content: "·";
+}
+
+.scout-episode-value {
+  overflow: hidden;
+  color: var(--scout-ink);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scout-episode-row.is-known-watching .scout-episode-value {
+  color: #115e59;
+}
+
+.scout-episode-row.is-plan-to-watch .scout-episode-value.is-plan-to-watch {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -2405,11 +2401,47 @@ button.scout-list-row:active {
   font-weight: 700;
 }
 
+.scout-episode-sub {
+  padding-left: 18px;
+  overflow: hidden;
+  color: var(--scout-muted);
+  font-size: 10px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scout-episode-row.is-known-watching .scout-episode-sub {
+  color: #0f766e;
+  opacity: 0.84;
+}
+
+.scout-episode-row.is-plan-to-watch .scout-episode-sub {
+  color: #9a6700;
+  opacity: 0.88;
+}
+
+.scout-episode-sub[hidden] {
+  display: none;
+}
+
 .scout-episode-controls {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.scout-episode-controls[hidden] {
+  display: none;
+}
+
+.scout-episode-latest-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .scout-episode-quick-next,
@@ -2431,9 +2463,10 @@ button.scout-list-row:active {
   transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
 }
 
-.scout-episode-row.is-plan-to-watch .scout-episode-quick-next {
+.scout-episode-row.is-known-watching .scout-episode-quick-next:not(:disabled),
+.scout-episode-row.is-plan-to-watch .scout-episode-quick-next:not(:disabled) {
   border-color: #0f766e;
-  background: #f0fdfa;
+  background: #fff;
   color: #0f766e;
 }
 
@@ -2442,13 +2475,20 @@ button.scout-list-row:active {
 .scout-episode-row.is-picker-open .scout-episode-toggle {
   border-color: #0f766e;
   color: #0f766e;
-  background: #f0fdfa;
+  background: #ccfbf1;
 }
 
 .scout-episode-quick-next:disabled,
 .scout-episode-toggle:disabled {
-  opacity: 0.4;
+  opacity: 0.45;
   cursor: not-allowed;
+}
+
+.scout-episode-quick-next.is-caught-up:disabled {
+  border-color: #99f6e4;
+  background: #e6fffa;
+  color: #0f766e;
+  opacity: 0.86;
 }
 
 .scout-episode-quick-next .lucide,
@@ -2607,11 +2647,19 @@ button.scout-list-row:active {
   color: #0f766e;
 }
 
+.scout-episode-tile.is-unaired {
+  border-style: dashed;
+  color: var(--scout-muted);
+  opacity: 0.72;
+}
+
 .scout-episode-tile.is-selected {
   border-color: #0f766e;
+  border-style: solid;
   background: #0f766e;
   color: #fff;
   font-weight: 700;
+  opacity: 1;
 }
 
 .scout-episode-tile:disabled {

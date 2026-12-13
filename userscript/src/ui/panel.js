@@ -1,5 +1,4 @@
 import {
-  Archive,
   BookOpen,
   Bot,
   Check,
@@ -13,6 +12,7 @@ import {
   Copy,
   Database,
   ExternalLink,
+  FastForward,
   Github,
   GitBranch,
   GitFork,
@@ -22,7 +22,6 @@ import {
   MessageSquareText,
   Minus,
   PanelRightClose,
-  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -79,6 +78,7 @@ import {
   inferWatchMode,
   normalizeWatchMode,
   parseWatchedEpisodeInput,
+  resolveLatestWatchableEpisode,
   sanitizeWatchedEpisode,
 } from "../core/watching.js";
 import { toErrorMessage } from "../core/network.js";
@@ -336,6 +336,11 @@ export class ScoutPanel {
     this.recordWatchedEpisode = null;
     this.recordTotalEpisodes = null;
     this.recordTotalEpisodesSource = "idle";
+    this.recordAiredEpisodes = null;
+    this.recordAiredEpisodesSource = "idle";
+    this.recordEpisodesCompleted = false;
+    this.pendingCatchUpToLatest = false;
+    this.episodeLatestIconState = "latest";
     this.episodePickerOpen = false;
     this.episodePickerPage = 0;
     this.episodeLoadRequestId = 0;
@@ -1146,33 +1151,18 @@ export class ScoutPanel {
       ),
       this.recordModeHint,
     ]);
-    this.watchingBannerText = element("span", {
-      className: "scout-watching-banner-text",
-      text: "当前正在追",
+    this.episodeRowLabel = element("span", {
+      className: "scout-episode-label",
+      text: "追番进度",
     });
-    this.quickArchiveButton = button(
-      "追完归档",
-      Archive,
-      () => this.quickArchiveWatchingRecord(),
-    );
-    this.quickArchiveButton.classList.add("scout-quick-archive");
-    this.watchingBanner = element(
-      "div",
-      {
-        className: "scout-watching-banner",
-        attrs: { hidden: "" },
-      },
-      [
-        element("div", { className: "scout-watching-banner-copy" }, [
-          icon(Tv),
-          this.watchingBannerText,
-        ]),
-        this.quickArchiveButton,
-      ],
-    );
     this.episodeValue = element("span", {
       className: "scout-record-value scout-episode-value",
       text: "未记录",
+    });
+    this.episodeSubHint = element("span", {
+      className: "scout-episode-sub",
+      text: "",
+      attrs: { hidden: "" },
     });
     this.episodeDecButton = element(
       "button",
@@ -1186,18 +1176,23 @@ export class ScoutPanel {
       },
       [icon(Minus), "1"],
     );
-    this.episodeIncLabel = element("span", { text: "1 集" });
-    this.episodeIncButton = element(
+    this.episodeLatestIcon = element(
+      "span",
+      { className: "scout-episode-latest-icon", attrs: { "aria-hidden": "true" } },
+      [icon(FastForward)],
+    );
+    this.episodeLatestLabel = element("span", { text: "追至最新" });
+    this.episodeLatestButton = element(
       "button",
       {
         className: "scout-episode-quick-next",
         attrs: {
           type: "button",
-          "aria-label": "增加一集",
+          "aria-label": "追至最新已播集数",
         },
-        on: { click: () => this.stepWatchedEpisode(1) },
+        on: { click: () => this.catchUpToLatestEpisode() },
       },
-      [icon(Plus), this.episodeIncLabel],
+      [this.episodeLatestIcon, this.episodeLatestLabel],
     );
     this.episodePickerToggleLabel = element("span", { text: "选集" });
     this.episodePickerToggleButton = element(
@@ -1318,6 +1313,10 @@ export class ScoutPanel {
         this.episodeSourceHint,
       ],
     );
+    this.episodeControls = element("div", { className: "scout-episode-controls" }, [
+      this.episodeLatestButton,
+      this.episodePickerToggleButton,
+    ]);
     this.episodeRow = element(
       "div",
       {
@@ -1327,13 +1326,14 @@ export class ScoutPanel {
       [
         element("div", { className: "scout-episode-head" }, [
           element("div", { className: "scout-episode-meta" }, [
-            element("span", { className: "scout-range-label", text: "追番进度" }),
-            this.episodeValue,
+            element("div", { className: "scout-episode-primary" }, [
+              icon(Tv),
+              this.episodeRowLabel,
+              this.episodeValue,
+            ]),
+            this.episodeSubHint,
           ]),
-          element("div", { className: "scout-episode-controls" }, [
-            this.episodeIncButton,
-            this.episodePickerToggleButton,
-          ]),
+          this.episodeControls,
         ]),
         this.episodePicker,
       ],
@@ -1586,7 +1586,6 @@ export class ScoutPanel {
           ]),
         ]),
         this.recordModeBar,
-        this.watchingBanner,
         this.episodeRow,
         element("div", { className: "scout-record-rating-head" }, [
           element("span", { className: "scout-range-label", text: "我的评分" }),
@@ -3358,50 +3357,173 @@ export class ScoutPanel {
 
   seedRecordTotalEpisodes(item) {
     this.episodeLoadRequestId += 1;
+    this.pendingCatchUpToLatest = false;
     const direct = extractItemTotalEpisodes(item);
-    if (direct !== null) {
-      this.recordTotalEpisodes = direct;
-      this.recordTotalEpisodesSource = "index";
-      return;
-    }
+    const hasBangumi = Boolean(String(item?.sites?.bangumi ?? "").trim());
     const peeked = this.episodeCountResolver?.peek?.(item) ?? null;
     if (peeked) {
-      this.recordTotalEpisodes = peeked.totalEpisodes;
-      this.recordTotalEpisodesSource = peeked.source;
+      this.recordTotalEpisodes = peeked.totalEpisodes ?? direct;
+      this.recordTotalEpisodesSource =
+        peeked.source ?? (this.recordTotalEpisodes !== null ? "index" : hasBangumi ? "idle" : "none");
+      this.recordAiredEpisodes = sanitizeWatchedEpisode(peeked.airedEpisodes, null);
+      this.recordEpisodesCompleted = Boolean(peeked.isCompleted);
+      this.recordAiredEpisodesSource =
+        peeked.airedSource ?? (hasBangumi ? "idle" : "none");
       return;
     }
-    this.recordTotalEpisodes = null;
-    this.recordTotalEpisodesSource = item?.sites?.bangumi ? "idle" : "none";
+    this.recordTotalEpisodes = direct;
+    this.recordTotalEpisodesSource =
+      direct !== null ? "index" : hasBangumi ? "idle" : "none";
+    this.recordAiredEpisodes = null;
+    this.recordEpisodesCompleted = false;
+    this.recordAiredEpisodesSource = hasBangumi ? "idle" : "none";
+  }
+
+  isRecordItemEnded(item = this.recordItem) {
+    if (this.recordEpisodesCompleted || this.recordAiredEpisodesSource === "index-ended") {
+      return true;
+    }
+    const raw = String(item?.end ?? item?.season?.end ?? "").trim();
+    if (!raw) {
+      return false;
+    }
+    const endMs = Date.parse(raw);
+    return Number.isFinite(endMs) && endMs < Date.now();
+  }
+
+  getLatestEpisodeState() {
+    return resolveLatestWatchableEpisode({
+      airedEpisodes: this.recordAiredEpisodes,
+      totalEpisodes: this.recordTotalEpisodes,
+      isCompleted: this.recordEpisodesCompleted,
+      isEnded: this.isRecordItemEnded(),
+    });
+  }
+
+  applyCatchUpToLatest({ notifyUnavailable = false } = {}) {
+    if (
+      !this.recordItem ||
+      this.busy ||
+      this.recordSaving ||
+      this.recordMode !== WATCH_MODES.WATCHING
+    ) {
+      return;
+    }
+    const latest = this.getLatestEpisodeState();
+    if (latest.episode !== null) {
+      if (this.recordWatchedEpisode === latest.episode) {
+        this.syncRecordWatchState({ preserveInput: true });
+        this.syncRecordGithubState();
+        return;
+      }
+      this.selectWatchedEpisode(latest.episode);
+      return;
+    }
+    if (notifyUnavailable) {
+      if (latest.status === "unreleased") {
+        this.showToast("Bangumi 显示该番剧暂未开播。", { tone: "info" });
+      } else {
+        this.showToast("暂未获取到最新已播集数，请点击「选集」手动选择。", {
+          tone: "warning",
+        });
+      }
+    }
+    this.syncRecordWatchState({ preserveInput: true });
+    this.syncRecordGithubState();
+  }
+
+  catchUpToLatestEpisode() {
+    if (
+      !this.recordItem ||
+      this.busy ||
+      this.recordSaving ||
+      this.recordMode !== WATCH_MODES.WATCHING
+    ) {
+      return;
+    }
+    const latest = this.getLatestEpisodeState();
+    if (latest.episode !== null) {
+      this.applyCatchUpToLatest();
+      return;
+    }
+    if (latest.status === "unreleased") {
+      this.showToast("Bangumi 显示该番剧暂未开播。", { tone: "info" });
+      return;
+    }
+    const hasBangumi = Boolean(String(this.recordItem?.sites?.bangumi ?? "").trim());
+    if (
+      hasBangumi &&
+      (this.recordAiredEpisodesSource === "idle" ||
+        this.recordAiredEpisodesSource === "error")
+    ) {
+      this.pendingCatchUpToLatest = true;
+      this.ensureRecordTotalEpisodes(this.recordItem, { force: true });
+      return;
+    }
+    this.applyCatchUpToLatest({ notifyUnavailable: true });
   }
 
   ensureRecordTotalEpisodes(item, { force = false } = {}) {
     if (!item?.id || !this.episodeCountResolver) {
       return;
     }
-    if (!force && this.recordTotalEpisodesSource !== "idle") {
+    const hasBangumi = Boolean(String(item?.sites?.bangumi ?? "").trim());
+    const needsTotal = this.recordTotalEpisodesSource === "idle";
+    const needsAired = hasBangumi && this.recordAiredEpisodesSource === "idle";
+    if (!force && !needsTotal && !needsAired) {
       return;
     }
     const requestId = ++this.episodeLoadRequestId;
     const itemId = item.id;
-    this.recordTotalEpisodesSource = "loading";
+    if (needsTotal || (force && this.recordTotalEpisodes === null)) {
+      this.recordTotalEpisodesSource = "loading";
+    }
+    if (hasBangumi && (needsAired || force)) {
+      this.recordAiredEpisodesSource = "loading";
+    }
     this.renderEpisodePicker();
-    Promise.resolve(this.episodeCountResolver(item))
+    Promise.resolve(this.episodeCountResolver(item, { force }))
       .then((result) => {
         if (requestId !== this.episodeLoadRequestId || this.recordItem?.id !== itemId) {
           return;
         }
-        this.recordTotalEpisodes = result?.totalEpisodes ?? null;
-        this.recordTotalEpisodesSource = result?.source ?? "empty";
+        const resolvedTotal = result?.totalEpisodes ?? this.recordTotalEpisodes ?? null;
+        this.recordTotalEpisodes = resolvedTotal;
+        this.recordTotalEpisodesSource =
+          result?.source ?? (resolvedTotal !== null ? "index" : "empty");
+        this.recordAiredEpisodes = sanitizeWatchedEpisode(result?.airedEpisodes, null);
+        this.recordEpisodesCompleted = Boolean(result?.isCompleted);
+        this.recordAiredEpisodesSource =
+          result?.airedSource ?? (this.recordAiredEpisodes !== null ? "bangumi" : "empty");
         this.episodePickerPage = episodePageForValue(this.recordWatchedEpisode);
+        const shouldCatchUp = this.pendingCatchUpToLatest;
+        this.pendingCatchUpToLatest = false;
+        if (shouldCatchUp) {
+          this.applyCatchUpToLatest({ notifyUnavailable: true });
+          return;
+        }
         this.syncRecordWatchState({ preserveInput: true });
+        this.syncRecordGithubState();
       })
       .catch(() => {
         if (requestId !== this.episodeLoadRequestId || this.recordItem?.id !== itemId) {
           return;
         }
-        this.recordTotalEpisodes = null;
-        this.recordTotalEpisodesSource = "error";
-        this.renderEpisodePicker();
+        if (this.recordTotalEpisodes === null) {
+          this.recordTotalEpisodesSource = "error";
+        }
+        if (hasBangumi) {
+          this.recordAiredEpisodesSource = "error";
+        }
+        const shouldCatchUp = this.pendingCatchUpToLatest;
+        this.pendingCatchUpToLatest = false;
+        if (shouldCatchUp) {
+          this.showToast("暂未获取到最新已播集数，请点击「选集」手动选择。", {
+            tone: "warning",
+          });
+        }
+        this.syncRecordWatchState({ preserveInput: true });
+        this.syncRecordGithubState();
       });
   }
 
@@ -3413,7 +3535,9 @@ export class ScoutPanel {
     if (this.episodePickerOpen) {
       this.episodePickerPage = episodePageForValue(this.recordWatchedEpisode);
       this.ensureRecordTotalEpisodes(this.recordItem, {
-        force: this.recordTotalEpisodesSource === "error",
+        force:
+          this.recordTotalEpisodesSource === "error" ||
+          this.recordAiredEpisodesSource === "error",
       });
     }
     this.renderEpisodePicker();
@@ -3447,19 +3571,120 @@ export class ScoutPanel {
   }
 
   episodeSourceDescription(model) {
-    if (this.recordTotalEpisodesSource === "loading") {
-      return "正在从 Bangumi 获取总集数，当前也可直接翻页点选。";
+    const isLoading =
+      this.recordTotalEpisodesSource === "loading" ||
+      this.recordAiredEpisodesSource === "loading";
+    if (isLoading) {
+      return "正在从 Bangumi 获取集数与最新播映进度，当前也可直接翻页点选。";
+    }
+    const pageSuffix = model.showPagination ? `，共 ${model.totalPages} 页` : "";
+    const latest = this.getLatestEpisodeState();
+    const prefix =
+      this.recordTotalEpisodesSource === "index" &&
+      this.recordAiredEpisodesSource === "index-ended"
+        ? "索引"
+        : this.recordAiredEpisodesSource === "bangumi" ||
+            this.recordTotalEpisodesSource === "bangumi"
+          ? "Bangumi "
+          : this.recordTotalEpisodesSource === "index"
+            ? "索引"
+            : "";
+    if (latest.episode !== null && model.knownTotal) {
+      return latest.status === "completed" && latest.episode >= model.knownTotal
+        ? `${prefix}已完结，共 ${model.knownTotal} 集${pageSuffix}`
+        : `${prefix}已播 ${latest.episode} / 共 ${model.knownTotal} 集${pageSuffix}`;
+    }
+    if (latest.episode !== null) {
+      return `${prefix}已播至第 ${latest.episode} 集，总集数未知，可翻页点选或直接输入。`;
+    }
+    if (latest.status === "unreleased") {
+      return model.knownTotal
+        ? `${prefix}共 ${model.knownTotal} 集，暂未播出正片，可先记为待看。`
+        : "Bangumi 显示暂未播出正片，可先记为待看。";
+    }
+    if (this.recordTotalEpisodesSource === "error" || this.recordAiredEpisodesSource === "error") {
+      return model.knownTotal
+        ? `共 ${model.knownTotal} 集，暂未获取到最新已播集数，可点选或点「追至最新」重试。`
+        : "暂未获取到 Bangumi 播映进度，可翻页点选或直接输入。";
     }
     if (this.recordTotalEpisodesSource === "index" && model.knownTotal) {
-      return `索引共 ${model.knownTotal} 集${model.showPagination ? `，共 ${model.totalPages} 页` : ""}`;
+      return `索引共 ${model.knownTotal} 集${pageSuffix}`;
     }
     if (this.recordTotalEpisodesSource === "bangumi" && model.knownTotal) {
-      return `Bangumi 共 ${model.knownTotal} 集${model.showPagination ? `，共 ${model.totalPages} 页` : ""}`;
-    }
-    if (this.recordTotalEpisodesSource === "error") {
-      return "暂未获取到 Bangumi 总集数，可翻页点选或直接输入。";
+      return `Bangumi 共 ${model.knownTotal} 集${pageSuffix}`;
     }
     return "索引未包含总集数，可翻页点选或直接输入集数。";
+  }
+
+  syncEpisodeLatestButton(disabled) {
+    if (!this.episodeLatestButton || !this.episodeLatestLabel) {
+      return;
+    }
+    const selected = this.recordWatchedEpisode;
+    const isLoading = this.recordAiredEpisodesSource === "loading";
+    const latest = this.getLatestEpisodeState();
+    const hasBangumi = Boolean(String(this.recordItem?.sites?.bangumi ?? "").trim());
+    const canRetry =
+      hasBangumi &&
+      (this.recordAiredEpisodesSource === "error" ||
+        this.recordAiredEpisodesSource === "idle");
+
+    let label = "追至最新";
+    let ariaLabel = "追至最新已播集数";
+    let title = "一键设为最新已播集数";
+    let buttonDisabled = disabled;
+    let isCaughtUp = false;
+
+    if (isLoading) {
+      label = this.pendingCatchUpToLatest ? "查询中…" : "追至最新";
+      title = "正在从 Bangumi 获取最新已播集数…";
+      ariaLabel = title;
+      buttonDisabled = true;
+    } else if (latest.episode !== null) {
+      const targetText =
+        latest.status === "completed"
+          ? `第 ${latest.episode} 集（已完结）`
+          : `第 ${latest.episode} 集（最新已播）`;
+      if (selected !== null && selected >= latest.episode) {
+        label = "已最新";
+        isCaughtUp = true;
+        buttonDisabled = true;
+        ariaLabel = `已追至最新，${targetText}`;
+        title = `当前已追至${targetText}`;
+      } else {
+        label = "追至最新";
+        ariaLabel = `追至${targetText}`;
+        title = `一键设为${targetText}`;
+      }
+    } else if (latest.status === "unreleased") {
+      label = "暂未开播";
+      buttonDisabled = true;
+      ariaLabel = "Bangumi 显示暂未播出正片集数";
+      title = ariaLabel;
+    } else if (canRetry) {
+      label = "追至最新";
+      ariaLabel = "重新获取并追至最新已播集数";
+      title =
+        this.recordAiredEpisodesSource === "error"
+          ? "上次获取播映进度失败，点击重试并追至最新"
+          : "点击获取 Bangumi 最新已播集数";
+    } else {
+      label = "追至最新";
+      buttonDisabled = true;
+      ariaLabel = "暂未获取到最新已播集数，请手动选集";
+      title = ariaLabel;
+    }
+
+    const nextIconState = isCaughtUp ? "caught-up" : "latest";
+    if (this.episodeLatestIcon && this.episodeLatestIconState !== nextIconState) {
+      this.episodeLatestIcon.replaceChildren(icon(isCaughtUp ? Check : FastForward));
+      this.episodeLatestIconState = nextIconState;
+    }
+    this.episodeLatestLabel.textContent = label;
+    this.episodeLatestButton.classList.toggle("is-caught-up", isCaughtUp);
+    this.episodeLatestButton.disabled = buttonDisabled;
+    this.episodeLatestButton.setAttribute("aria-label", ariaLabel);
+    this.episodeLatestButton.title = title;
   }
 
   renderEpisodePicker() {
@@ -3470,17 +3695,16 @@ export class ScoutPanel {
     const isOpen = isWatching && this.episodePickerOpen;
     const disabled = !this.recordItem?.id || !this.personalRecordStore || this.recordSaving;
     const selected = this.recordWatchedEpisode;
-    const isPlanToWatch = selected === 0;
+    const isPlanToWatch = isWatching
+      ? selected === 0
+      : sanitizeWatchedEpisode(
+          this.recordRemoteRecord?.record?.watchedEpisode ?? selected,
+          null,
+        ) === 0;
     this.episodeRow.classList.toggle("is-picker-open", isOpen);
     this.episodeRow.classList.toggle("is-plan-to-watch", isPlanToWatch);
     this.episodeValue.classList.toggle("is-plan-to-watch", isPlanToWatch);
-    if (this.episodeIncLabel) {
-      this.episodeIncLabel.textContent = isPlanToWatch ? "开看第 1 集" : "1 集";
-      this.episodeIncButton.setAttribute(
-        "aria-label",
-        isPlanToWatch ? "开始看第 1 集" : "增加一集",
-      );
-    }
+    this.syncEpisodeLatestButton(disabled);
     this.episodePicker.hidden = !isOpen;
     this.episodePickerToggleButton.setAttribute(
       "aria-expanded",
@@ -3504,6 +3728,7 @@ export class ScoutPanel {
     this.episodeZeroButton.classList.toggle("is-selected", isPlanToWatch);
     this.episodeZeroButton.disabled = disabled;
 
+    const latest = this.getLatestEpisodeState();
     const fragment = document.createDocumentFragment();
     for (const ep of model.episodes) {
       const isSelected = selected === ep;
@@ -3511,16 +3736,30 @@ export class ScoutPanel {
       const tile = document.createElement("button");
       tile.type = "button";
       tile.className = "scout-episode-tile";
+      const isUnaired =
+        (latest.episode !== null &&
+          latest.status === "aired" &&
+          ep > latest.episode) ||
+        latest.status === "unreleased";
       if (isSelected) {
         tile.classList.add("is-selected");
       } else if (isWatched) {
         tile.classList.add("is-watched");
       }
+      if (isUnaired) {
+        tile.classList.add("is-unaired");
+        tile.title = "暂未播出";
+      } else if (latest.episode !== null && ep === latest.episode && latest.status === "aired") {
+        tile.title = "最新已播";
+      }
       tile.textContent = String(ep);
       tile.dataset.episode = String(ep);
       tile.disabled = disabled;
       tile.setAttribute("aria-pressed", isSelected ? "true" : "false");
-      tile.setAttribute("aria-label", `第 ${ep} 集`);
+      tile.setAttribute(
+        "aria-label",
+        isUnaired ? `第 ${ep} 集（暂未播出）` : `第 ${ep} 集`,
+      );
       tile.addEventListener("click", () => this.selectWatchedEpisode(ep));
       fragment.append(tile);
     }
@@ -3601,18 +3840,6 @@ export class ScoutPanel {
     this.scheduleRecognitionDraftSave();
   }
 
-  async quickArchiveWatchingRecord() {
-    if (!this.recordItem?.id || this.busy || this.recordSaving) {
-      return;
-    }
-    this.recordMode = WATCH_MODES.ARCHIVED;
-    this.recordModeSource = "manual";
-    this.clearDuplicateWarning();
-    this.syncRecordWatchState();
-    this.syncRecordGithubState();
-    await this.savePersonalRecord({ forceArchive: true });
-  }
-
   syncRecordWatchState(options = {}) {
     if (!this.modeArchivedButton || !this.modeWatchingButton) {
       return;
@@ -3657,29 +3884,47 @@ export class ScoutPanel {
       this.recordModeHint.dataset.tone = "auto";
     }
 
-    const showBanner = Boolean(this.recordItem?.id && knownWatching);
-    this.watchingBanner.hidden = !showBanner;
-    if (showBanner) {
-      const episode =
-        this.recordRemoteRecord?.record?.watchedEpisode ??
-        this.recordWatchedEpisode;
-      const sanitizedEpisode = sanitizeWatchedEpisode(episode, null);
-      const isPlanToWatchBanner = sanitizedEpisode === 0;
-      const prefix = this.recordRemoteRecord ? "当前正在追" : "缓存显示正在追";
-      this.watchingBanner.classList.toggle("is-plan-to-watch", isPlanToWatchBanner);
-      this.watchingBannerText.textContent =
-        sanitizedEpisode !== null
-          ? `${prefix} · ${formatWatchedEpisode(sanitizedEpisode)}`
-          : prefix;
+    const showEpisodeRow = Boolean(this.recordItem?.id && (isWatching || knownWatching));
+    const savedWatchingEpisode = sanitizeWatchedEpisode(
+      this.recordRemoteRecord?.record?.watchedEpisode,
+      null,
+    );
+    const hasBangumi = Boolean(String(this.recordItem?.sites?.bangumi ?? "").trim());
+    this.episodeRow.hidden = !showEpisodeRow;
+    this.episodeRow.classList.toggle("is-known-watching", Boolean(knownWatching));
+    this.episodeRow.classList.toggle(
+      "is-readonly-summary",
+      Boolean(knownWatching && !isWatching),
+    );
+    this.episodeControls.hidden = !isWatching;
+    if (this.episodeRowLabel) {
+      this.episodeRowLabel.textContent = knownWatching
+        ? this.recordRemoteRecord
+          ? "当前正在追"
+          : "缓存正在追"
+        : "追番进度";
     }
-
-    this.episodeRow.hidden = !isWatching;
     if (!isWatching) {
       this.episodePickerOpen = false;
-    } else if (this.recordItem?.id && this.recordTotalEpisodesSource === "idle") {
+      this.pendingCatchUpToLatest = false;
+    } else if (
+      this.recordItem?.id &&
+      (this.recordTotalEpisodesSource === "idle" ||
+        (hasBangumi && this.recordAiredEpisodesSource === "idle"))
+    ) {
       this.ensureRecordTotalEpisodes(this.recordItem);
     }
-    if (!options.preserveInput) {
+
+    let displayedEpisode = this.recordWatchedEpisode;
+    let inputValid = true;
+    if (!isWatching && knownWatching) {
+      const summaryEpisode = savedWatchingEpisode ?? this.recordWatchedEpisode;
+      this.episodeValue.textContent = formatWatchedEpisodeProgress(
+        summaryEpisode,
+        this.recordTotalEpisodes,
+      );
+      this.episodeInput.removeAttribute("aria-invalid");
+    } else if (!options.preserveInput) {
       this.episodeInput.value =
         this.recordWatchedEpisode === null
           ? ""
@@ -3692,16 +3937,47 @@ export class ScoutPanel {
     } else {
       try {
         const parsed = parseWatchedEpisodeInput(this.episodeInput.value);
+        displayedEpisode = parsed;
         this.episodeValue.textContent = formatWatchedEpisodeProgress(
           parsed,
           this.recordTotalEpisodes,
         );
         this.episodeInput.removeAttribute("aria-invalid");
       } catch {
+        inputValid = false;
         this.episodeValue.textContent = `请输入 0-${MAX_WATCHED_EPISODE} 整数`;
         this.episodeInput.setAttribute("aria-invalid", "true");
       }
     }
+
+    if (this.episodeSubHint) {
+      const subParts = [];
+      if (isWatching) {
+        const latest = this.getLatestEpisodeState();
+        if (latest.episode !== null) {
+          if (latest.status === "completed") {
+            subParts.push(
+              this.recordAiredEpisodesSource === "index-ended" ? "索引已完结" : "已完结",
+            );
+          } else {
+            subParts.push(`已播第 ${latest.episode} 集`);
+          }
+        } else if (latest.status === "unreleased") {
+          subParts.push("暂未开播");
+        }
+        if (
+          knownWatching &&
+          savedWatchingEpisode !== null &&
+          inputValid &&
+          displayedEpisode !== savedWatchingEpisode
+        ) {
+          subParts.push(`原${formatWatchedEpisode(savedWatchingEpisode)}`);
+        }
+      }
+      this.episodeSubHint.textContent = subParts.join(" · ");
+      this.episodeSubHint.hidden = subParts.length === 0;
+    }
+
     this.renderEpisodePicker();
   }
 
@@ -3756,6 +4032,7 @@ export class ScoutPanel {
     this.recognitionDraftCrossPage = false;
     this.recordRating = null;
     this.recordWatchedEpisode = null;
+    this.pendingCatchUpToLatest = false;
     this.reviewInput.value = "";
     this.renderRecordReview();
     this.recordDirty = false;
@@ -3799,6 +4076,7 @@ export class ScoutPanel {
     this.recordRemoteSource = null;
     this.recordRating = null;
     this.recordWatchedEpisode = null;
+    this.pendingCatchUpToLatest = false;
     this.episodePickerOpen = false;
     this.episodePickerPage = 0;
     this.reviewInput.value = "";
@@ -4094,16 +4372,7 @@ export class ScoutPanel {
         !enabled ||
         this.recordSaving ||
         (this.recordWatchedEpisode !== null && this.recordWatchedEpisode <= 0);
-      this.episodeIncButton.disabled =
-        !enabled ||
-        this.recordSaving ||
-        (this.recordWatchedEpisode !== null &&
-          this.recordWatchedEpisode >= MAX_WATCHED_EPISODE);
       this.renderEpisodePicker();
-    }
-    if (this.quickArchiveButton) {
-      this.quickArchiveButton.disabled =
-        !enabled || this.recordSaving || !knownWatching;
     }
     for (const ratingButton of this.ratingButtons) {
       ratingButton.disabled = !enabled || this.recordSaving;

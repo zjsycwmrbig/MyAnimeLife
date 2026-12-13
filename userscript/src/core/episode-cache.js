@@ -1,13 +1,18 @@
-import { fetchBangumiSubjectInfo } from "../recognizers/bangumi.js";
+import {
+  fetchBangumiEpisodeProgress,
+  fetchBangumiSubjectInfo,
+  formatLocalDateKey,
+} from "../recognizers/bangumi.js";
 import {
   extractItemTotalEpisodes,
   sanitizeTotalEpisodes,
+  sanitizeWatchedEpisode,
 } from "./watching.js";
 
-const EPISODE_CACHE_KEY = "bangumi-scout.episode-cache.v1";
+const EPISODE_CACHE_KEY = "bangumi-scout.episode-cache.v2";
 const CACHE_LIMIT = 600;
 const ENDED_CACHE_AGE = 30 * 24 * 60 * 60 * 1000;
-const ONGOING_CACHE_AGE = 24 * 60 * 60 * 1000;
+const ONGOING_CACHE_AGE = 30 * 60 * 1000;
 
 function defaultRawGet(key, fallback) {
   if (typeof GM_getValue === "function") {
@@ -41,6 +46,15 @@ function isEndedItem(item, nowMs) {
   return Number.isFinite(endMs) && endMs < nowMs;
 }
 
+function isUpcomingItem(item, nowMs) {
+  const raw = String(item?.begin ?? item?.season?.begin ?? "").trim();
+  if (!raw) {
+    return false;
+  }
+  const beginMs = Date.parse(raw);
+  return Number.isFinite(beginMs) && beginMs > nowMs;
+}
+
 function trimCache(cache) {
   return Object.fromEntries(
     Object.entries(cache)
@@ -53,7 +67,9 @@ function trimCache(cache) {
 }
 
 export function createEpisodeCountResolver(options = {}) {
+  const usingLegacyFetcher = Boolean(options.fetcher && !options.progressFetcher);
   const fetcher = options.fetcher ?? fetchBangumiSubjectInfo;
+  const progressFetcher = options.progressFetcher ?? fetchBangumiEpisodeProgress;
   const rawGet = options.storageGet ?? defaultRawGet;
   const rawSet = options.storageSet ?? defaultRawSet;
   const now = options.now ?? (() => Date.now());
@@ -74,7 +90,18 @@ export function createEpisodeCountResolver(options = {}) {
   let cache = loadCache();
   const pending = new Map();
 
-  function readFreshEntry(subjectId, item) {
+  function buildEndedIndexResult(direct) {
+    return {
+      totalEpisodes: direct,
+      airedEpisodes: direct,
+      isCompleted: true,
+      source: "index",
+      airedSource: "index-ended",
+      cached: true,
+    };
+  }
+
+  function readFreshEntry(subjectId, item, directTotal) {
     const entry = cache[subjectId];
     if (!entry || typeof entry !== "object") {
       return null;
@@ -83,89 +110,216 @@ export function createEpisodeCountResolver(options = {}) {
     if (!Number.isFinite(updatedAt)) {
       return null;
     }
-    const totalEpisodes = sanitizeTotalEpisodes(entry.totalEpisodes);
-    const maxAge =
-      totalEpisodes !== null && isEndedItem(item, now())
-        ? ENDED_CACHE_AGE
-        : ONGOING_CACHE_AGE;
-    if (now() - updatedAt >= maxAge) {
-      return null;
+    const nowMs = now();
+    const todayDateKey = formatLocalDateKey(nowMs);
+    const totalEpisodes = directTotal ?? sanitizeTotalEpisodes(entry.totalEpisodes);
+    const airedEpisodes = sanitizeWatchedEpisode(entry.airedEpisodes, null);
+    const ended = isEndedItem(item, nowMs);
+    const isCompleted = Boolean(
+      entry.isCompleted ||
+        (totalEpisodes !== null &&
+          airedEpisodes !== null &&
+          airedEpisodes >= totalEpisodes) ||
+        (usingLegacyFetcher && totalEpisodes !== null && ended),
+    );
+    if (isCompleted) {
+      if (nowMs - updatedAt >= ENDED_CACHE_AGE) {
+        return null;
+      }
+    } else {
+      if (
+        !usingLegacyFetcher &&
+        entry.dateKey &&
+        entry.dateKey !== todayDateKey
+      ) {
+        return null;
+      }
+      if (nowMs - updatedAt >= ONGOING_CACHE_AGE) {
+        return null;
+      }
     }
     return {
       totalEpisodes,
-      source: totalEpisodes !== null ? "bangumi" : "empty",
+      airedEpisodes: airedEpisodes ?? (ended && totalEpisodes !== null ? totalEpisodes : null),
+      isCompleted,
+      source:
+        directTotal !== null
+          ? "index"
+          : totalEpisodes !== null
+            ? "bangumi"
+            : "empty",
+      airedSource:
+        airedEpisodes !== null
+          ? "bangumi"
+          : ended && totalEpisodes !== null
+            ? "index-ended"
+            : "empty",
       cached: true,
     };
   }
 
   function peek(item) {
+    const nowMs = now();
     const direct = extractItemTotalEpisodes(item);
-    if (direct !== null) {
-      return { totalEpisodes: direct, source: "index", cached: true };
+    const ended = isEndedItem(item, nowMs);
+    if (direct !== null && ended) {
+      return buildEndedIndexResult(direct);
+    }
+    if (usingLegacyFetcher && direct !== null) {
+      return {
+        totalEpisodes: direct,
+        airedEpisodes: null,
+        isCompleted: false,
+        source: "index",
+        airedSource: "none",
+        cached: true,
+      };
     }
     const subjectId = String(item?.sites?.bangumi ?? "").trim();
     if (!subjectId) {
-      return { totalEpisodes: null, source: "none", cached: true };
+      return {
+        totalEpisodes: direct,
+        airedEpisodes: isUpcomingItem(item, nowMs) ? 0 : null,
+        isCompleted: false,
+        source: direct !== null ? "index" : "none",
+        airedSource: "none",
+        cached: true,
+      };
     }
-    return readFreshEntry(subjectId, item);
+    const fresh = readFreshEntry(subjectId, item, direct);
+    if (fresh) {
+      return fresh;
+    }
+    if (direct !== null) {
+      return {
+        totalEpisodes: direct,
+        airedEpisodes: null,
+        isCompleted: false,
+        source: "index",
+        airedSource: "idle",
+        cached: false,
+      };
+    }
+    return null;
   }
 
-  async function persistTotalEpisodes(subjectId) {
+  async function persistEpisodeProgress(subjectId, item, directTotal) {
+    const nowMs = now();
+    const todayDateKey = formatLocalDateKey(nowMs);
+    const ended = isEndedItem(item, nowMs);
+    const upcoming = isUpcomingItem(item, nowMs);
     try {
-      const info = await fetcher(subjectId);
-      const totalEpisodes = sanitizeTotalEpisodes(
-        info?.totalEpisodes ?? info?.eps,
+      const info = usingLegacyFetcher
+        ? await fetcher(subjectId)
+        : await progressFetcher(subjectId, {
+            now: nowMs,
+            fallbackTotalEpisodes: directTotal,
+            ended,
+            upcoming,
+          });
+      const fetchedTotal = sanitizeTotalEpisodes(info?.totalEpisodes ?? info?.eps);
+      const totalEpisodes = directTotal ?? fetchedTotal;
+      const airedError = Boolean(info?.airedError);
+      const airedEpisodes = airedError
+        ? null
+        : sanitizeWatchedEpisode(info?.airedEpisodes, null);
+      const isCompleted = Boolean(
+        !airedError &&
+          (info?.isCompleted ||
+            (totalEpisodes !== null &&
+              airedEpisodes !== null &&
+              airedEpisodes >= totalEpisodes)),
       );
-      cache = trimCache({
-        ...cache,
-        [subjectId]: {
-          totalEpisodes,
-          updatedAt: now(),
-        },
-      });
-      rawSet(EPISODE_CACHE_KEY, JSON.stringify(cache));
+      if (!airedError) {
+        cache = trimCache({
+          ...cache,
+          [subjectId]: {
+            totalEpisodes: fetchedTotal ?? totalEpisodes,
+            airedEpisodes,
+            isCompleted,
+            dateKey: info?.dateKey || todayDateKey,
+            updatedAt: nowMs,
+          },
+        });
+        rawSet(EPISODE_CACHE_KEY, JSON.stringify(cache));
+      }
       return {
         totalEpisodes,
-        source: totalEpisodes !== null ? "bangumi" : "empty",
+        airedEpisodes:
+          airedEpisodes ??
+          (!airedError && ended && totalEpisodes !== null ? totalEpisodes : null),
+        isCompleted,
+        source:
+          directTotal !== null
+            ? "index"
+            : totalEpisodes !== null
+              ? "bangumi"
+              : "empty",
+        airedSource: airedError
+          ? "error"
+          : airedEpisodes !== null
+            ? "bangumi"
+            : ended && totalEpisodes !== null
+              ? "index-ended"
+              : "empty",
         cached: false,
       };
     } catch {
       return {
-        totalEpisodes: null,
-        source: "error",
+        totalEpisodes: directTotal,
+        airedEpisodes: null,
+        isCompleted: false,
+        source: directTotal !== null ? "index" : "error",
+        airedSource: "error",
         cached: false,
       };
     }
   }
 
-  function resolveEpisodeCount(item) {
+  function resolveEpisodeCount(item, resolveOptions = {}) {
+    const nowMs = now();
     const direct = extractItemTotalEpisodes(item);
-    if (direct !== null) {
+    const ended = isEndedItem(item, nowMs);
+    if (direct !== null && ended) {
+      return Promise.resolve(buildEndedIndexResult(direct));
+    }
+    if (usingLegacyFetcher && direct !== null) {
       return Promise.resolve({
         totalEpisodes: direct,
+        airedEpisodes: null,
+        isCompleted: false,
         source: "index",
+        airedSource: "none",
         cached: true,
       });
     }
     const subjectId = String(item?.sites?.bangumi ?? "").trim();
     if (!subjectId) {
       return Promise.resolve({
-        totalEpisodes: null,
-        source: "none",
+        totalEpisodes: direct,
+        airedEpisodes: isUpcomingItem(item, nowMs) ? 0 : null,
+        isCompleted: false,
+        source: direct !== null ? "index" : "none",
+        airedSource: "none",
         cached: true,
       });
     }
-    const cached = readFreshEntry(subjectId, item);
-    if (cached) {
-      return Promise.resolve(cached);
+    if (!resolveOptions.force) {
+      const cached = readFreshEntry(subjectId, item, direct);
+      if (cached) {
+        return Promise.resolve(cached);
+      }
     }
-    if (!pending.has(subjectId)) {
+    const pendingKey = resolveOptions.force ? `${subjectId}:force` : subjectId;
+    if (!pending.has(pendingKey)) {
       pending.set(
-        subjectId,
-        persistTotalEpisodes(subjectId).finally(() => pending.delete(subjectId)),
+        pendingKey,
+        persistEpisodeProgress(subjectId, item, direct).finally(() =>
+          pending.delete(pendingKey),
+        ),
       );
     }
-    return pending.get(subjectId);
+    return pending.get(pendingKey);
   }
 
   resolveEpisodeCount.peek = peek;

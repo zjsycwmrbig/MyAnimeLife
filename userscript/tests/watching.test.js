@@ -14,6 +14,7 @@ import {
   isActiveRecord,
   normalizeWatchMode,
   parseWatchedEpisodeInput,
+  resolveLatestWatchableEpisode,
   sanitizeWatchedEpisode,
 } from "../src/core/watching.js";
 
@@ -162,4 +163,27 @@ test("extracts optional total episodes and builds paginated episode windows", ()
   assert.equal(unknown.start, 25);
   assert.equal(unknown.end, 48);
   assert.equal(unknown.hasNext, true);
+});
+
+test("resolves latest watchable episode state for catch-up button", () => {
+  assert.deepEqual(
+    resolveLatestWatchableEpisode({ airedEpisodes: 7, totalEpisodes: 12 }),
+    { episode: 7, status: "aired" },
+  );
+  assert.deepEqual(
+    resolveLatestWatchableEpisode({ airedEpisodes: 12, totalEpisodes: 12 }),
+    { episode: 12, status: "completed" },
+  );
+  assert.deepEqual(
+    resolveLatestWatchableEpisode({ airedEpisodes: 0, totalEpisodes: 12 }),
+    { episode: null, status: "unreleased" },
+  );
+  assert.deepEqual(
+    resolveLatestWatchableEpisode({ airedEpisodes: null, totalEpisodes: 12, isEnded: true }),
+    { episode: 12, status: "completed" },
+  );
+  assert.deepEqual(
+    resolveLatestWatchableEpisode({ airedEpisodes: null, totalEpisodes: 12 }),
+    { episode: null, status: "unknown" },
+  );
 });

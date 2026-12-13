@@ -123,6 +123,30 @@ export function formatWatchedEpisodeProgress(value, totalEpisodes = null) {
   return total ? `第 ${episode} / ${total} 集` : `第 ${episode} 集`;
 }
 
+export function resolveLatestWatchableEpisode({
+  airedEpisodes = null,
+  totalEpisodes = null,
+  isCompleted = false,
+  isEnded = false,
+} = {}) {
+  const aired = sanitizeWatchedEpisode(airedEpisodes, null);
+  const total = sanitizeTotalEpisodes(totalEpisodes);
+  const finished = Boolean(isCompleted || isEnded);
+  if (aired !== null && aired > 0) {
+    return {
+      episode: aired,
+      status: finished || (total !== null && aired >= total) ? "completed" : "aired",
+    };
+  }
+  if (aired === 0 && !finished) {
+    return { episode: null, status: "unreleased" };
+  }
+  if (finished && total !== null) {
+    return { episode: total, status: "completed" };
+  }
+  return { episode: null, status: "unknown" };
+}
+
 export function episodePageForValue(episode, pageSize = EPISODE_PAGE_SIZE) {
   const size = Math.max(
     1,
