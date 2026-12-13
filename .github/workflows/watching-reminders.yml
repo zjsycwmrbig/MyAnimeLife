@@ -28,6 +28,44 @@ on:
           - smtp
           - resend
           - issue
+      trigger_mode:
+        description: "临时覆盖触发条件（留空则读取 config/site.json）"
+        required: false
+        type: choice
+        default: ""
+        options:
+          - ""
+          - completed
+          - all
+          - completed-or-backlog
+          - backlog
+          - completed-or-aired
+          - aired
+      backlog_threshold:
+        description: "临时覆盖未看积压阈值（1-200，留空则读取 config/site.json）"
+        required: false
+        type: string
+        default: ""
+      aired_threshold:
+        description: "临时覆盖已播总集数阈值（1-500，留空则读取 config/site.json）"
+        required: false
+        type: string
+        default: ""
+      include_plan_to_watch:
+        description: "临时覆盖待看（第 0 集）是否参与提醒（true/false，留空则读取 config/site.json）"
+        required: false
+        type: string
+        default: ""
+      include_cover:
+        description: "临时覆盖是否附带封面图（true/false，留空则读取 config/site.json）"
+        required: false
+        type: string
+        default: ""
+      site_url:
+        description: "临时覆盖站点访问地址（留空则读取 config/site.json）"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -56,6 +94,12 @@ jobs:
           NOTIFY_DRY_RUN: ${{ inputs.dry_run || 'false' }}
           NOTIFY_FORCE_SEND: ${{ inputs.force_send || 'false' }}
           NOTIFY_CHANNEL_OVERRIDE: ${{ inputs.channel || '' }}
+          NOTIFY_TRIGGER_MODE_OVERRIDE: ${{ inputs.trigger_mode || '' }}
+          NOTIFY_BACKLOG_THRESHOLD_OVERRIDE: ${{ inputs.backlog_threshold || '' }}
+          NOTIFY_AIRED_THRESHOLD_OVERRIDE: ${{ inputs.aired_threshold || '' }}
+          NOTIFY_INCLUDE_PLAN_TO_WATCH_OVERRIDE: ${{ inputs.include_plan_to_watch || '' }}
+          NOTIFY_INCLUDE_COVER_OVERRIDE: ${{ inputs.include_cover || '' }}
+          NOTIFY_SITE_URL_OVERRIDE: ${{ inputs.site_url || '' }}
           NOTIFY_EMAIL_TO: ${{ secrets.NOTIFY_EMAIL_TO }}
           NOTIFY_EMAIL_FROM: ${{ secrets.NOTIFY_EMAIL_FROM }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}

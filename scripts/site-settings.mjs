@@ -345,6 +345,72 @@ function validateWatchingNotificationsInput(input, current) {
   };
 }
 
+function parseOptionalBooleanOverride(value, label) {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (typeof value === "boolean") {
+    return value;
+  }
+  const text = cleanString(value).toLowerCase();
+  if (text === "true" || text === "1" || text === "yes" || text === "on") {
+    return true;
+  }
+  if (text === "false" || text === "0" || text === "no" || text === "off") {
+    return false;
+  }
+  throw new Error(`${label}必须是 true 或 false`);
+}
+
+export function resolveWatchingNotificationOverrides(current, overrides = {}) {
+  const base = normalizeWatchingNotificationsConfig(current);
+  if (!overrides || typeof overrides !== "object") {
+    return base;
+  }
+  const patch = {};
+  const channel = cleanString(overrides.channel);
+  if (channel) {
+    patch.channel = channel;
+  }
+  const triggerMode = cleanString(overrides.triggerMode);
+  if (triggerMode) {
+    patch.triggerMode = triggerMode;
+  }
+  if (
+    overrides.backlogThreshold !== undefined &&
+    overrides.backlogThreshold !== null &&
+    String(overrides.backlogThreshold).trim() !== ""
+  ) {
+    patch.backlogThreshold = Number(overrides.backlogThreshold);
+  }
+  if (
+    overrides.airedThreshold !== undefined &&
+    overrides.airedThreshold !== null &&
+    String(overrides.airedThreshold).trim() !== ""
+  ) {
+    patch.airedThreshold = Number(overrides.airedThreshold);
+  }
+  const includePlanToWatch = parseOptionalBooleanOverride(
+    overrides.includePlanToWatch,
+    "待看开关",
+  );
+  if (includePlanToWatch !== undefined) {
+    patch.includePlanToWatch = includePlanToWatch;
+  }
+  const includeCover = parseOptionalBooleanOverride(
+    overrides.includeCover,
+    "封面图开关",
+  );
+  if (includeCover !== undefined) {
+    patch.includeCover = includeCover;
+  }
+  const siteUrl = cleanString(overrides.siteUrl);
+  if (siteUrl) {
+    patch.siteUrl = siteUrl;
+  }
+  return validateWatchingNotificationsInput(patch, base);
+}
+
 export function siteSettingsPayload(config) {
   return {
     site: {

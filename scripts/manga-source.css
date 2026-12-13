@@ -328,46 +328,39 @@
 .card-manga-badge.is-compact {
   position: relative;
   z-index: 2;
-  gap: 4px;
-  margin: 1px 0 0;
-  padding: 1px 3px 1px 0;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
+  gap: 5px;
+  margin: auto 0 0;
+  padding: 3px 9px 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-strong) 72%, transparent);
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 1.32;
 }
 
 .card-manga-badge.is-compact .card-manga-icon {
-  width: 10.5px;
-  height: 10.5px;
+  width: 11.5px;
+  height: 11.5px;
 }
 
 .card-manga-badge.is-compact .card-manga-action-icon {
-  width: 9.5px;
-  height: 9.5px;
-  opacity: 0.34;
+  width: 10.5px;
+  height: 10.5px;
+  opacity: 0.48;
 }
 
 .card-manga-badge.is-compact:hover,
 .card-manga-badge.is-compact:focus-visible {
-  background: transparent;
-  color: var(--teal);
-}
-
-.card-manga-badge.is-compact:hover .card-manga-text {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  border-color: color-mix(in srgb, var(--teal) 46%, var(--line));
+  background: color-mix(in srgb, var(--teal) 9%, var(--surface-strong));
+  color: var(--ink);
 }
 
 .card-manga-badge.is-compact.is-copied {
-  background: transparent;
+  border-color: color-mix(in srgb, var(--teal) 56%, var(--line));
+  background: color-mix(in srgb, var(--teal) 14%, var(--surface-strong));
   color: var(--teal);
-}
-
-.card-manga-badge.is-compact.is-copied .card-manga-text {
-  text-decoration: none;
 }
 
 /* Discreet bottom toast for clipboard prompt copy feedback */

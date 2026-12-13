@@ -1318,39 +1318,69 @@ async function triggerWatchingReminderTest(options = {}) {
     syncWatchingNotifyControls();
     return;
   }
-  const channel = selectedWatchingNotifyChannel();
+  const formConfig = readWatchingNotifyForm();
+  const channel = formConfig.channel;
   const channelLabel = NOTIFY_CHANNEL_LABELS[channel] ?? channel;
+  const triggerMode = formConfig.triggerMode;
+  const usesBacklog = triggerMode === "backlog" || triggerMode === "completed-or-backlog";
+  const usesAired = triggerMode === "aired" || triggerMode === "completed-or-aired";
+  const triggerLabelMap = {
+    completed: "仅完结",
+    all: "all 全量汇报",
+    backlog: `积压满 ${formConfig.backlogThreshold} 集`,
+    "completed-or-backlog": `完结或积压满 ${formConfig.backlogThreshold} 集`,
+    aired: `已播满 ${formConfig.airedThreshold} 集`,
+    "completed-or-aired": `完结或已播满 ${formConfig.airedThreshold} 集`,
+  };
+  const modeSummary = `${channelLabel} · ${triggerLabelMap[triggerMode] ?? triggerMode}`;
   const forceSend = Boolean(elements.watchingNotifyTestForce?.checked);
   const actionLabel = dryRun ? "演练检查" : "立即发送测试";
+  const testPayload = {
+    dryRun,
+    forceSend,
+    channel,
+    triggerMode,
+    includePlanToWatch: formConfig.includePlanToWatch,
+    includeCover: formConfig.includeCover,
+  };
+  if (usesBacklog) {
+    testPayload.backlogThreshold = formConfig.backlogThreshold;
+  }
+  if (usesAired) {
+    testPayload.airedThreshold = formConfig.airedThreshold;
+  }
+  if (formConfig.siteUrl) {
+    testPayload.siteUrl = formConfig.siteUrl;
+  }
 
   state.watchingNotifyTestBusy = true;
   state.watchingNotifyTestState = dryRun ? "running-dry" : "running-send";
   state.watchingNotifyLastRunUrl = "";
   setWatchingNotifyTestStatus(
     runtime.mode === "github"
-      ? `正在触发 ${actionLabel}工作流（${channelLabel}）...`
-      : `正在本地执行${actionLabel}（${channelLabel}）...`,
+      ? `正在触发 ${actionLabel}工作流（${modeSummary}）...`
+      : `正在本地执行${actionLabel}（${modeSummary}）...`,
   );
   syncWatchingNotifyControls();
 
   try {
     const result = await api("/api/notifications/watching/test", {
       method: "POST",
-      body: JSON.stringify({ dryRun, forceSend, channel }),
+      body: JSON.stringify(testPayload),
     });
     if (result.mode === "github") {
       state.watchingNotifyTestState = "dispatched";
       state.watchingNotifyLastRunUrl = result.runUrl || result.workflowUrl || "";
       const detail = dryRun
-        ? `已派发演练检查工作流（${channelLabel}，不实际发信）。约 10–30 秒后可在 Actions Summary 查看命中结果。`
-        : `已派发测试发送工作流（${channelLabel}${forceSend ? "，已忽略历史去重" : ""}）。若当前有满足条件的在追番剧将会立即发出。`;
+        ? `已派发演练检查工作流（${modeSummary}，不实际发信）。约 10–30 秒后可在 Actions Summary 查看命中结果。`
+        : `已派发测试发送工作流（${modeSummary}${forceSend ? "，已忽略历史去重" : ""}）。若当前有满足条件的在追番剧将会立即发出。`;
       setWatchingNotifyTestStatus(detail, "success");
       showToast(`已触发追番提醒${actionLabel}`);
     } else {
       state.watchingNotifyTestState = "done";
       const detail = dryRun
-        ? `本地演练检查完成（${channelLabel}，未实际发信）。`
-        : `本地测试发送执行完成（${channelLabel}）。`;
+        ? `本地演练检查完成（${modeSummary}，未实际发信）。`
+        : `本地测试发送执行完成（${modeSummary}）。`;
       setWatchingNotifyTestStatus(detail, "success", result.output || result.summary);
       showToast(`追番提醒${actionLabel}完成`);
     }

@@ -3143,3 +3143,12 @@ body {
   border-radius: 3px;
   font-size: 10px;
 }
+
+.watching-shelf-card {
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.watching-shelf-card .card-manga-badge.is-compact {
+  border-radius: 4px;
+}

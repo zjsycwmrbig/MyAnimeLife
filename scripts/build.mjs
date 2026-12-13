@@ -814,6 +814,71 @@ async function hashDirectories(outputDirectory, relativeDirs, seed = "") {
   return hash.digest("hex").slice(0, 16);
 }
 
+const ADMIN_VERSIONED_EXTENSIONS = new Set([".html", ".css", ".js", ".mjs"]);
+
+function appendVersionQuery(specifier, version) {
+  return specifier.includes("?") ? specifier : `${specifier}?v=${version}`;
+}
+
+function rewriteAdminModuleSpecifiers(source, version) {
+  return source
+    .replace(
+      /(^[ \t]*(?:import|export)(?:\s+[\w$*,\s{}]+)?\s+from\s*["'])((?:\.\.?\/)[^"']+\.(?:m?js))(["'])/gmu,
+      (match, prefix, specifier, suffix) =>
+        `${prefix}${appendVersionQuery(specifier, version)}${suffix}`,
+    )
+    .replace(
+      /(new\s+URL\(\s*["'])((?:\.\.?\/)[^"']+\.(?:m?js))(["']\s*,\s*import\.meta\.url\s*\))/gu,
+      (match, prefix, specifier, suffix) =>
+        `${prefix}${appendVersionQuery(specifier, version)}${suffix}`,
+    );
+}
+
+async function versionAdminAssets(outputDirectory) {
+  const hash = crypto.createHash("sha256");
+  const targets = [];
+  for (const relativeDir of ["admin", "scripts"]) {
+    const directory = path.join(outputDirectory, relativeDir);
+    const files = await collectFilesSorted(directory, outputDirectory);
+    for (const file of files) {
+      if (!ADMIN_VERSIONED_EXTENSIONS.has(path.extname(file.relativePath))) {
+        continue;
+      }
+      const content = await fs.readFile(file.fullPath, "utf8");
+      hash.update("\0");
+      hash.update(file.relativePath);
+      hash.update("\0");
+      hash.update(content);
+      targets.push({ ...file, content });
+    }
+  }
+  const adminAssetVersion = hash.digest("hex").slice(0, 16);
+  await Promise.all(
+    targets.map(async (file) => {
+      let updated = file.content;
+      if (file.relativePath === "admin/index.html") {
+        updated = updated
+          .replace(
+            /(href=["'])(\.\/styles\.css)(["'])/gu,
+            (match, prefix, specifier, suffix) =>
+              `${prefix}${appendVersionQuery(specifier, adminAssetVersion)}${suffix}`,
+          )
+          .replace(
+            /(src=["'])(\.\/(?:config|app|catalog|duplicates)\.js)(["'])/gu,
+            (match, prefix, specifier, suffix) =>
+              `${prefix}${appendVersionQuery(specifier, adminAssetVersion)}${suffix}`,
+          );
+      } else if (file.relativePath.endsWith(".js") || file.relativePath.endsWith(".mjs")) {
+        updated = rewriteAdminModuleSpecifiers(updated, adminAssetVersion);
+      }
+      if (updated !== file.content) {
+        await fs.writeFile(file.fullPath, updated, "utf8");
+      }
+    }),
+  );
+  return adminAssetVersion;
+}
+
 function resolveStableUpdatedAt(candidates, fallbackIso) {
   let latest = Number.NEGATIVE_INFINITY;
   for (const value of candidates) {
@@ -1284,12 +1349,15 @@ export async function buildSite(options = {}) {
     )};\n`,
   );
 
+  const adminAssetVersion = await versionAdminAssets(outputDirectory);
+
   return {
     outputDirectory,
     entryCount: records.length,
     watchingCount: watchingRecords.length,
     generatedAt,
     assetVersion,
+    adminAssetVersion,
     template: config.template,
     warnings: buildWarnings,
   };

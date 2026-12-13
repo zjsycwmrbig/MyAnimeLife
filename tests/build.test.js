@@ -264,9 +264,9 @@ test("ships three independently buildable templates", async () => {
     assert.doesNotMatch(indexHtml, /recommendations\.js\?v=/u);
     assert.match(
       indexHtml,
-      /name="myanimelife-project-version" content="1\.11\.0"/u,
+      /name="myanimelife-project-version" content="1\.11\.1"/u,
     );
-    assert.match(indexHtml, /项目 v1\.11\.0/u);
+    assert.match(indexHtml, /项目 v1\.11\.1/u);
     assert.match(indexHtml, /id="records-pagination"/u);
     assert.match(indexHtml, /aria-label="记录分页"/u);
     assert.match(indexHtml, /id="pagination-size"/u);
@@ -532,7 +532,8 @@ test("ships three independently buildable templates", async () => {
         ),
       ].map((match) => match[1]);
       for (const reference of references) {
-        await fs.access(path.resolve(path.dirname(modulePath), reference));
+        const cleanReference = reference.replace(/[?#].*$/u, "");
+        await fs.access(path.resolve(path.dirname(modulePath), cleanReference));
       }
     }
 
@@ -946,6 +947,21 @@ test("keeps assetVersion and detail HTML deterministic across builds with unchan
       "utf8",
     );
 
+    const adminHtml = await fs.readFile(
+      path.join(fixtureRoot, "dist", "admin", "index.html"),
+      "utf8",
+    );
+    const adminGithubClient = await fs.readFile(
+      path.join(fixtureRoot, "dist", "admin", "github-client.js"),
+      "utf8",
+    );
+    assert.ok(first.adminAssetVersion);
+    assert.equal(second.adminAssetVersion, first.adminAssetVersion);
+    assert.ok(adminHtml.includes(`./catalog.js?v=${first.adminAssetVersion}`));
+    assert.ok(adminHtml.includes(`./styles.css?v=${first.adminAssetVersion}`));
+    assert.ok(
+      adminGithubClient.includes(`../scripts/site-settings.mjs?v=${first.adminAssetVersion}`),
+    );
     assert.equal(second.assetVersion, first.assetVersion);
     assert.equal(second.generatedAt, first.generatedAt);
     assert.equal(secondDetailHtml, firstDetailHtml);

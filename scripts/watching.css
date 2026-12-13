@@ -13,7 +13,7 @@
 }
 
 .watching-collection {
-  padding-bottom: 18px;
+  padding-bottom: 26px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -142,26 +142,28 @@
 
 .watching-shelf-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
-  gap: 10px;
-  margin-top: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(308px, 1fr));
+  gap: 14px;
+  margin-top: 20px;
 }
 
 .watching-shelf-card {
   position: relative;
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-columns: 88px minmax(0, 1fr);
   align-items: stretch;
   min-width: 0;
+  min-height: 126px;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-left: 3px solid var(--teal);
-  border-radius: 7px;
+  border-left: 3.5px solid var(--teal);
+  border-radius: 10px;
   background: var(--surface);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 4%);
   transition:
-    border-color 140ms ease,
-    box-shadow 140ms ease,
-    transform 140ms ease;
+    border-color 160ms ease,
+    box-shadow 180ms ease,
+    transform 160ms ease;
 }
 
 .watching-shelf-card.is-plan-to-watch {
@@ -171,8 +173,8 @@
 .watching-shelf-card:hover {
   border-color: var(--line-strong);
   border-left-color: var(--teal);
-  box-shadow: 0 6px 18px rgb(0 0 0 / 8%);
-  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 10%);
+  transform: translateY(-2px);
 }
 
 .watching-shelf-card.is-plan-to-watch:hover {
@@ -182,15 +184,16 @@
 .watching-shelf-cover {
   position: relative;
   display: block;
-  width: 52px;
-  min-height: 74px;
+  width: 88px;
+  min-height: 126px;
   height: 100%;
   overflow: hidden;
+  border-right: 1px solid var(--line);
   background: #263b32;
 }
 
 .watching-shelf-cover .cover-fallback {
-  padding: 6px;
+  padding: 10px;
 }
 
 .watching-shelf-cover .cover-fallback::before {
@@ -198,8 +201,8 @@
 }
 
 .watching-shelf-cover .cover-fallback span {
-  font-size: 9px;
-  line-height: 1.2;
+  font-size: 11px;
+  line-height: 1.3;
 }
 
 .watching-shelf-cover img {
@@ -208,6 +211,11 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transition: transform 280ms ease;
+}
+
+.watching-shelf-card:hover .watching-shelf-cover img {
+  transform: scale(1.035);
 }
 
 .watching-shelf-cover.has-image-error img {
@@ -218,36 +226,49 @@
   display: flex;
   min-width: 0;
   flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  padding: 8px 11px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 15px 11px;
+}
+
+.watching-shelf-head {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .watching-shelf-topline {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .watching-shelf-progress {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  padding: 2.5px 9px;
+  border: 1px solid rgb(38 120 103 / 24%);
+  border-color: color-mix(in srgb, var(--teal) 28%, transparent);
   border-radius: 999px;
-  background: rgb(38 120 103 / 14%);
+  background: rgb(38 120 103 / 12%);
+  background: color-mix(in srgb, var(--teal) 13%, transparent);
   color: var(--teal);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  line-height: 1.38;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
   white-space: nowrap;
 }
 
 .watching-shelf-progress.is-plan-to-watch {
-  border: 1px solid rgb(214 169 53 / 44%);
-  background: rgb(214 169 53 / 15%);
+  border-color: rgb(214 169 53 / 44%);
+  border-color: color-mix(in srgb, var(--gold) 44%, transparent);
+  background: rgb(214 169 53 / 14%);
+  background: color-mix(in srgb, var(--gold) 15%, transparent);
   color: #8a6106;
   color: color-mix(in srgb, var(--gold) 68%, var(--ink));
 }
@@ -256,18 +277,18 @@
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 3px;
+  gap: 3.5px;
   margin: 0;
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .watching-shelf-rating .icon {
-  width: 11px;
-  height: 11px;
+  width: 12.5px;
+  height: 12.5px;
   fill: currentColor;
   stroke-width: 1.3;
 }
@@ -276,18 +297,19 @@
   margin: 0;
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 15.5px;
   font-weight: 650;
-  line-height: 1.32;
+  line-height: 1.34;
 }
 
 .watching-shelf-title a {
-  display: block;
+  display: -webkit-box;
   overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   color: inherit;
   text-decoration: none;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .watching-shelf-title a::after {
@@ -303,12 +325,12 @@
 .watching-shelf-meta {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   overflow: hidden;
   margin: 0;
   color: var(--muted);
-  font-size: 10.5px;
-  line-height: 1.3;
+  font-size: 12px;
+  line-height: 1.35;
   white-space: nowrap;
 }
 
@@ -322,20 +344,39 @@
 }
 
 .watching-shelf-meta span + span::before {
-  margin-right: 5px;
+  margin-right: 6px;
   color: var(--line-strong);
   content: "·";
 }
 
 .watching-shelf-card .card-manga-badge {
   position: relative;
-  z-index: 1;
+  z-index: 2;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .watching-shelf-grid {
     grid-template-columns: 1fr;
+    gap: 10px;
+    margin-top: 14px;
+  }
+
+  .watching-shelf-card {
+    grid-template-columns: 78px minmax(0, 1fr);
+    min-height: 112px;
+  }
+
+  .watching-shelf-cover {
+    width: 78px;
+    min-height: 112px;
+  }
+
+  .watching-shelf-body {
     gap: 8px;
-    margin-top: 12px;
+    padding: 10px 12px;
+  }
+
+  .watching-shelf-title {
+    font-size: 14.5px;
   }
 }

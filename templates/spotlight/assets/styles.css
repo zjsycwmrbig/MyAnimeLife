@@ -3308,3 +3308,31 @@ a:focus-visible {
   background: color-mix(in srgb, var(--teal) 22%, transparent);
   color: #a8e6d8;
 }
+
+.watching-shelf-card {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
+}
+
+.watching-shelf-card:hover {
+  background: var(--surface-strong);
+  box-shadow: 0 14px 32px rgb(0 0 0 / 34%);
+}
+
+.watching-shelf-card .card-manga-badge.is-compact {
+  border-color: rgb(255 255 255 / 13%);
+  background: rgb(255 255 255 / 5%);
+  color: rgb(245 241 232 / 78%);
+}
+
+.watching-shelf-card .card-manga-badge.is-compact:hover,
+.watching-shelf-card .card-manga-badge.is-compact:focus-visible {
+  border-color: color-mix(in srgb, var(--teal) 52%, rgb(255 255 255 / 20%));
+  background: rgb(255 255 255 / 9%);
+  color: #f5f1e8;
+}
+
+.watching-shelf-card .card-manga-badge.is-compact.is-copied {
+  border-color: color-mix(in srgb, var(--teal) 62%, transparent);
+  background: color-mix(in srgb, var(--teal) 22%, transparent);
+  color: #a8e6d8;
+}

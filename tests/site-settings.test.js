@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   applySiteSettings,
   normalizeShareConfig,
+  resolveWatchingNotificationOverrides,
   siteSettingsPayload,
 } from "../scripts/site-settings.mjs";
 
@@ -191,6 +192,22 @@ test("normalizes and validates watching notification settings", () => {
     notifications: { watching: { triggerMode: "all" } },
   });
   assert.equal(allMode.notifications.watching.triggerMode, "all");
+  const overridden = resolveWatchingNotificationOverrides(next.notifications.watching, {
+    channel: "smtp",
+    triggerMode: "all",
+    includePlanToWatch: "false",
+    includeCover: "true",
+    backlogThreshold: "",
+  });
+  assert.equal(overridden.channel, "smtp");
+  assert.equal(overridden.triggerMode, "all");
+  assert.equal(overridden.includePlanToWatch, false);
+  assert.equal(overridden.includeCover, true);
+  assert.equal(overridden.backlogThreshold, 6);
+  assert.throws(
+    () => resolveWatchingNotificationOverrides({}, { triggerMode: "invalid-mode" }),
+    /触发条件不在支持范围内/u,
+  );
   assert.throws(
     () =>
       applySiteSettings(config, {

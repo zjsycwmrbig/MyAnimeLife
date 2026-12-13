@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { WATCHING_NOTIFICATION_CHANNELS } from "./site-settings.mjs";
+import { resolveWatchingNotificationOverrides } from "./site-settings.mjs";
 import { LibraryAdminStore } from "./admin-store.mjs";
 import { CatalogStore } from "./catalog-store.mjs";
 import { findDuplicateGroups } from "./duplicate-data.mjs";
@@ -24,8 +24,36 @@ async function runLocalWatchingReminderTest(body = {}) {
   const dryRun = body.dryRun !== false;
   const forceSend = body.forceSend !== false;
   const channel = String(body.channel ?? "").trim();
-  if (channel && !WATCHING_NOTIFICATION_CHANNELS.includes(channel)) {
-    const error = new Error(`不支持的提醒方式：${channel}`);
+  const triggerMode = String(body.triggerMode ?? "").trim();
+  const hasBacklog =
+    body.backlogThreshold !== undefined &&
+    body.backlogThreshold !== null &&
+    String(body.backlogThreshold).trim() !== "";
+  const hasAired =
+    body.airedThreshold !== undefined &&
+    body.airedThreshold !== null &&
+    String(body.airedThreshold).trim() !== "";
+  const hasPlan =
+    body.includePlanToWatch !== undefined &&
+    body.includePlanToWatch !== null &&
+    body.includePlanToWatch !== "";
+  const hasCover =
+    body.includeCover !== undefined &&
+    body.includeCover !== null &&
+    body.includeCover !== "";
+  const siteUrl = String(body.siteUrl ?? "").trim();
+  let validated;
+  try {
+    validated = resolveWatchingNotificationOverrides({}, {
+      channel,
+      triggerMode,
+      backlogThreshold: hasBacklog ? body.backlogThreshold : undefined,
+      airedThreshold: hasAired ? body.airedThreshold : undefined,
+      includePlanToWatch: hasPlan ? body.includePlanToWatch : undefined,
+      includeCover: hasCover ? body.includeCover : undefined,
+      siteUrl,
+    });
+  } catch (error) {
     error.status = 400;
     throw error;
   }
@@ -39,7 +67,13 @@ async function runLocalWatchingReminderTest(body = {}) {
     GITHUB_STEP_SUMMARY: summaryFile,
     NOTIFY_DRY_RUN: dryRun ? "true" : "false",
     NOTIFY_FORCE_SEND: forceSend ? "true" : "false",
-    NOTIFY_CHANNEL_OVERRIDE: channel,
+    NOTIFY_CHANNEL_OVERRIDE: channel ? validated.channel : "",
+    NOTIFY_TRIGGER_MODE_OVERRIDE: triggerMode ? validated.triggerMode : "",
+    NOTIFY_BACKLOG_THRESHOLD_OVERRIDE: hasBacklog ? String(validated.backlogThreshold) : "",
+    NOTIFY_AIRED_THRESHOLD_OVERRIDE: hasAired ? String(validated.airedThreshold) : "",
+    NOTIFY_INCLUDE_PLAN_TO_WATCH_OVERRIDE: hasPlan ? String(validated.includePlanToWatch) : "",
+    NOTIFY_INCLUDE_COVER_OVERRIDE: hasCover ? String(validated.includeCover) : "",
+    NOTIFY_SITE_URL_OVERRIDE: siteUrl ? validated.siteUrl : "",
   };
   try {
     const { stdout, stderr } = await execFileAsync(

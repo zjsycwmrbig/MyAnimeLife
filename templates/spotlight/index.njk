@@ -96,23 +96,26 @@
               </span>
 
               <div class="watching-shelf-body">
-                <div class="watching-shelf-topline">
-                  <span class="watching-shelf-progress{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}">{{ record.watchedEpisodeLabel }}</span>
-                  {% if record.hasRating %}
-                    <p class="watching-shelf-rating" aria-label="暂评分 {{ record.ratingDisplay }}">
-                      {{ icon("star") }}
-                      <span>{{ record.ratingDisplay }}</span>
-                    </p>
-                  {% endif %}
-                </div>
+                <div class="watching-shelf-head">
+                  <div class="watching-shelf-topline">
+                    <span class="watching-shelf-progress{% if record.isPlanToWatch %} is-plan-to-watch{% endif %}">{{ record.watchedEpisodeLabel }}</span>
+                    {% if record.hasRating %}
+                      <p class="watching-shelf-rating" aria-label="暂评分 {{ record.ratingDisplay }}">
+                        {{ icon("star") }}
+                        <span>{{ record.ratingDisplay }}</span>
+                      </p>
+                    {% endif %}
+                  </div>
 
-                <h3 class="watching-shelf-title">
-                  <a href="./{{ record.detailPath }}">{{ record.title }}</a>
-                </h3>
-                <p class="watching-shelf-meta">
-                  {% if record.releaseLabel %}<span>{{ record.releaseLabel }}</span>{% endif %}
-                  <span>{{ "待开看" if record.isPlanToWatch else ("更新 " ~ record.updatedLabel) }}</span>
-                </p>
+                  <h3 class="watching-shelf-title">
+                    <a href="./{{ record.detailPath }}">{{ record.title }}</a>
+                  </h3>
+                  <p class="watching-shelf-meta">
+                    {% if record.seasonLabel %}<span>{{ record.seasonLabel }}</span>{% endif %}
+                    {% if record.releaseLabel %}<span>{{ record.releaseLabel }}</span>{% endif %}
+                    <span>{{ "待开看" if record.isPlanToWatch else ("更新 " ~ record.updatedLabel) }}</span>
+                  </p>
+                </div>
                 {% if record.canLookupMangaSource %}
                   <button type="button" class="card-manga-badge is-compact" data-manga-badge hidden></button>
                 {% endif %}

@@ -852,6 +852,29 @@ test("dispatches watching reminders workflow and resolves the newly queued run U
     result.runUrl,
     "https://github.com/example/anime/actions/runs/987654",
   );
+
+  requests.length = 0;
+  await store.triggerWatchingReminderTest({
+    dryRun: true,
+    forceSend: true,
+    channel: "smtp",
+    triggerMode: "all",
+    includePlanToWatch: true,
+    includeCover: false,
+    siteUrl: "https://anime.example.com/",
+  });
+  assert.deepEqual(requests[0].body, {
+    ref: "main",
+    inputs: {
+      dry_run: "true",
+      force_send: "true",
+      channel: "smtp",
+      trigger_mode: "all",
+      include_plan_to_watch: "true",
+      include_cover: "false",
+      site_url: "https://anime.example.com",
+    },
+  });
 });
 
 test("explains required Actions permission or missing workflow when reminder dispatch fails", async () => {
@@ -892,6 +915,6 @@ test("explains required Actions permission or missing workflow when reminder dis
   });
   await assert.rejects(
     () => writer.dispatchWatchingReminders({ channel: "telegram" }),
-    /不支持的提醒方式/u,
+    /提醒方式不在支持范围内/u,
   );
 });

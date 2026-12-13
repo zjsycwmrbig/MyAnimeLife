@@ -27,8 +27,8 @@ import {
   updateFromTemplate,
 } from "./template-updater.js";
 import {
-  WATCHING_NOTIFICATION_CHANNELS,
   applySiteSettings,
+  resolveWatchingNotificationOverrides,
   siteSettingsPayload,
 } from "../scripts/site-settings.mjs";
 import {
@@ -474,9 +474,59 @@ export class GitHubClient {
     const dryRun = options.dryRun !== false;
     const forceSend = options.forceSend !== false;
     const channel = cleanString(options.channel);
-    if (channel && !WATCHING_NOTIFICATION_CHANNELS.includes(channel)) {
-      throw new Error(`不支持的提醒方式：${channel}`);
+    const triggerMode = cleanString(options.triggerMode);
+    const hasBacklog =
+      options.backlogThreshold !== undefined &&
+      options.backlogThreshold !== null &&
+      String(options.backlogThreshold).trim() !== "";
+    const hasAired =
+      options.airedThreshold !== undefined &&
+      options.airedThreshold !== null &&
+      String(options.airedThreshold).trim() !== "";
+    const hasPlan =
+      options.includePlanToWatch !== undefined &&
+      options.includePlanToWatch !== null &&
+      options.includePlanToWatch !== "";
+    const hasCover =
+      options.includeCover !== undefined &&
+      options.includeCover !== null &&
+      options.includeCover !== "";
+    const siteUrl = cleanString(options.siteUrl);
+    const validated = resolveWatchingNotificationOverrides({}, {
+      channel,
+      triggerMode,
+      backlogThreshold: hasBacklog ? options.backlogThreshold : undefined,
+      airedThreshold: hasAired ? options.airedThreshold : undefined,
+      includePlanToWatch: hasPlan ? options.includePlanToWatch : undefined,
+      includeCover: hasCover ? options.includeCover : undefined,
+      siteUrl,
+    });
+    const inputs = {
+      dry_run: String(dryRun),
+      force_send: String(forceSend),
+      channel: channel ? validated.channel : "",
+    };
+    if (triggerMode) {
+      inputs.trigger_mode = validated.triggerMode;
     }
+    if (hasBacklog) {
+      inputs.backlog_threshold = String(validated.backlogThreshold);
+    }
+    if (hasAired) {
+      inputs.aired_threshold = String(validated.airedThreshold);
+    }
+    if (hasPlan) {
+      inputs.include_plan_to_watch = String(validated.includePlanToWatch);
+    }
+    if (hasCover) {
+      inputs.include_cover = String(validated.includeCover);
+    }
+    if (siteUrl) {
+      inputs.site_url = validated.siteUrl;
+    }
+    const hasRuleOverrides = Boolean(
+      triggerMode || hasBacklog || hasAired || hasPlan || hasCover || siteUrl,
+    );
     const workflowPath = `/actions/workflows/${encodeURIComponent(WATCHING_REMINDERS_WORKFLOW)}`;
     const workflowUrl = `https://github.com/${this.repository}/actions/workflows/${WATCHING_REMINDERS_WORKFLOW}`;
     const dispatchedAt = Date.now();
@@ -485,11 +535,7 @@ export class GitHubClient {
         method: "POST",
         body: {
           ref: this.branch,
-          inputs: {
-            dry_run: String(dryRun),
-            force_send: String(forceSend),
-            channel,
-          },
+          inputs,
         },
       });
     } catch (error) {
@@ -507,6 +553,12 @@ export class GitHubClient {
           );
         }
         if (error.status === 422) {
+          if (hasRuleOverrides && /unexpected inputs/iu.test(error.message)) {
+            throw new GitHubApiError(
+              422,
+              `仓库中的 .github/workflows/${WATCHING_REMINDERS_WORKFLOW} 仍为旧版本，暂不支持临时覆盖所选触发条件。请使用具备 Workflows: Read and write 权限的 Token 同步模板更新，或先点击保存设置后再重试。`,
+            );
+          }
           throw new GitHubApiError(
             422,
             `无法触发追番提醒工作流 (HTTP 422)。请确认该工作流已在仓库 Actions 页面启用，且分支 ${this.branch} 存在。`,

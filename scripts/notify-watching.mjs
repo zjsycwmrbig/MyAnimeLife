@@ -8,14 +8,15 @@ import {
   recordIdentityTokens,
 } from "./watching-data.mjs";
 import {
-  WATCHING_NOTIFICATION_CHANNELS,
   normalizeWatchingNotificationsConfig,
+  resolveWatchingNotificationOverrides,
 } from "./site-settings.mjs";
 import { PROJECT_VERSION } from "./project-version.mjs";
 import { sendSmtpMail } from "./smtp-client.mjs";
 import {
   WATCHING_NOTIFY_STATE_PATH,
   buildReminderSubject,
+  describeTriggerRule,
   evaluateScheduleDue,
   evaluateWatchingCandidate,
   extractBangumiSubjectProgress,
@@ -209,16 +210,15 @@ async function main() {
   const baseSettings = normalizeWatchingNotificationsConfig(
     config.notifications?.watching,
   );
-  const channelOverride = String(process.env.NOTIFY_CHANNEL_OVERRIDE ?? "").trim();
-  if (
-    channelOverride &&
-    !WATCHING_NOTIFICATION_CHANNELS.includes(channelOverride)
-  ) {
-    throw new Error(`不支持的通知方式覆盖值: ${channelOverride}`);
-  }
-  const settings = channelOverride
-    ? { ...baseSettings, channel: channelOverride }
-    : baseSettings;
+  const settings = resolveWatchingNotificationOverrides(baseSettings, {
+    channel: process.env.NOTIFY_CHANNEL_OVERRIDE,
+    triggerMode: process.env.NOTIFY_TRIGGER_MODE_OVERRIDE,
+    backlogThreshold: process.env.NOTIFY_BACKLOG_THRESHOLD_OVERRIDE,
+    airedThreshold: process.env.NOTIFY_AIRED_THRESHOLD_OVERRIDE,
+    includePlanToWatch: process.env.NOTIFY_INCLUDE_PLAN_TO_WATCH_OVERRIDE,
+    includeCover: process.env.NOTIFY_INCLUDE_COVER_OVERRIDE,
+    siteUrl: process.env.NOTIFY_SITE_URL_OVERRIDE,
+  });
 
   const previousState =
     (await readOptionalJson(WATCHING_NOTIFY_STATE_PATH)) ?? {
@@ -332,7 +332,7 @@ async function main() {
       ? `（累计可看 ${totalBacklog} 集，已追平/未播 ${caughtUpItems.length} 部）`
       : "";
   console.log(
-    `巡检完成：共 ${activeWatching.length} 部在追，成功查询 ${evaluations.length} 部，跳过无 Bangumi ID ${skipped.length} 部，命中提醒 ${toNotify.length} 部${extraLog}。`,
+    `巡检完成（规则：${settings.triggerMode}，${describeTriggerRule(settings)}）：共 ${activeWatching.length} 部在追，成功查询 ${evaluations.length} 部，跳过无 Bangumi ID ${skipped.length} 部，命中提醒 ${toNotify.length} 部${extraLog}。`,
   );
 
   let deliveryNote = "未发送（本次无新增命中条目）";
@@ -447,6 +447,7 @@ async function main() {
     "### 追番提醒巡检结果",
     "",
     `- 渠道：\`${settings.channel}\``,
+    `- 规则：\`${settings.triggerMode}\`（${describeTriggerRule(settings)}）`,
     `- 在追总数：${activeWatching.length} 部（成功查询 ${evaluations.length} 部，跳过无 Bangumi ID ${skipped.length} 部）`,
     `- 命中条目：${toNotify.length} 部`,
     `- 状态：${deliveryNote}`,
