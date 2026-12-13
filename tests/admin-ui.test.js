@@ -228,7 +228,9 @@ test("watching reminder settings match admin design system and expose immediate 
       new RegExp(`name="watchingNotifyChannel" value="${channel}"`, "u"),
     );
   }
+  assert.match(html, /<option value="all">/u);
   assert.match(html, /<details id="watchingNotifyGuide" class="tag-advanced-settings/u);
+  assert.match(source, /const isAll = mode === "all";/u);
   assert.match(styles, /\.field select \{/u);
   assert.match(styles, /\.field\[hidden\] \{\s*display: none;/u);
   assert.match(styles, /\.notify-test-panel \{/u);

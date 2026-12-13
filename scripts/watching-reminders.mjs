@@ -242,6 +242,8 @@ export function extractBangumiSubjectProgress(subject, episodes, todayDateKey) {
 export function describeTriggerRule(rawSettings) {
   const settings = normalizeWatchingNotificationsConfig(rawSettings);
   switch (settings.triggerMode) {
+    case "all":
+      return "全量更新汇报（有新更时报告各在追番可看集数）";
     case "backlog":
       return `未看积压满 ${settings.backlogThreshold} 集提醒`;
     case "completed-or-backlog":
@@ -287,8 +289,10 @@ export function evaluateWatchingCandidate(
   const backlog = Math.max(0, airedEpisodes - watchedCount);
 
   const mode = settings.triggerMode;
+  const isAll = mode === "all";
   const checksCompleted =
     mode === "completed" ||
+    isAll ||
     mode === "completed-or-backlog" ||
     mode === "completed-or-aired";
   const checksBacklog =
@@ -297,16 +301,35 @@ export function evaluateWatchingCandidate(
   const allowThreshold = !isPlanToWatch || settings.includePlanToWatch;
 
   const completedMatched = checksCompleted && isCompleted;
+  const allWatchableMatched = allowThreshold && isAll && backlog > 0;
   const backlogMatched =
     allowThreshold && checksBacklog && backlog >= settings.backlogThreshold;
   const airedMatched =
     allowThreshold && checksAired && airedEpisodes >= settings.airedThreshold;
+
+  const wasCompletedNotified = Boolean(previousEntry?.completedNotified) && isCompleted;
+  const lastAiredNotified = Number.isInteger(previousEntry?.lastAiredNotified)
+    ? previousEntry.lastAiredNotified
+    : -1;
+  const rawNewEpisodes =
+    lastAiredNotified >= 0 && airedEpisodes > lastAiredNotified
+      ? airedEpisodes - lastAiredNotified
+      : 0;
+  const newEpisodes = backlog > 0 ? Math.min(rawNewEpisodes, backlog) : 0;
 
   const matchTypes = [];
   const reasons = [];
   if (completedMatched) {
     matchTypes.push("completed");
     reasons.push(totalEpisodes ? `已完结（共 ${totalEpisodes} 集）` : "已完结");
+  }
+  if (allWatchableMatched) {
+    matchTypes.push("all");
+    reasons.push(
+      newEpisodes > 0
+        ? `可看 ${backlog} 集（新更 +${newEpisodes} 集）`
+        : `可看 ${backlog} 集`,
+    );
   }
   if (backlogMatched) {
     matchTypes.push("backlog");
@@ -317,17 +340,14 @@ export function evaluateWatchingCandidate(
     reasons.push(`已播至第 ${airedEpisodes} 集`);
   }
 
-  const wasCompletedNotified = Boolean(previousEntry?.completedNotified) && isCompleted;
-  const lastAiredNotified = Number.isInteger(previousEntry?.lastAiredNotified)
-    ? previousEntry.lastAiredNotified
-    : -1;
-
   const freshCompletion = completedMatched && !wasCompletedNotified;
   const freshThreshold =
-    (backlogMatched || airedMatched) && airedEpisodes > lastAiredNotified;
+    (allWatchableMatched || backlogMatched || airedMatched) &&
+    airedEpisodes > lastAiredNotified;
+  const hasFreshUpdate = freshCompletion || freshThreshold;
   const shouldNotify = forceSend
     ? matchTypes.length > 0
-    : freshCompletion || freshThreshold;
+    : hasFreshUpdate;
 
   const coverUrl =
     safeHttpUrl(record?.coverUrl) ||
@@ -369,6 +389,7 @@ export function evaluateWatchingCandidate(
     totalEpisodes,
     airedEpisodes,
     backlog,
+    newEpisodes,
     isCompleted,
     latestEpisode: progress?.latestEpisode ?? null,
     reviewExcerpt: formatExcerpt(record?.review || record?.note || ""),
@@ -377,6 +398,7 @@ export function evaluateWatchingCandidate(
     bangumiUrl,
     matchTypes,
     reasons,
+    hasFreshUpdate,
     shouldNotify,
     preservedState,
     notifiedState,
@@ -385,6 +407,15 @@ export function evaluateWatchingCandidate(
 
 export function sortReminderItems(items) {
   return [...items].sort((left, right) => {
+    const isAllPair =
+      left.matchTypes.includes("all") || right.matchTypes.includes("all");
+    if (isAllPair) {
+      const leftFresh = left.hasFreshUpdate ? 1 : 0;
+      const rightFresh = right.hasFreshUpdate ? 1 : 0;
+      if (rightFresh !== leftFresh) {
+        return rightFresh - leftFresh;
+      }
+    }
     const leftCompleted = left.matchTypes.includes("completed") ? 1 : 0;
     const rightCompleted = right.matchTypes.includes("completed") ? 1 : 0;
     if (rightCompleted !== leftCompleted) {
@@ -398,6 +429,62 @@ export function sortReminderItems(items) {
     }
     return left.title.localeCompare(right.title, "zh-CN");
   });
+}
+
+function sortCaughtUpItems(items) {
+  return [...items].sort((left, right) => {
+    const leftCompleted = left.isCompleted ? 1 : 0;
+    const rightCompleted = right.isCompleted ? 1 : 0;
+    if (rightCompleted !== leftCompleted) {
+      return rightCompleted - leftCompleted;
+    }
+    if (right.airedEpisodes !== left.airedEpisodes) {
+      return right.airedEpisodes - left.airedEpisodes;
+    }
+    return left.title.localeCompare(right.title, "zh-CN");
+  });
+}
+
+export function selectReminderBatch(
+  evaluations,
+  rawSettings,
+  { forceSend = false } = {},
+) {
+  const settings = normalizeWatchingNotificationsConfig(rawSettings);
+  const list = Array.isArray(evaluations) ? evaluations : [];
+  if (settings.triggerMode !== "all") {
+    const items = sortReminderItems(list.filter((item) => item.shouldNotify));
+    return {
+      items,
+      caughtUpItems: [],
+      shouldSend: items.length > 0,
+    };
+  }
+
+  const hasTrigger = list.some((item) => item.shouldNotify);
+  const items = sortReminderItems(
+    list.filter(
+      (item) =>
+        item.matchTypes.includes("all") ||
+        (item.matchTypes.includes("completed") &&
+          (!item.preservedState?.completedNotified || forceSend)),
+    ),
+  );
+  const includedKeys = new Set(items.map((item) => item.subjectId || item.id));
+  const caughtUpItems = sortCaughtUpItems(
+    list.filter(
+      (item) =>
+        !includedKeys.has(item.subjectId || item.id) &&
+        (!item.isPlanToWatch || settings.includePlanToWatch),
+    ),
+  );
+  return {
+    items,
+    caughtUpItems,
+    shouldSend: forceSend
+      ? items.length > 0 || caughtUpItems.length > 0
+      : hasTrigger,
+  };
 }
 
 export function pruneNotifyState(
@@ -430,7 +517,46 @@ export function pruneNotifyState(
   };
 }
 
-export function buildReminderSubject(items, siteTitle = "我的番剧档案") {
+function isAllDigestMode(items, rawSettings) {
+  if (rawSettings && typeof rawSettings === "object" && rawSettings.triggerMode === "all") {
+    return true;
+  }
+  return items.some((item) => item.matchTypes.includes("all"));
+}
+
+function summarizeAllDigest(items) {
+  const watchableItems = items.filter((item) => item.backlog > 0);
+  const totalBacklog = watchableItems.reduce((sum, item) => sum + item.backlog, 0);
+  const freshCount = items.filter((item) => item.hasFreshUpdate).length;
+  const completedCount = items.filter((item) =>
+    item.matchTypes.includes("completed"),
+  ).length;
+  return {
+    watchableCount: watchableItems.length,
+    totalBacklog,
+    freshCount,
+    completedCount,
+  };
+}
+
+export function buildReminderSubject(
+  items,
+  siteTitle = "我的番剧档案",
+  rawSettings = null,
+) {
+  if (isAllDigestMode(items, rawSettings)) {
+    const { watchableCount, totalBacklog, freshCount, completedCount } =
+      summarizeAllDigest(items);
+    if (watchableCount === 0) {
+      return completedCount > 0
+        ? `[${siteTitle}] 追番进度汇报：${completedCount} 部已完结`
+        : `[${siteTitle}] 追番进度汇报：当前在追均已追平（可看 0 集）`;
+    }
+    if (freshCount > 0 && freshCount < watchableCount) {
+      return `[${siteTitle}] 追番进度汇报：${watchableCount} 部可看共 ${totalBacklog} 集（${freshCount} 部有新更）`;
+    }
+    return `[${siteTitle}] 追番进度汇报：${watchableCount} 部可看共 ${totalBacklog} 集`;
+  }
   const completedCount = items.filter((item) =>
     item.matchTypes.includes("completed"),
   ).length;
@@ -457,10 +583,18 @@ function formatLatestEpisodeText(latestEpisode) {
   return parts.join(" · ");
 }
 
-function progressSummaryText(item) {
-  const airedPart = item.totalEpisodes
-    ? `已播 ${item.airedEpisodes} / ${item.totalEpisodes} 集`
-    : `已播 ${item.airedEpisodes} 集`;
+function progressSummaryText(item, { includeBacklog = false } = {}) {
+  const airedPart =
+    item.airedEpisodes === 0
+      ? item.totalEpisodes
+        ? `暂未开播（共 ${item.totalEpisodes} 集）`
+        : "暂未开播"
+      : item.totalEpisodes
+        ? `已播 ${item.airedEpisodes} / ${item.totalEpisodes} 集`
+        : `已播 ${item.airedEpisodes} 集`;
+  if (includeBacklog || item.matchTypes.includes("all")) {
+    return `${item.watchedLabel} · ${airedPart} · 可看 ${item.backlog} 集`;
+  }
   return `${item.watchedLabel} · ${airedPart}`;
 }
 
@@ -476,7 +610,7 @@ function renderPill(label, background, color, border) {
   return `<span style="display:inline-block;margin:0 6px 6px 0;padding:3px 9px;border-radius:999px;background:${background};color:${color};border:1px solid ${border};font-size:11px;font-weight:700;line-height:1.4;letter-spacing:0.02em;">${escapeHtml(label)}</span>`;
 }
 
-function renderAnimeEmailCard(item, includeCover) {
+function renderAnimeEmailCard(item, includeCover, { isAllMode = false } = {}) {
   const primaryLink = safeHttpUrl(item.detailUrl || item.bangumiUrl);
   const titleHtml = primaryLink
     ? `<a href="${escapeHtml(primaryLink)}" style="color:#22312c;text-decoration:none;">${escapeHtml(item.title)}</a>`
@@ -484,6 +618,14 @@ function renderAnimeEmailCard(item, includeCover) {
   const pills = [];
   if (item.matchTypes.includes("completed")) {
     pills.push(renderPill("已完结", "#e3f1ed", "#1f5b54", "#bedbd3"));
+  }
+  if (item.matchTypes.includes("all")) {
+    pills.push(renderPill(`可看 ${item.backlog} 集`, "#fbeae5", "#9f412a", "#f0c7bb"));
+    if (item.newEpisodes > 0) {
+      pills.push(renderPill(`新更 +${item.newEpisodes} 集`, "#eaf0f6", "#2f537a", "#c8d7e6"));
+    }
+  } else if (isAllMode && item.backlog === 0) {
+    pills.push(renderPill("已追平", "#f4ede2", "#4e5b55", "#e2d6c4"));
   }
   if (item.matchTypes.includes("backlog")) {
     pills.push(renderPill(`囤了 ${item.backlog} 集`, "#fbeae5", "#9f412a", "#f0c7bb"));
@@ -538,7 +680,7 @@ function renderAnimeEmailCard(item, includeCover) {
             <td valign="top" style="vertical-align:top;">
               <div style="margin:0 0 4px 0;">${pills.join("")}</div>
               <h2 style="margin:0 0 8px 0;font-size:17px;line-height:1.35;color:#22312c;font-weight:700;">${titleHtml}</h2>
-              <p style="margin:0 0 8px 0;font-size:13px;line-height:1.5;color:#4f5d57;font-weight:600;">${escapeHtml(progressSummaryText(item))}</p>
+              <p style="margin:0 0 8px 0;font-size:13px;line-height:1.5;color:#4f5d57;font-weight:600;">${escapeHtml(progressSummaryText(item, { includeBacklog: isAllMode }))}</p>
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 10px 0;background:#ece3d5;border-radius:999px;height:6px;">
                 <tr>
                   ${
@@ -568,33 +710,93 @@ function renderAnimeEmailCard(item, includeCover) {
   </table>`;
 }
 
+function renderCaughtUpEmailCard(caughtUpItems) {
+  if (!caughtUpItems.length) {
+    return "";
+  }
+  const rows = caughtUpItems
+    .map((item, index) => {
+      const primaryLink = safeHttpUrl(item.detailUrl || item.bangumiUrl);
+      const titleHtml = primaryLink
+        ? `<a href="${escapeHtml(primaryLink)}" style="color:#22312c;font-weight:600;text-decoration:none;">${escapeHtml(item.title)}</a>`
+        : `<span style="color:#22312c;font-weight:600;">${escapeHtml(item.title)}</span>`;
+      const borderTop = index === 0 ? "none" : "1px solid #ece3d5";
+      const statusText = item.airedEpisodes === 0 ? "暂未开播" : "已追平 · 可看 0 集";
+      return `
+        <tr>
+          <td style="padding:9px 0;border-top:${borderTop};font-size:13px;line-height:1.45;">
+            ${titleHtml}
+            <div style="font-size:11px;color:#68756f;margin-top:2px;">${escapeHtml(progressSummaryText(item))}</div>
+          </td>
+          <td align="right" valign="middle" style="padding:9px 0 9px 12px;border-top:${borderTop};font-size:11px;font-weight:600;color:#68756f;white-space:nowrap;">
+            ${escapeHtml(statusText)}
+          </td>
+        </tr>`;
+    })
+    .join("");
+  return `
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 14px 0;background:#fffdf9;border:1px solid #e6dccd;border-radius:12px;">
+    <tr>
+      <td style="padding:14px 18px 10px 18px;">
+        <p style="margin:0 0 6px 0;font-size:12px;font-weight:700;color:#52615b;">已追平 / 暂未开播（${caughtUpItems.length} 部）</p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+          ${rows}
+        </table>
+      </td>
+    </tr>
+  </table>`;
+}
+
 export function renderWatchingEmailHtml({
   siteTitle = "我的番剧档案",
   siteBrand = "ANIME LEDGER",
   siteBaseUrl = "",
   settings,
   items = [],
+  caughtUpItems = [],
   checkedDateKey = "",
-  totalWatchingCount = items.length,
+  totalWatchingCount = items.length + caughtUpItems.length,
 }) {
   const normalized = normalizeWatchingNotificationsConfig(settings);
   const sorted = sortReminderItems(items);
-  const completedCount = sorted.filter((item) =>
-    item.matchTypes.includes("completed"),
-  ).length;
+  const sortedCaughtUp = sortCaughtUpItems(caughtUpItems);
+  const isAllMode = isAllDigestMode(sorted, normalized);
+  const { watchableCount, totalBacklog, freshCount, completedCount } =
+    summarizeAllDigest(sorted);
   const thresholdCount = sorted.filter(
     (item) =>
       item.matchTypes.includes("backlog") || item.matchTypes.includes("aired"),
   ).length;
   const watchingUrl = safeHttpUrl(siteBaseUrl ? `${siteBaseUrl}watching/` : "");
   const adminUrl = safeHttpUrl(siteBaseUrl ? `${siteBaseUrl}admin/` : "");
-  const heading =
-    completedCount > 0 && completedCount === sorted.length
+  const heading = isAllMode
+    ? watchableCount > 0
+      ? `共有 ${watchableCount} 部可看（累计 ${totalBacklog} 集）`
+      : completedCount > 0
+        ? `有 ${completedCount} 部在追番剧已完结`
+        : "当前在追番剧均已追平"
+    : completedCount > 0 && completedCount === sorted.length
       ? `有 ${completedCount} 部在追番剧已完结`
       : `有 ${sorted.length} 部在追番剧值得开看`;
-  const cardsHtml = sorted
-    .map((item) => renderAnimeEmailCard(item, normalized.includeCover))
-    .join("\n");
+  const summaryStats = isAllMode
+    ? [
+        { label: "可看番剧", value: String(watchableCount), color: "#22312c" },
+        { label: "累计可看集数", value: String(totalBacklog), color: "#cf6247" },
+        { label: "本次有新更", value: String(freshCount), color: "#2f756d" },
+      ]
+    : [
+        { label: "本次提醒", value: String(sorted.length), color: "#22312c" },
+        { label: "已完结", value: String(completedCount), color: "#2f756d" },
+        { label: "达到集数阈值", value: String(thresholdCount), color: "#cf6247" },
+      ];
+  const cardsHtml = sorted.length
+    ? sorted
+        .map((item) =>
+          renderAnimeEmailCard(item, normalized.includeCover, { isAllMode }),
+        )
+        .join("\n")
+    : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 14px 0;background:#fffdf9;border:1px solid #e6dccd;border-radius:12px;"><tr><td style="padding:18px;font-size:13px;line-height:1.6;color:#52615b;">本次巡检的在追番剧均已追平或暂未开播，当前可看 0 集。</td></tr></table>`;
+  const caughtUpHtml = renderCaughtUpEmailCard(sortedCaughtUp);
 
   const footerActions = [];
   if (watchingUrl) {
@@ -613,7 +815,7 @@ export function renderWatchingEmailHtml({
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(buildReminderSubject(sorted, siteTitle))}</title>
+  <title>${escapeHtml(buildReminderSubject(sorted, siteTitle, normalized))}</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f5f0e7;color:#22312c;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',sans-serif;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f5f0e7;padding:28px 14px;">
@@ -632,16 +834,16 @@ export function renderWatchingEmailHtml({
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
                   <td width="33%" style="padding:4px 0;">
-                    <span style="display:block;font-size:11px;color:#68756f;">本次提醒</span>
-                    <strong style="font-size:20px;color:#22312c;">${sorted.length}</strong>
+                    <span style="display:block;font-size:11px;color:#68756f;">${escapeHtml(summaryStats[0].label)}</span>
+                    <strong style="font-size:20px;color:${summaryStats[0].color};">${escapeHtml(summaryStats[0].value)}</strong>
                   </td>
                   <td width="33%" style="padding:4px 0;border-left:1px solid #ece3d5;padding-left:14px;">
-                    <span style="display:block;font-size:11px;color:#68756f;">已完结</span>
-                    <strong style="font-size:20px;color:#2f756d;">${completedCount}</strong>
+                    <span style="display:block;font-size:11px;color:#68756f;">${escapeHtml(summaryStats[1].label)}</span>
+                    <strong style="font-size:20px;color:${summaryStats[1].color};">${escapeHtml(summaryStats[1].value)}</strong>
                   </td>
                   <td width="34%" style="padding:4px 0;border-left:1px solid #ece3d5;padding-left:14px;">
-                    <span style="display:block;font-size:11px;color:#68756f;">达到集数阈值</span>
-                    <strong style="font-size:20px;color:#cf6247;">${thresholdCount}</strong>
+                    <span style="display:block;font-size:11px;color:#68756f;">${escapeHtml(summaryStats[2].label)}</span>
+                    <strong style="font-size:20px;color:${summaryStats[2].color};">${escapeHtml(summaryStats[2].value)}</strong>
                   </td>
                 </tr>
               </table>
@@ -650,6 +852,7 @@ export function renderWatchingEmailHtml({
           <tr>
             <td style="padding:18px 0 4px 0;">
               ${cardsHtml}
+              ${caughtUpHtml}
             </td>
           </tr>
           <tr>
@@ -673,18 +876,28 @@ export function renderWatchingEmailText({
   siteBaseUrl = "",
   settings,
   items = [],
+  caughtUpItems = [],
   checkedDateKey = "",
-  totalWatchingCount = items.length,
+  totalWatchingCount = items.length + caughtUpItems.length,
 }) {
+  const normalized = normalizeWatchingNotificationsConfig(settings);
   const sorted = sortReminderItems(items);
+  const sortedCaughtUp = sortCaughtUpItems(caughtUpItems);
+  const isAllMode = isAllDigestMode(sorted, normalized);
+  const { watchableCount, totalBacklog, freshCount } = summarizeAllDigest(sorted);
+  const overviewLine = isAllMode
+    ? watchableCount > 0
+      ? `共巡检 ${totalWatchingCount} 部在追番剧，当前 ${watchableCount} 部可看（累计 ${totalBacklog} 集${freshCount > 0 ? `，其中 ${freshCount} 部有新更` : ""}）。`
+      : `共巡检 ${totalWatchingCount} 部在追番剧，当前均已追平（可看 0 集）。`
+    : `共巡检 ${totalWatchingCount} 部在追番剧，本次命中 ${sorted.length} 部。`;
   const lines = [
-    `${siteTitle} - 追番提醒${checkedDateKey ? `（${checkedDateKey}）` : ""}`,
-    `共巡检 ${totalWatchingCount} 部在追番剧，本次命中 ${sorted.length} 部。`,
+    `${siteTitle} - ${isAllMode ? "追番进度汇报" : "追番提醒"}${checkedDateKey ? `（${checkedDateKey}）` : ""}`,
+    overviewLine,
     "",
   ];
   for (const item of sorted) {
     lines.push(`- ${item.title} [${item.reasons.join(" / ")}]`);
-    lines.push(`  进度：${progressSummaryText(item)}`);
+    lines.push(`  进度：${progressSummaryText(item, { includeBacklog: isAllMode })}`);
     const latestText = formatLatestEpisodeText(item.latestEpisode);
     if (latestText) {
       lines.push(`  最新：${latestText}`);
@@ -700,7 +913,14 @@ export function renderWatchingEmailText({
     }
     lines.push("");
   }
-  lines.push(`当前规则：${describeTriggerRule(settings)} · ${describeSchedule(settings)}`);
+  if (sortedCaughtUp.length) {
+    lines.push(`已追平 / 暂未开播（${sortedCaughtUp.length} 部）：`);
+    for (const item of sortedCaughtUp) {
+      lines.push(`- ${item.title}（${progressSummaryText(item, { includeBacklog: true })}）`);
+    }
+    lines.push("");
+  }
+  lines.push(`当前规则：${describeTriggerRule(normalized)} · ${describeSchedule(normalized)}`);
   if (siteBaseUrl) {
     lines.push(`在追清单：${siteBaseUrl}watching/`);
     lines.push(`管理设置：${siteBaseUrl}admin/`);
@@ -714,68 +934,85 @@ export function renderWatchingIssueMarkdown({
   siteBaseUrl = "",
   settings,
   items = [],
+  caughtUpItems = [],
   checkedDateKey = "",
-  totalWatchingCount = items.length,
+  totalWatchingCount = items.length + caughtUpItems.length,
 }) {
   const normalized = normalizeWatchingNotificationsConfig(settings);
   const sorted = sortReminderItems(items);
+  const sortedCaughtUp = sortCaughtUpItems(caughtUpItems);
+  const isAllMode = isAllDigestMode(sorted, normalized);
   const validOwner = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/u.test(
     cleanString(ownerLogin),
   )
     ? cleanString(ownerLogin)
     : "";
-  const completedCount = sorted.filter((item) =>
-    item.matchTypes.includes("completed"),
-  ).length;
+  const { watchableCount, totalBacklog, freshCount, completedCount } =
+    summarizeAllDigest(sorted);
   const lines = [];
   if (validOwner) {
     lines.push(`@${validOwner}`, "");
   }
-  lines.push(
-    `> **${siteTitle}** 巡检了 ${totalWatchingCount} 部在追番剧${checkedDateKey ? `（${checkedDateKey}）` : ""}，本次命中 **${sorted.length}** 部（已完结 **${completedCount}** 部）。`,
-    "",
-  );
-  if (normalized.includeCover) {
-    lines.push("| 封面 | 番剧与状态 | 进度 | 链接 |");
-    lines.push("| --- | --- | --- | --- |");
-  } else {
-    lines.push("| 番剧与状态 | 进度 | 链接 |");
-    lines.push("| --- | --- | --- |");
-  }
-  for (const item of sorted) {
-    const safeCover = normalized.includeCover ? safeHttpUrl(item.coverUrl) : "";
-    const coverCell = safeCover
-      ? `<img src="${escapeHtml(safeCover)}" width="72" alt="${escapeHtml(item.title)}" />`
-      : "—";
-    const badges = [
-      ...item.reasons.map((reason) => `\`${reason}\``),
-      ...(item.isPlanToWatch ? ["`待看`"] : []),
-      ...(item.rating !== null ? [`暂评 **${item.rating.toFixed(1)}**`] : []),
-    ].join(" ");
-    const latest = formatLatestEpisodeText(item.latestEpisode);
-    const titleCell = [
-      `**${escapeMarkdownTableCell(item.title)}**`,
-      escapeMarkdownTableCell(badges),
-      latest ? `最新：${escapeMarkdownTableCell(latest)}` : "",
-    ]
-      .filter(Boolean)
-      .join("<br />");
-    const progressCell = escapeMarkdownTableCell(progressSummaryText(item));
-    const linkParts = [];
-    if (safeHttpUrl(item.detailUrl)) {
-      linkParts.push(`[在追详情](${item.detailUrl})`);
+  const quoteLine = isAllMode
+    ? `> **${siteTitle}** 巡检了 ${totalWatchingCount} 部在追番剧${checkedDateKey ? `（${checkedDateKey}）` : ""}，当前 **${watchableCount}** 部可看（累计 **${totalBacklog}** 集，本次新更 **${freshCount}** 部，已完结 **${completedCount}** 部）。`
+    : `> **${siteTitle}** 巡检了 ${totalWatchingCount} 部在追番剧${checkedDateKey ? `（${checkedDateKey}）` : ""}，本次命中 **${sorted.length}** 部（已完结 **${completedCount}** 部）。`;
+  lines.push(quoteLine, "");
+  if (sorted.length) {
+    if (normalized.includeCover) {
+      lines.push("| 封面 | 番剧与状态 | 进度 | 链接 |");
+      lines.push("| --- | --- | --- | --- |");
+    } else {
+      lines.push("| 番剧与状态 | 进度 | 链接 |");
+      lines.push("| --- | --- | --- |");
     }
-    if (safeHttpUrl(item.bangumiUrl)) {
-      linkParts.push(`[Bangumi](${item.bangumiUrl})`);
+    for (const item of sorted) {
+      const safeCover = normalized.includeCover ? safeHttpUrl(item.coverUrl) : "";
+      const coverCell = safeCover
+        ? `<img src="${escapeHtml(safeCover)}" width="72" alt="${escapeHtml(item.title)}" />`
+        : "—";
+      const badges = [
+        ...item.reasons.map((reason) => `\`${reason}\``),
+        ...(item.isPlanToWatch ? ["`待看`"] : []),
+        ...(item.rating !== null ? [`暂评 **${item.rating.toFixed(1)}**`] : []),
+      ].join(" ");
+      const latest = formatLatestEpisodeText(item.latestEpisode);
+      const titleCell = [
+        `**${escapeMarkdownTableCell(item.title)}**`,
+        escapeMarkdownTableCell(badges),
+        latest ? `最新：${escapeMarkdownTableCell(latest)}` : "",
+      ]
+        .filter(Boolean)
+        .join("<br />");
+      const progressCell = escapeMarkdownTableCell(
+        progressSummaryText(item, { includeBacklog: isAllMode }),
+      );
+      const linkParts = [];
+      if (safeHttpUrl(item.detailUrl)) {
+        linkParts.push(`[在追详情](${item.detailUrl})`);
+      }
+      if (safeHttpUrl(item.bangumiUrl)) {
+        linkParts.push(`[Bangumi](${item.bangumiUrl})`);
+      }
+      const linksCell = linkParts.join("<br />") || "—";
+      lines.push(
+        normalized.includeCover
+          ? `| ${coverCell} | ${titleCell} | ${progressCell} | ${linksCell} |`
+          : `| ${titleCell} | ${progressCell} | ${linksCell} |`,
+      );
     }
-    const linksCell = linkParts.join("<br />") || "—";
-    lines.push(
-      normalized.includeCover
-        ? `| ${coverCell} | ${titleCell} | ${progressCell} | ${linksCell} |`
-        : `| ${titleCell} | ${progressCell} | ${linksCell} |`,
-    );
+    lines.push("");
+  } else if (isAllMode) {
+    lines.push("当前在追番剧均已追平或暂未开播（可看 0 集）。", "");
   }
-  lines.push("");
+  if (sortedCaughtUp.length) {
+    lines.push(`### 已追平 / 暂未开播（${sortedCaughtUp.length} 部）`, "");
+    for (const item of sortedCaughtUp) {
+      const primaryLink = safeHttpUrl(item.detailUrl || item.bangumiUrl);
+      const label = primaryLink ? `[${item.title}](${primaryLink})` : `**${item.title}**`;
+      lines.push(`- ${label}：${progressSummaryText(item, { includeBacklog: true })}`);
+    }
+    lines.push("");
+  }
   const footerLinks = [];
   if (safeHttpUrl(siteBaseUrl ? `${siteBaseUrl}watching/` : "")) {
     footerLinks.push(`[打开在追清单](${siteBaseUrl}watching/)`);

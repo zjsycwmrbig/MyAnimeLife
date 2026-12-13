@@ -187,6 +187,10 @@ test("normalizes and validates watching notification settings", () => {
     includeCover: false,
     siteUrl: "https://example.github.io/anime",
   });
+  const allMode = applySiteSettings(config, {
+    notifications: { watching: { triggerMode: "all" } },
+  });
+  assert.equal(allMode.notifications.watching.triggerMode, "all");
   assert.throws(
     () =>
       applySiteSettings(config, {

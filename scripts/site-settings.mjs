@@ -12,6 +12,7 @@ export const WATCHING_NOTIFICATION_CHANNELS = ["smtp", "resend", "issue"];
 export const WATCHING_NOTIFICATION_FREQUENCIES = ["weekly", "daily"];
 export const WATCHING_NOTIFICATION_TRIGGER_MODES = [
   "completed",
+  "all",
   "backlog",
   "completed-or-backlog",
   "aired",

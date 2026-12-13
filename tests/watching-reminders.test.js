@@ -16,6 +16,7 @@ import {
   renderWatchingEmailText,
   renderWatchingIssueMarkdown,
   resolveSiteBaseUrl,
+  selectReminderBatch,
 } from "../scripts/watching-reminders.mjs";
 
 test("evaluates weekly and daily schedules in the configured timezone with drift and slot dedup", () => {
@@ -240,6 +241,123 @@ test("renders escaped HTML email, plain text, and GitHub Issue markdown with cov
   assert.match(issueMd, /^@Alice\b/u);
   assert.match(issueMd, /<img src="https:\/\/lain\.bgm\.tv\/pic\/cover\/l\/7\.jpg"/u);
   assert.match(issueMd, /https:\/\/alice\.github\.io\/my-anime-life\/watching\/bgm-7\//u);
+});
+
+test("supports all mode reporting every watchable anime backlog, fresh delta, and caught-up list", () => {
+  const settings = { triggerMode: "all", includePlanToWatch: false, includeCover: false };
+  const showA = { id: "a", title: "甲番", watchedEpisode: 6, rating: 8, externalIds: { bangumi: "101" } };
+  const showB = { id: "b", title: "乙番", watchedEpisode: 3, rating: 7.5, externalIds: { bangumi: "102" } };
+  const showC = { id: "c", title: "丙番", watchedEpisode: 7, externalIds: { bangumi: "103" } };
+  const showPlan = { id: "d", title: "待看番", watchedEpisode: 0, externalIds: { bangumi: "104" } };
+
+  // First run: shows with backlog trigger without fabricating a previous delta
+  const firstEvals = [
+    evaluateWatchingCandidate(showA, { totalEpisodes: 12, airedEpisodes: 8, isCompleted: false }, settings),
+    evaluateWatchingCandidate(showB, { totalEpisodes: 12, airedEpisodes: 4, isCompleted: false }, settings),
+    evaluateWatchingCandidate(showC, { totalEpisodes: 12, airedEpisodes: 7, isCompleted: false }, settings),
+    evaluateWatchingCandidate(showPlan, { totalEpisodes: 12, airedEpisodes: 5, isCompleted: false }, settings),
+  ];
+  const firstBatch = selectReminderBatch(firstEvals, settings);
+  assert.equal(firstBatch.shouldSend, true);
+  assert.deepEqual(firstBatch.items.map((item) => [item.id, item.backlog, item.newEpisodes]), [
+    ["a", 2, 0],
+    ["b", 1, 0],
+  ]);
+  assert.deepEqual(firstBatch.caughtUpItems.map((item) => item.id), ["c"]);
+
+  const stateById = Object.fromEntries(
+    [...firstBatch.items, ...firstBatch.caughtUpItems].map((item) => [item.subjectId, item.notifiedState]),
+  );
+
+  // Repeat run with zero new aired episodes stays quiet unless forced
+  const quietEvals = [
+    evaluateWatchingCandidate(showA, { totalEpisodes: 12, airedEpisodes: 8, isCompleted: false }, settings, stateById["101"]),
+    evaluateWatchingCandidate(showB, { totalEpisodes: 12, airedEpisodes: 4, isCompleted: false }, settings, stateById["102"]),
+    evaluateWatchingCandidate(showC, { totalEpisodes: 12, airedEpisodes: 7, isCompleted: false }, settings, stateById["103"]),
+  ];
+  assert.equal(selectReminderBatch(quietEvals, settings).shouldSend, false);
+  const forcedQuiet = selectReminderBatch(quietEvals, settings, { forceSend: true });
+  assert.equal(forcedQuiet.shouldSend, true);
+  assert.equal(forcedQuiet.items.length, 2);
+
+  // When only show B airs a new episode, show A (still 2 watchable) stays in the digest below fresh show B
+  const nextEvals = [
+    evaluateWatchingCandidate(showA, { totalEpisodes: 12, airedEpisodes: 8, isCompleted: false }, settings, stateById["101"]),
+    evaluateWatchingCandidate(showB, { totalEpisodes: 12, airedEpisodes: 5, isCompleted: false }, settings, stateById["102"]),
+    evaluateWatchingCandidate(showC, { totalEpisodes: 12, airedEpisodes: 7, isCompleted: false }, settings, stateById["103"]),
+  ];
+  const nextBatch = selectReminderBatch(nextEvals, settings);
+  assert.equal(nextBatch.shouldSend, true);
+  assert.deepEqual(nextBatch.items.map((item) => [item.id, item.backlog, item.newEpisodes]), [
+    ["b", 2, 1],
+    ["a", 2, 0],
+  ]);
+  assert.match(
+    buildReminderSubject(nextBatch.items, "我的番剧档案", settings),
+    /2 部可看共 4 集（1 部有新更）/u,
+  );
+  const html = renderWatchingEmailHtml({
+    siteTitle: "我的番剧档案",
+    settings,
+    items: nextBatch.items,
+    caughtUpItems: nextBatch.caughtUpItems,
+    totalWatchingCount: 4,
+  });
+  assert.match(html, /累计可看集数/u);
+  assert.match(html, /可看 2 集/u);
+  assert.match(html, /新更 \+1 集/u);
+  assert.match(html, /已追平 \/ 暂未开播（1 部）/u);
+  assert.match(html, /丙番/u);
+
+  const text = renderWatchingEmailText({
+    siteTitle: "我的番剧档案",
+    settings,
+    items: nextBatch.items,
+    caughtUpItems: nextBatch.caughtUpItems,
+    totalWatchingCount: 4,
+  });
+  assert.match(text, /累计 4 集/u);
+  assert.match(text, /丙番.*可看 0 集/u);
+
+  const issueMd = renderWatchingIssueMarkdown({
+    siteTitle: "我的番剧档案",
+    settings,
+    items: nextBatch.items,
+    caughtUpItems: nextBatch.caughtUpItems,
+    totalWatchingCount: 4,
+  });
+  assert.match(issueMd, /累计 \*\*4\*\* 集/u);
+  assert.match(issueMd, /### 已追平 \/ 暂未开播（1 部）/u);
+
+  // Delta never exceeds remaining watchable backlog after catching up partway
+  const partialCatchUp = evaluateWatchingCandidate(
+    { ...showB, watchedEpisode: 6 },
+    { totalEpisodes: 12, airedEpisodes: 7, isCompleted: false },
+    settings,
+    { completedNotified: false, lastAiredNotified: 4 },
+  );
+  assert.equal(partialCatchUp.backlog, 1);
+  assert.equal(partialCatchUp.newEpisodes, 1);
+
+  // Opting into plan-to-watch includes episode 0 records
+  const withPlan = { ...settings, includePlanToWatch: true };
+  const planBatch = selectReminderBatch(
+    [evaluateWatchingCandidate(showPlan, { totalEpisodes: 12, airedEpisodes: 5, isCompleted: false }, withPlan)],
+    withPlan,
+  );
+  assert.equal(planBatch.shouldSend, true);
+  assert.equal(planBatch.items[0].backlog, 5);
+
+  // Forced run still produces a report when every watching anime is caught up
+  const allCaughtUp = [
+    evaluateWatchingCandidate(showC, { totalEpisodes: 12, airedEpisodes: 7, isCompleted: false }, settings, stateById["103"]),
+  ];
+  assert.equal(selectReminderBatch(allCaughtUp, settings).shouldSend, false);
+  const forcedAllCaughtUp = selectReminderBatch(allCaughtUp, settings, { forceSend: true });
+  assert.equal(forcedAllCaughtUp.shouldSend, true);
+  assert.equal(forcedAllCaughtUp.items.length, 0);
+  assert.equal(forcedAllCaughtUp.caughtUpItems.length, 1);
+  assert.match(buildReminderSubject([], "我的番剧档案", settings), /均已追平（可看 0 集）/u);
 });
 
 test("builds valid MIME message and sends mail over SMTP AUTH LOGIN", async () => {

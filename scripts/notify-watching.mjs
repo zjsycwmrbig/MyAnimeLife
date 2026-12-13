@@ -24,7 +24,7 @@ import {
   renderWatchingEmailText,
   renderWatchingIssueMarkdown,
   resolveSiteBaseUrl,
-  sortReminderItems,
+  selectReminderBatch,
 } from "./watching-reminders.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -321,11 +321,18 @@ async function main() {
     }
   }
 
-  const toNotify = sortReminderItems(
-    evaluations.filter((item) => item.shouldNotify),
+  const { items: toNotify, caughtUpItems, shouldSend } = selectReminderBatch(
+    evaluations,
+    settings,
+    { forceSend: force },
   );
+  const totalBacklog = toNotify.reduce((sum, item) => sum + item.backlog, 0);
+  const extraLog =
+    settings.triggerMode === "all"
+      ? `（累计可看 ${totalBacklog} 集，已追平/未播 ${caughtUpItems.length} 部）`
+      : "";
   console.log(
-    `巡检完成：共 ${activeWatching.length} 部在追，成功查询 ${evaluations.length} 部，跳过无 Bangumi ID ${skipped.length} 部，命中提醒 ${toNotify.length} 部。`,
+    `巡检完成：共 ${activeWatching.length} 部在追，成功查询 ${evaluations.length} 部，跳过无 Bangumi ID ${skipped.length} 部，命中提醒 ${toNotify.length} 部${extraLog}。`,
   );
 
   let deliveryNote = "未发送（本次无新增命中条目）";
@@ -334,14 +341,15 @@ async function main() {
     nextEntries[item.subjectId] = item.preservedState;
   }
 
-  if (toNotify.length > 0) {
-    const subject = buildReminderSubject(toNotify, siteTitle);
+  if (shouldSend) {
+    const subject = buildReminderSubject(toNotify, siteTitle, settings);
     const html = renderWatchingEmailHtml({
       siteTitle,
       siteBrand,
       siteBaseUrl,
       settings,
       items: toNotify,
+      caughtUpItems,
       checkedDateKey: schedule.parts.dateKey,
       totalWatchingCount: activeWatching.length,
     });
@@ -350,6 +358,7 @@ async function main() {
       siteBaseUrl,
       settings,
       items: toNotify,
+      caughtUpItems,
       checkedDateKey: schedule.parts.dateKey,
       totalWatchingCount: activeWatching.length,
     });
@@ -370,6 +379,7 @@ async function main() {
         siteBaseUrl,
         settings,
         items: toNotify,
+        caughtUpItems,
         checkedDateKey: schedule.parts.dateKey,
         totalWatchingCount: activeWatching.length,
       });
@@ -411,13 +421,13 @@ async function main() {
     }
 
     if (!dryRun) {
-      for (const item of toNotify) {
+      for (const item of [...toNotify, ...caughtUpItems]) {
         nextEntries[item.subjectId] = item.notifiedState;
       }
     }
   }
 
-  if (!dryRun && (toNotify.length > 0 || (isScheduled && schedule.due))) {
+  if (!dryRun && (shouldSend || (isScheduled && schedule.due))) {
     const nextState = pruneNotifyState(
       previousState,
       activeSubjectIds,
@@ -425,7 +435,7 @@ async function main() {
       {
         slotKey: isScheduled ? schedule.slotKey : previousState.lastCheckedSlot,
         checkedAt: nowIso,
-        sent: toNotify.length > 0,
+        sent: shouldSend,
       },
     );
     const statePath = path.join(root, WATCHING_NOTIFY_STATE_PATH);
@@ -445,7 +455,17 @@ async function main() {
     summaryLines.push(
       "",
       ...toNotify.map(
-        (item) => `- **${item.title}**：${item.reasons.join(" / ")}（${item.watchedLabel}，已播 ${item.airedEpisodes}${item.totalEpisodes ? `/${item.totalEpisodes}` : ""} 集）`,
+        (item) => `- **${item.title}**：${item.reasons.join(" / ")}（${item.watchedLabel}，已播 ${item.airedEpisodes}${item.totalEpisodes ? `/${item.totalEpisodes}` : ""} 集，可看 ${item.backlog} 集）`,
+      ),
+    );
+  }
+  if (caughtUpItems.length) {
+    summaryLines.push(
+      "",
+      `#### 已追平 / 暂未开播（${caughtUpItems.length} 部）`,
+      "",
+      ...caughtUpItems.map(
+        (item) => `- **${item.title}**：${item.watchedLabel}，已播 ${item.airedEpisodes}${item.totalEpisodes ? `/${item.totalEpisodes}` : ""} 集，可看 0 集`,
       ),
     );
   }

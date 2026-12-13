@@ -1175,6 +1175,7 @@ function renderWatchingNotifyGuide(config) {
       : `每${NOTIFY_WEEKDAY_LABELS[config.weekday] ?? "周日"} ${hourText}`;
   const ruleMap = {
     completed: "仅全集更新完成时提醒",
+    all: "全量更新汇报（有新更时报告各在追番可看集数）",
     backlog: `未看积压满 ${config.backlogThreshold} 集提醒`,
     "completed-or-backlog": `全集完结，或未看积压满 ${config.backlogThreshold} 集`,
     aired: `已播总集数满 ${config.airedThreshold} 集提醒`,
@@ -1245,9 +1246,11 @@ function syncWatchingNotifyControls() {
   const frequency = elements.watchingNotifyFrequency.value || "weekly";
   const isDaily = frequency !== "weekly";
   const mode = elements.watchingNotifyTriggerMode.value || "completed";
+  const isAll = mode === "all";
   const usesBacklog = mode === "backlog" || mode === "completed-or-backlog";
   const usesAired = mode === "aired" || mode === "completed-or-aired";
   const usesThreshold = usesBacklog || usesAired;
+  const usesPlanToWatchOption = usesThreshold || isAll;
 
   if (elements.watchingNotifyChannel) {
     elements.watchingNotifyChannel.disabled = false;
@@ -1272,8 +1275,14 @@ function syncWatchingNotifyControls() {
   elements.watchingNotifyAiredField.hidden = !usesAired;
   elements.watchingNotifySiteUrl.disabled = !active;
   elements.watchingNotifyIncludeCover.disabled = !active;
-  elements.watchingNotifyIncludePlanToWatch.disabled = !active || !usesThreshold;
-  elements.watchingNotifyPlanToWatchWrap.hidden = !usesThreshold;
+  elements.watchingNotifyIncludePlanToWatch.disabled = !active || !usesPlanToWatchOption;
+  elements.watchingNotifyPlanToWatchWrap.hidden = !usesPlanToWatchOption;
+  const planLabel = elements.watchingNotifyPlanToWatchWrap.querySelector("span");
+  if (planLabel) {
+    planLabel.textContent = isAll
+      ? "待看（第 0 集）也纳入全量进度汇报"
+      : "待看（第 0 集）参与集数阈值提醒";
+  }
 
   if (elements.watchingNotifyTestDryRun) {
     elements.watchingNotifyTestDryRun.disabled = testLocked;
