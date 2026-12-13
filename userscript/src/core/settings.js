@@ -2,6 +2,10 @@ import {
   DEFAULT_MANGA_PROMPT_CONFIG,
   normalizeMangaPromptConfig,
 } from "../../../scripts/manga-source-data.mjs";
+import {
+  DEFAULT_AI_REVIEW_CONFIG,
+  normalizeAiReviewConfig,
+} from "./review-ai.js";
 
 const SETTINGS_KEY = "bangumi-scout.settings.v1";
 
@@ -36,6 +40,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     baseUrl: "https://api.deepseek.com",
     model: "deepseek-chat",
     maxContextChars: 6000,
+  },
+  aiReview: {
+    ...DEFAULT_AI_REVIEW_CONFIG,
   },
   github: {
     enabled: false,
@@ -120,6 +127,8 @@ export function sanitizeSettings(input) {
   settings.ai.maxContextChars = Math.round(
     clampNumber(settings.ai.maxContextChars, 1000, 16000, 6000),
   );
+
+  settings.aiReview = normalizeAiReviewConfig(settings.aiReview);
 
   settings.github.enabled = Boolean(settings.github.enabled);
   settings.github.repositoryUrl = String(

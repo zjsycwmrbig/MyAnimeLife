@@ -1,6 +1,6 @@
 import { requestJson } from "../core/network.js";
 
-function completionEndpoint(baseUrl) {
+export function completionEndpoint(baseUrl) {
   const trimmed = String(baseUrl ?? "")
     .trim()
     .replace(/\/+$/u, "");
@@ -18,7 +18,7 @@ function stripCodeFence(value) {
     .trim();
 }
 
-function parseModelJson(content) {
+export function parseModelJson(content) {
   const text = stripCodeFence(content);
   try {
     return JSON.parse(text);
@@ -32,14 +32,48 @@ function parseModelJson(content) {
   }
 }
 
-export async function inferAnimeWithDeepSeek(settings, pageContext) {
-  if (!settings.ai?.enabled) {
+export async function requestDeepSeekJson(settings, options = {}) {
+  if (options.requireRecognitionEnabled && !settings?.ai?.enabled) {
     throw new Error("AI 识别尚未启用");
   }
-  if (!settings.ai.apiKey) {
+  const apiKey = String(settings?.ai?.apiKey ?? "").trim();
+  if (!apiKey) {
     throw new Error("请先在设置中填写 DeepSeek API Key");
   }
+  const baseUrl =
+    String(settings?.ai?.baseUrl ?? "").trim() || "https://api.deepseek.com";
+  const model =
+    String(settings?.ai?.model ?? "").trim() || "deepseek-chat";
+  const requestJsonImpl = options.requestJsonImpl ?? requestJson;
+  const response = await requestJsonImpl(completionEndpoint(baseUrl), {
+    method: "POST",
+    timeout: Number.isFinite(Number(options.timeout))
+      ? Number(options.timeout)
+      : 30000,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      temperature: Number.isFinite(Number(options.temperature))
+        ? Number(options.temperature)
+        : 0,
+      max_tokens: Number.isFinite(Number(options.maxTokens))
+        ? Number(options.maxTokens)
+        : 400,
+      messages: Array.isArray(options.messages) ? options.messages : [],
+    }),
+  });
 
+  const content = response?.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("DeepSeek 返回内容为空");
+  }
+  return parseModelJson(content);
+}
+
+export async function inferAnimeWithDeepSeek(settings, pageContext) {
   const maxChars = settings.ai.maxContextChars;
   const promptPayload = {
     url: pageContext.url,
@@ -62,36 +96,24 @@ export async function inferAnimeWithDeepSeek(settings, pageContext) {
     pageExcerpt: pageContext.excerpt.slice(0, maxChars),
   };
 
-  const response = await requestJson(completionEndpoint(settings.ai.baseUrl), {
-    method: "POST",
+  const parsed = await requestDeepSeekJson(settings, {
+    requireRecognitionEnabled: true,
+    temperature: 0,
+    maxTokens: 400,
     timeout: 30000,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${settings.ai.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: settings.ai.model,
-      temperature: 0,
-      max_tokens: 400,
-      messages: [
-        {
-          role: "system",
-          content:
-            "你是番剧识别器。根据网页上下文判断页面正在介绍、播放或讨论的具体动画系列。页面标题、结构化数据、作品简介比评论更可靠；评论可用于补充别名和线索，但评论里也可能提到其他作品。不要把集数、播放平台、清晰度、文章标题或评论者的泛称误认为作品名。只输出 JSON。",
-        },
-        {
-          role: "user",
-          content: `${JSON.stringify(promptPayload)}\n\n输出格式：{"title":"作品主标题或null","alternateTitles":["别名"],"confidence":0到1,"reason":"简短依据"}。无法确定时 title 为 null。`,
-        },
-      ],
-    }),
+    messages: [
+      {
+        role: "system",
+        content:
+          "你是番剧识别器。根据网页上下文判断页面正在介绍、播放或讨论的具体动画系列。页面标题、结构化数据、作品简介比评论更可靠；评论可用于补充别名和线索，但评论里也可能提到其他作品。不要把集数、播放平台、清晰度、文章标题或评论者的泛称误认为作品名。只输出 JSON。",
+      },
+      {
+        role: "user",
+        content: `${JSON.stringify(promptPayload)}\n\n输出格式：{"title":"作品主标题或null","alternateTitles":["别名"],"confidence":0到1,"reason":"简短依据"}。无法确定时 title 为 null。`,
+      },
+    ],
   });
 
-  const content = response?.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new Error("DeepSeek 返回内容为空");
-  }
-  const parsed = parseModelJson(content);
   const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
   const alternateTitles = Array.isArray(parsed.alternateTitles)
     ? parsed.alternateTitles.filter((item) => typeof item === "string")

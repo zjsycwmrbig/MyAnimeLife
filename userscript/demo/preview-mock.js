@@ -274,16 +274,43 @@
             });
           }
         } else if (url.hostname === "api.deepseek.com") {
+          const payloadText = String(details.data ?? "");
+          let aiContent = {
+            title: "相反的你和我",
+            alternateTitles: ["正相反的你与我"],
+            confidence: 0.94,
+            reason: "页面标题和结构化数据均指向该作品",
+          };
+          if (payloadText.includes('\"revisions\"') || payloadText.includes('"revisions"')) {
+            aiContent = {
+              revisions: [
+                {
+                  label: "贴近原意",
+                  text: "节奏轻快，两人一热一冷的反差很讨喜，看着很舒心。",
+                  note: "理顺停顿，保留原意",
+                },
+                {
+                  label: "更精炼",
+                  text: "轻快好磕，反差感自然不腻。",
+                  note: "压缩冗词更利落",
+                },
+              ],
+            };
+          } else if (payloadText.includes('\"suggestions\"') || payloadText.includes('"suggestions"')) {
+            aiContent = {
+              summary: "校园轻甜恋爱番，胜在角色反差与舒服的日常节奏。",
+              suggestions: [
+                { angle: "角色互动", text: "一热一冷的对手戏很自然，相处细节挺戳人。" },
+                { angle: "节奏观感", text: "节奏轻快不拖戏，下饭又解压。" },
+                { angle: "一句话", text: "轻松好磕的日常甜番，笑点也刚好。" },
+              ],
+            };
+          }
           responseText = JSON.stringify({
             choices: [
               {
                 message: {
-                  content: JSON.stringify({
-                    title: "相反的你和我",
-                    alternateTitles: ["正相反的你与我"],
-                    confidence: 0.94,
-                    reason: "页面标题和结构化数据均指向该作品",
-                  }),
+                  content: JSON.stringify(aiContent),
                 },
               },
             ],

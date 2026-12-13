@@ -9,6 +9,7 @@ import { createCoverResolver } from "./core/cover-cache.js";
 import { createEpisodeCountResolver } from "./core/episode-cache.js";
 import { createMangaSourceResolver } from "./core/manga-cache.js";
 import { createReviewLexiconResolver } from "./core/review-lexicon-cache.js";
+import { createReviewAiService } from "./core/review-ai-cache.js";
 import { createGithubRecordsService } from "./core/github-records.js";
 import { toErrorMessage } from "./core/network.js";
 import { AnimeIndexService } from "./index/index-service.js";
@@ -36,6 +37,7 @@ async function bootstrap({ siteMode }) {
   const episodeCountResolver = createEpisodeCountResolver();
   const mangaSourceResolver = createMangaSourceResolver();
   const reviewLexiconResolver = createReviewLexiconResolver();
+  const reviewAiService = createReviewAiService();
   const githubRecords = createGithubRecordsService({ settingsStore });
   const initialSettings = settingsStore.get();
   const indexService = new AnimeIndexService({
@@ -71,6 +73,7 @@ async function bootstrap({ siteMode }) {
     episodeCountResolver,
     mangaSourceResolver,
     reviewLexiconResolver,
+    reviewAiService,
     githubRecords,
     siteMode,
     onOpen: () => {

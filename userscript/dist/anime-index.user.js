@@ -2,7 +2,7 @@
 // @name         Bangumi Scout - 番剧识别助手
 // @name:zh-CN   Bangumi Scout - 番剧识别助手
 // @namespace    local.anime-index-userscript
-// @version      0.7.0
+// @version      0.8.0
 // @description  使用本地番剧索引、正则候选、模糊搜索与 DeepSeek 辅助识别当前番剧
 // @author       local
 // @match        *://*/*
@@ -952,276 +952,313 @@ query ($id: Int, $idMal: Int) {
     return lines.join("\n");
   }
 
-  // src/core/settings.js
-  var SETTINGS_KEY = "bangumi-scout.settings.v1";
-  var INDEX_SOURCES = Object.freeze({
-    BANGUMI_DATA: "bangumi-data",
-    CUSTOM: "custom"
-  });
-  var UPDATE_FREQUENCIES = Object.freeze({
-    STARTUP: "startup",
-    DAILY: "daily",
-    WEEKLY: "weekly",
-    MANUAL: "manual"
-  });
-  var DEFAULT_SETTINGS = Object.freeze({
-    index: {
-      enabled: true,
-      source: INDEX_SOURCES.BANGUMI_DATA,
-      customIndexUrl: "",
-      updateFrequency: UPDATE_FREQUENCIES.DAILY
-    },
-    matching: {
-      fuzzyThreshold: 0.42,
-      useRegexCandidates: true,
-      autoAiThreshold: 0.62
-    },
-    ai: {
-      enabled: false,
-      autoFallback: false,
-      apiKey: "",
-      baseUrl: "https://api.deepseek.com",
-      model: "deepseek-chat",
-      maxContextChars: 6e3
-    },
-    github: {
-      enabled: false,
-      repositoryUrl: "",
-      token: "",
-      branch: "main",
-      lastSyncedAt: ""
-    },
-    mangaPrompt: {
-      ...DEFAULT_MANGA_PROMPT_CONFIG
-    },
-    ui: {
-      launcherVisible: true,
-      panelWidth: 420,
-      panelHeight: 680
-    }
-  });
-  function clone(value) {
-    return JSON.parse(JSON.stringify(value));
+  // src/core/network.js
+  function gmRequest(details) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        ...details,
+        onload(response) {
+          resolve(response);
+        },
+        onerror(error) {
+          const requestError = new Error(
+            error?.error ?? "Network request failed"
+          );
+          requestError.status = 0;
+          reject(requestError);
+        },
+        ontimeout() {
+          const timeoutError = new Error("Network request timed out");
+          timeoutError.status = 0;
+          reject(timeoutError);
+        }
+      });
+    });
   }
-  function mergeSettings(base, incoming) {
-    const result = clone(base);
-    if (!incoming || typeof incoming !== "object") {
-      return result;
-    }
-    for (const section of Object.keys(result)) {
-      if (incoming[section] && typeof incoming[section] === "object" && !Array.isArray(incoming[section])) {
-        Object.assign(result[section], incoming[section]);
+  var RETRYABLE_STATUS_CODES = /* @__PURE__ */ new Set([
+    408,
+    425,
+    429,
+    500,
+    502,
+    503,
+    504
+  ]);
+  var IDEMPOTENT_METHODS = /* @__PURE__ */ new Set(["GET", "HEAD"]);
+  var DEFAULT_MAX_ATTEMPTS = 3;
+  var DEFAULT_RETRY_BASE_DELAY_MS = 600;
+  var DEFAULT_RETRY_MAX_DELAY_MS = 6e3;
+  function responseSnippet(text, maxLength = 280) {
+    const normalized = String(text ?? "").replace(/\s+/gu, " ").trim();
+    return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized;
+  }
+  function parseResponseHeaders(value) {
+    const headers = /* @__PURE__ */ new Map();
+    for (const line of String(value ?? "").split(/\r?\n/u)) {
+      const separator = line.indexOf(":");
+      if (separator <= 0) {
+        continue;
       }
+      headers.set(
+        line.slice(0, separator).trim().toLocaleLowerCase(),
+        line.slice(separator + 1).trim()
+      );
     }
-    return sanitizeSettings(result);
+    return headers;
   }
-  function sanitizeSettings(input) {
-    const settings = mergeRawDefaults(input);
-    settings.index.enabled = Boolean(settings.index.enabled);
-    settings.index.source = Object.values(INDEX_SOURCES).includes(
-      settings.index.source
-    ) ? settings.index.source : INDEX_SOURCES.BANGUMI_DATA;
-    settings.index.customIndexUrl = String(
-      settings.index.customIndexUrl ?? ""
-    ).trim();
-    settings.index.updateFrequency = Object.values(UPDATE_FREQUENCIES).includes(
-      settings.index.updateFrequency
-    ) ? settings.index.updateFrequency : UPDATE_FREQUENCIES.DAILY;
-    settings.matching.fuzzyThreshold = clampNumber(
-      settings.matching.fuzzyThreshold,
-      0.15,
-      0.8,
-      0.42
-    );
-    settings.matching.useRegexCandidates = Boolean(
-      settings.matching.useRegexCandidates
-    );
-    settings.matching.autoAiThreshold = clampNumber(
-      settings.matching.autoAiThreshold,
-      0.3,
-      0.95,
-      0.62
-    );
-    settings.ai.enabled = Boolean(settings.ai.enabled);
-    settings.ai.autoFallback = Boolean(settings.ai.autoFallback);
-    settings.ai.apiKey = String(settings.ai.apiKey ?? "").trim();
-    settings.ai.baseUrl = String(settings.ai.baseUrl ?? "").trim() || "https://api.deepseek.com";
-    settings.ai.model = String(settings.ai.model ?? "").trim() || "deepseek-chat";
-    settings.ai.maxContextChars = Math.round(
-      clampNumber(settings.ai.maxContextChars, 1e3, 16e3, 6e3)
-    );
-    settings.github.enabled = Boolean(settings.github.enabled);
-    settings.github.repositoryUrl = String(
-      settings.github.repositoryUrl ?? ""
-    ).trim();
-    settings.github.token = String(settings.github.token ?? "").trim();
-    settings.github.branch = String(settings.github.branch ?? "").trim() || "main";
-    settings.github.lastSyncedAt = String(
-      settings.github.lastSyncedAt ?? ""
-    ).trim();
-    settings.mangaPrompt = normalizeMangaPromptConfig(settings.mangaPrompt);
-    settings.ui.launcherVisible = Boolean(settings.ui.launcherVisible);
-    settings.ui.panelWidth = Math.round(
-      clampNumber(settings.ui.panelWidth, 340, 1100, 420)
-    );
-    settings.ui.panelHeight = Math.round(
-      clampNumber(settings.ui.panelHeight, 420, 1e3, 680)
-    );
-    return settings;
-  }
-  function mergeRawDefaults(input) {
-    const result = clone(DEFAULT_SETTINGS);
-    if (!input || typeof input !== "object") {
-      return result;
+  function retryAfterMs(responseHeaders, maxDelayMs) {
+    const raw = responseHeaders instanceof Headers ? responseHeaders.get("retry-after") : parseResponseHeaders(responseHeaders).get("retry-after");
+    if (!raw) {
+      return null;
     }
-    for (const section of Object.keys(result)) {
-      if (input[section] && typeof input[section] === "object") {
-        Object.assign(result[section], input[section]);
-      }
-    }
-    return result;
+    const seconds = Number(raw);
+    const delay = Number.isFinite(seconds) ? seconds * 1e3 : Date.parse(raw) - Date.now();
+    return Number.isFinite(delay) && delay > 0 ? Math.min(delay, maxDelayMs) : null;
   }
-  function clampNumber(value, min, max, fallback) {
+  function httpError(response, url, body) {
+    const host = new URL(url).host;
+    const detail = responseSnippet(body);
+    const error = new Error(
+      `HTTP ${response.status} while requesting ${host}${detail ? `: ${detail}` : ""}`
+    );
+    error.name = "HttpError";
+    error.status = response.status;
+    error.body = String(body ?? "");
+    error.url = url;
+    error.responseHeaders = response.responseHeaders ?? "";
+    error.retryAfterMs = retryAfterMs(
+      response.headers ?? response.responseHeaders,
+      DEFAULT_RETRY_MAX_DELAY_MS
+    );
+    return error;
+  }
+  function isRetryableError(error) {
+    if (!error) {
+      return false;
+    }
+    if (error.status === 0 || RETRYABLE_STATUS_CODES.has(Number(error.status))) {
+      return true;
+    }
+    return Number(error.status) === 403 && (Number(error.retryAfterMs) > 0 || /rate limit|secondary rate|abuse detection/iu.test(
+      String(error.body ?? error.message ?? "")
+    ));
+  }
+  function positiveInteger(value, fallback) {
     const number = Number(value);
-    if (!Number.isFinite(number)) {
-      return fallback;
-    }
-    return Math.min(max, Math.max(min, number));
+    return Number.isInteger(number) && number > 0 ? number : fallback;
   }
-  function rawGet(key, fallback) {
-    if (typeof GM_getValue === "function") {
-      return GM_getValue(key, fallback);
-    }
-    try {
-      return localStorage.getItem(key) ?? fallback;
-    } catch {
-      return fallback;
-    }
+  function nonNegativeNumber(value, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? number : fallback;
   }
-  function rawSet(key, value) {
-    if (typeof GM_setValue === "function") {
-      GM_setValue(key, value);
-      return;
-    }
-    try {
-      localStorage.setItem(key, value);
-    } catch {
-    }
-  }
-  function loadSettings() {
-    const stored = rawGet(SETTINGS_KEY, "");
-    if (!stored) {
-      return clone(DEFAULT_SETTINGS);
-    }
-    try {
-      const parsed = typeof stored === "string" ? JSON.parse(stored) : stored;
-      return mergeSettings(DEFAULT_SETTINGS, parsed);
-    } catch {
-      return clone(DEFAULT_SETTINGS);
-    }
-  }
-  function createSettingsStore() {
-    let value = loadSettings();
-    const listeners = /* @__PURE__ */ new Set();
-    function notify() {
-      for (const listener of listeners) {
-        listener(clone(value));
+  async function requestTextOnce(url, details, options = {}) {
+    const fetchImpl = options.fetchImpl ?? fetch;
+    if (typeof GM_xmlhttpRequest === "function" && !options.fetchImpl) {
+      const response = await gmRequest(details);
+      if (response.status < 200 || response.status >= 300) {
+        throw httpError(response, url, response.responseText);
       }
+      return response.responseText;
     }
-    return {
-      get() {
-        return clone(value);
-      },
-      update(patch) {
-        value = mergeSettings(value, patch);
-        rawSet(SETTINGS_KEY, JSON.stringify(value));
-        notify();
-        return clone(value);
-      },
-      reset() {
-        value = clone(DEFAULT_SETTINGS);
-        rawSet(SETTINGS_KEY, JSON.stringify(value));
-        notify();
-        return clone(value);
-      },
-      subscribe(listener) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), details.timeout);
+    try {
+      const response = await fetchImpl(url, {
+        method: details.method,
+        headers: details.headers,
+        body: options.body,
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        const body = await response.text();
+        throw httpError(response, url, body);
       }
+      return response.text();
+    } catch (error) {
+      if (error?.name === "AbortError" || error?.name === "TimeoutError") {
+        const timeoutError = new Error("Network request timed out");
+        timeoutError.status = 0;
+        throw timeoutError;
+      }
+      if (Number.isFinite(Number(error?.status))) {
+        throw error;
+      }
+      const networkError = new Error(error?.message || "Network request failed");
+      networkError.status = 0;
+      throw networkError;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function requestText(url, options = {}) {
+    const method = String(options.method ?? "GET").toUpperCase();
+    const details = {
+      method,
+      url,
+      headers: options.headers ?? {},
+      timeout: options.timeout ?? 2e4
     };
+    if (options.body !== void 0) {
+      details.data = options.body;
+    }
+    const canRetry = IDEMPOTENT_METHODS.has(method) || options.retryUnsafe;
+    const maxAttempts = canRetry ? positiveInteger(options.maxAttempts, DEFAULT_MAX_ATTEMPTS) : 1;
+    const retryBaseDelayMs = nonNegativeNumber(
+      options.retryBaseDelayMs,
+      DEFAULT_RETRY_BASE_DELAY_MS
+    );
+    const retryMaxDelayMs = nonNegativeNumber(
+      options.retryMaxDelayMs,
+      DEFAULT_RETRY_MAX_DELAY_MS
+    );
+    const sleep = options.sleepImpl ?? ((delay) => new Promise((resolve) => setTimeout(resolve, delay)));
+    let lastError = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        return await requestTextOnce(url, details, options);
+      } catch (error) {
+        lastError = error;
+        if (attempt >= maxAttempts || !isRetryableError(error)) {
+          break;
+        }
+        const exponentialDelay = Math.min(
+          retryMaxDelayMs,
+          retryBaseDelayMs * 2 ** (attempt - 1)
+        );
+        const delayMs = Number(error.retryAfterMs) > 0 ? Math.min(Number(error.retryAfterMs), retryMaxDelayMs) : exponentialDelay;
+        try {
+          options.onRetry?.({
+            attempt,
+            nextAttempt: attempt + 1,
+            maxAttempts,
+            delayMs,
+            status: Number(error.status) || 0,
+            method,
+            url
+          });
+        } catch {
+        }
+        await sleep(delayMs);
+      }
+    }
+    throw lastError;
+  }
+  async function requestJson(url, options = {}) {
+    const text = await requestText(url, options);
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error("Response was not valid JSON");
+    }
+  }
+  function toErrorMessage(error) {
+    if (error instanceof Error && error.message) {
+      return error.message;
+    }
+    return String(error ?? "未知错误");
   }
 
-  // src/core/site-allowlist.js
-  var ENABLED_SITE_DOMAINS = Object.freeze([
-    "bilibili.com",
-    "bilibili.tv",
-    "bangumi.tv",
-    "bgm.tv",
-    "acfun.cn",
-    "iqiyi.com",
-    "iq.com",
-    "v.qq.com",
-    "youku.com",
-    "mgtv.com",
-    "tv.sohu.com",
-    "pptv.com",
-    "1905.com",
-    "le.com",
-    "douban.com",
-    "imdb.com",
-    "themoviedb.org",
-    "thetvdb.com",
-    "myanimelist.net",
-    "anilist.co",
-    "anidb.net",
-    "annict.com",
-    "filmarks.com",
-    "kitsu.app",
-    "shikimori.one",
-    "simkl.com",
-    "trakt.tv",
-    "crunchyroll.com",
-    "netflix.com",
-    "primevideo.com",
-    "disneyplus.com",
-    "hulu.com",
-    "hulu.jp",
-    "max.com",
-    "hbomax.com",
-    "tv.apple.com",
-    "viki.com",
-    "wetv.vip",
-    "viu.com",
-    "ani.gamer.com.tw",
-    "nicovideo.jp",
-    "abema.tv",
-    "unext.jp",
-    "animestore.docomo.ne.jp"
-  ]);
-  var SITE_MODES = Object.freeze({
-    FLOATING: "floating",
-    PASSIVE: "passive"
-  });
-  function normalizedHostname(value) {
-    return String(value ?? "").trim().toLocaleLowerCase().replace(/\.$/u, "");
+  // src/recognizers/deepseek.js
+  function completionEndpoint(baseUrl) {
+    const trimmed = String(baseUrl ?? "").trim().replace(/\/+$/u, "");
+    if (/\/chat\/completions$/u.test(trimmed)) {
+      return trimmed;
+    }
+    return `${trimmed}/chat/completions`;
   }
-  function isEnabledSite(input) {
-    let url;
+  function stripCodeFence(value) {
+    return String(value ?? "").trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
+  }
+  function parseModelJson(content) {
+    const text = stripCodeFence(content);
     try {
-      url = input instanceof URL ? input : new URL(String(input ?? ""));
+      return JSON.parse(text);
     } catch {
-      return false;
+      const start = text.indexOf("{");
+      const end = text.lastIndexOf("}");
+      if (start >= 0 && end > start) {
+        return JSON.parse(text.slice(start, end + 1));
+      }
+      throw new Error("DeepSeek 未返回可解析的 JSON");
     }
-    if (!["http:", "https:"].includes(url.protocol)) {
-      return false;
-    }
-    const hostname = normalizedHostname(url.hostname);
-    return ENABLED_SITE_DOMAINS.some(
-      (domain) => hostname === domain || hostname.endsWith(`.${domain}`)
-    );
   }
-  function siteModeForUrl(input) {
-    return isEnabledSite(input) ? SITE_MODES.FLOATING : SITE_MODES.PASSIVE;
+  async function requestDeepSeekJson(settings, options = {}) {
+    if (options.requireRecognitionEnabled && !settings?.ai?.enabled) {
+      throw new Error("AI 识别尚未启用");
+    }
+    const apiKey = String(settings?.ai?.apiKey ?? "").trim();
+    if (!apiKey) {
+      throw new Error("请先在设置中填写 DeepSeek API Key");
+    }
+    const baseUrl = String(settings?.ai?.baseUrl ?? "").trim() || "https://api.deepseek.com";
+    const model = String(settings?.ai?.model ?? "").trim() || "deepseek-chat";
+    const requestJsonImpl = options.requestJsonImpl ?? requestJson;
+    const response = await requestJsonImpl(completionEndpoint(baseUrl), {
+      method: "POST",
+      timeout: Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 3e4,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model,
+        temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0,
+        max_tokens: Number.isFinite(Number(options.maxTokens)) ? Number(options.maxTokens) : 400,
+        messages: Array.isArray(options.messages) ? options.messages : []
+      })
+    });
+    const content = response?.choices?.[0]?.message?.content;
+    if (!content) {
+      throw new Error("DeepSeek 返回内容为空");
+    }
+    return parseModelJson(content);
+  }
+  async function inferAnimeWithDeepSeek(settings, pageContext) {
+    const maxChars = settings.ai.maxContextChars;
+    const promptPayload = {
+      url: pageContext.url,
+      pageTitle: pageContext.documentTitle,
+      openGraphTitle: pageContext.openGraphTitle,
+      headings: pageContext.headings.slice(0, 4),
+      structuredDataTitles: pageContext.jsonLdTitles.slice(0, 6),
+      breadcrumb: pageContext.breadcrumb,
+      synopsis: pageContext.summary,
+      comments: pageContext.comments.slice(0, 24),
+      regexMentions: pageContext.titleMentions.slice(0, 12),
+      bilibiliMetadata: pageContext.bilibiliMetadata ? {
+        title: pageContext.bilibiliMetadata.title,
+        names: pageContext.bilibiliMetadata.names,
+        synopsis: pageContext.bilibiliMetadata.summary,
+        rating: pageContext.bilibiliMetadata.rating
+      } : null,
+      pageExcerpt: pageContext.excerpt.slice(0, maxChars)
+    };
+    const parsed = await requestDeepSeekJson(settings, {
+      requireRecognitionEnabled: true,
+      temperature: 0,
+      maxTokens: 400,
+      timeout: 3e4,
+      messages: [
+        {
+          role: "system",
+          content: "你是番剧识别器。根据网页上下文判断页面正在介绍、播放或讨论的具体动画系列。页面标题、结构化数据、作品简介比评论更可靠；评论可用于补充别名和线索，但评论里也可能提到其他作品。不要把集数、播放平台、清晰度、文章标题或评论者的泛称误认为作品名。只输出 JSON。"
+        },
+        {
+          role: "user",
+          content: `${JSON.stringify(promptPayload)}
+
+输出格式：{"title":"作品主标题或null","alternateTitles":["别名"],"confidence":0到1,"reason":"简短依据"}。无法确定时 title 为 null。`
+        }
+      ]
+    });
+    const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+    const alternateTitles = Array.isArray(parsed.alternateTitles) ? parsed.alternateTitles.filter((item) => typeof item === "string") : [];
+    return {
+      title: title || null,
+      alternateTitles,
+      confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0)),
+      reason: String(parsed.reason ?? "")
+    };
   }
 
   // src/core/watching.js
@@ -1597,6 +1634,871 @@ query ($id: Int, $idMal: Int) {
     return sameRating && sameReview && sameEpisode;
   }
 
+  // src/core/review-ai.js
+  var REVIEW_AI_MODES = Object.freeze({
+    SUGGEST: "suggest",
+    POLISH: "polish"
+  });
+  var REVIEW_AI_STYLES = Object.freeze({
+    NATURAL: "natural",
+    CONCISE: "concise",
+    LITERARY: "literary",
+    CRITICAL: "critical"
+  });
+  var REVIEW_AI_LENGTHS = Object.freeze({
+    SHORT: "short",
+    MEDIUM: "medium",
+    LONG: "long"
+  });
+  var REVIEW_AI_STYLE_OPTIONS = Object.freeze([
+    Object.freeze({
+      id: REVIEW_AI_STYLES.NATURAL,
+      label: "自然口语",
+      guidance: "语气自然口语，像真实观众看完随手记下的短评，不端着、不客套"
+    }),
+    Object.freeze({
+      id: REVIEW_AI_STYLES.CONCISE,
+      label: "简短直白",
+      guidance: "表达直白利落，少形容词、直奔核心感受"
+    }),
+    Object.freeze({
+      id: REVIEW_AI_STYLES.LITERARY,
+      label: "细腻书面",
+      guidance: "用词偏细腻书面、有一点情绪余韵，但保持克制不矫情"
+    }),
+    Object.freeze({
+      id: REVIEW_AI_STYLES.CRITICAL,
+      label: "理性锐评",
+      guidance: "偏重叙事、演出或节奏判断，观点明确克制，不情绪化吹捧"
+    })
+  ]);
+  var REVIEW_AI_LENGTH_OPTIONS = Object.freeze([
+    Object.freeze({
+      id: REVIEW_AI_LENGTHS.SHORT,
+      label: "短句精简（约 15–40 字）",
+      shortLabel: "短句精简",
+      guidance: "严格控制字数，每条约 15–40 个汉字，一句话点透即可，不要写成多句段落",
+      polishGuidance: "严格保持简短，尽量贴近或短于原句字数（优先约 15–50 字），不要扩写成小作文"
+    }),
+    Object.freeze({
+      id: REVIEW_AI_LENGTHS.MEDIUM,
+      label: "适中短评（约 40–80 字）",
+      shortLabel: "适中短评",
+      guidance: "每条控制在约 40–80 个汉字，1–2 句话说清印象，不要啰嗦铺垫",
+      polishGuidance: "保持紧凑短评篇幅（约 40–80 字），理顺衔接即可，不要大幅拉长"
+    }),
+    Object.freeze({
+      id: REVIEW_AI_LENGTHS.LONG,
+      label: "稍作展开（约 80–130 字）",
+      shortLabel: "稍作展开",
+      guidance: "每条控制在约 80–130 个汉字，2–3 句话兼顾亮点与保留点，避免空话",
+      polishGuidance: "可在忠实原意前提下顺滑补足过渡，整体控制在约 80–130 字，避免空洞堆砌"
+    })
+  ]);
+  var POLISH_QUICK_TWEAKS = Object.freeze([
+    "更简短",
+    "更口语",
+    "更有文采",
+    "更客观"
+  ]);
+  var AI_REVIEW_PLACEHOLDERS = Object.freeze([
+    "{title}",
+    "{season}",
+    "{aliases}",
+    "{progress}",
+    "{rating}",
+    "{summary}",
+    "{characters}",
+    "{actors}",
+    "{staff}",
+    "{tags}",
+    "{comments}",
+    "{draft}",
+    "{tweak}",
+    "{style}",
+    "{length}",
+    "{count}",
+    "{requirements}",
+    "{extraInstruction}"
+  ]);
+  var DEFAULT_AI_REVIEW_SYSTEM_PROMPT = "你是克制的个人番剧短评助手。请用简短、自然、具体的中文协助用户起草或润色番剧短评。字数务必精简、不要啰嗦，也不要擅自扩写成小作文；少用“神作/天花板/视觉盛宴/扣人心弦/不容错过”等空洞套话，不使用 Markdown、序号或表情符号。涉及角色、声优或制作人员时须严格以提供的资料为准，未提供的不要编造。只输出合法 JSON。";
+  var DEFAULT_AI_REVIEW_CONFIG = Object.freeze({
+    enabled: true,
+    autoSummarize: false,
+    autoGenerateOnOpen: true,
+    showSummary: true,
+    style: REVIEW_AI_STYLES.NATURAL,
+    length: REVIEW_AI_LENGTHS.SHORT,
+    suggestionCount: 3,
+    includeLexicon: true,
+    includePageComments: true,
+    avoidSpoilers: true,
+    extraInstruction: "",
+    systemPrompt: "",
+    suggestTemplate: "",
+    polishTemplate: ""
+  });
+  var SUGGEST_JSON_CONTRACT = '仅输出合法 JSON，格式：{"summary":"一句话看点总结（不超过35字，无需总结时留空字符串）","suggestions":[{"angle":"2到6字角度标签","text":"简短评价正文"}]}';
+  var POLISH_JSON_CONTRACT = '仅输出合法 JSON，格式：{"revisions":[{"label":"2到6字版本标签","text":"润色后的短评正文","note":"不超过14字的改动说明"}]}';
+  function normalizePromptText2(value, maxLength) {
+    const normalized = String(value ?? "").replace(/\r\n?/gu, "\n").trim();
+    if (!normalized) {
+      return "";
+    }
+    const chars = [...normalized];
+    return chars.length > maxLength ? chars.slice(0, maxLength).join("").trim() : normalized;
+  }
+  function cleanSingleLine(value, maxLength = 120) {
+    const normalized = String(value ?? "").replace(/\s+/gu, " ").trim();
+    if (!normalized) {
+      return "";
+    }
+    const chars = [...normalized];
+    return chars.length > maxLength ? `${chars.slice(0, maxLength).join("").trim()}…` : normalized;
+  }
+  function clampSuggestionCount(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+      return DEFAULT_AI_REVIEW_CONFIG.suggestionCount;
+    }
+    return Math.min(5, Math.max(2, Math.round(number)));
+  }
+  function normalizeAiReviewConfig(value) {
+    const input = value && typeof value === "object" ? value : {};
+    const boolOrDefault = (key) => input[key] === void 0 ? DEFAULT_AI_REVIEW_CONFIG[key] : Boolean(input[key]);
+    const style = Object.values(REVIEW_AI_STYLES).includes(input.style) ? input.style : DEFAULT_AI_REVIEW_CONFIG.style;
+    const length = Object.values(REVIEW_AI_LENGTHS).includes(input.length) ? input.length : DEFAULT_AI_REVIEW_CONFIG.length;
+    return {
+      enabled: boolOrDefault("enabled"),
+      autoSummarize: boolOrDefault("autoSummarize"),
+      autoGenerateOnOpen: boolOrDefault("autoGenerateOnOpen"),
+      showSummary: boolOrDefault("showSummary"),
+      style,
+      length,
+      suggestionCount: clampSuggestionCount(input.suggestionCount),
+      includeLexicon: boolOrDefault("includeLexicon"),
+      includePageComments: boolOrDefault("includePageComments"),
+      avoidSpoilers: boolOrDefault("avoidSpoilers"),
+      extraInstruction: normalizePromptText2(input.extraInstruction, 400),
+      systemPrompt: normalizePromptText2(input.systemPrompt, 1600),
+      suggestTemplate: normalizePromptText2(input.suggestTemplate, 2e3),
+      polishTemplate: normalizePromptText2(input.polishTemplate, 2e3)
+    };
+  }
+  function getStyleOption(styleId) {
+    return REVIEW_AI_STYLE_OPTIONS.find((option2) => option2.id === styleId) ?? REVIEW_AI_STYLE_OPTIONS[0];
+  }
+  function getLengthOption(lengthId) {
+    return REVIEW_AI_LENGTH_OPTIONS.find((option2) => option2.id === lengthId) ?? REVIEW_AI_LENGTH_OPTIONS[0];
+  }
+  function hasAiReviewApiKey(settings) {
+    return Boolean(String(settings?.ai?.apiKey ?? "").trim());
+  }
+  function isAiReviewReady(settings) {
+    return Boolean(settings?.aiReview?.enabled && hasAiReviewApiKey(settings));
+  }
+  function uniqueTexts(values, limit, maxLength = 40) {
+    const seen = /* @__PURE__ */ new Set();
+    const output = [];
+    for (const raw of Array.isArray(values) ? values : []) {
+      const text = cleanSingleLine(raw, maxLength);
+      if (!text) {
+        continue;
+      }
+      const key = text.toLocaleLowerCase();
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      output.push(text);
+      if (output.length >= limit) {
+        break;
+      }
+    }
+    return output;
+  }
+  function formatReviewProgressLabel({
+    mode = WATCH_MODES.ARCHIVED,
+    watchedEpisode = null,
+    totalEpisodes = null
+  } = {}) {
+    const ep = Number.isInteger(watchedEpisode) && watchedEpisode >= 0 ? watchedEpisode : null;
+    const total = Number.isInteger(totalEpisodes) && totalEpisodes > 0 ? totalEpisodes : null;
+    if (mode === WATCH_MODES.WATCHING) {
+      if (ep === 0) {
+        return "待看（第 0 集，尚未开播或未开始看）";
+      }
+      if (ep !== null) {
+        return total !== null ? `正在追（已看到第 ${ep} / ${total} 集）` : `正在追（已看到第 ${ep} 集）`;
+      }
+      return "正在追";
+    }
+    return total !== null ? `已看完（共 ${total} 集）` : "已看完";
+  }
+  function buildReviewAiContextSnapshot(item, options = {}) {
+    const title = cleanSingleLine(
+      options.displayTitle || item?.titleZh || item?.title || "",
+      100
+    );
+    const season = cleanSingleLine(options.season || "", 32);
+    const aliases = uniqueTexts(
+      [
+        item?.title,
+        item?.titleZh,
+        ...Array.isArray(item?.aliases) ? item.aliases : [],
+        ...Array.isArray(options.extraTitles) ? options.extraTitles : []
+      ].filter((entry) => cleanSingleLine(entry, 100) !== title),
+      4,
+      60
+    );
+    const mode = options.mode === WATCH_MODES.WATCHING ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED;
+    const watchedEpisode = Number.isInteger(options.watchedEpisode) && options.watchedEpisode >= 0 ? options.watchedEpisode : null;
+    const totalEpisodes = Number.isInteger(options.totalEpisodes) && options.totalEpisodes > 0 ? options.totalEpisodes : null;
+    const rating = hasNumericRating({ rating: options.rating }) ? Number(options.rating) : null;
+    const lexicon = options.lexicon && typeof options.lexicon === "object" ? options.lexicon : null;
+    const summary = cleanSingleLine(
+      options.summary || lexicon?.summary || "",
+      320
+    );
+    const characters = uniqueTexts(
+      (lexicon?.characters ?? []).map((entry) => entry?.text ?? entry),
+      8,
+      30
+    );
+    const actors = uniqueTexts(
+      (lexicon?.actors ?? []).map((entry) => entry?.text ?? entry),
+      6,
+      30
+    );
+    const staff = uniqueTexts(
+      (lexicon?.staff ?? []).map((entry) => {
+        const name = cleanSingleLine(entry?.text ?? entry, 26);
+        const role = cleanSingleLine(entry?.role ?? "", 18);
+        return name && role ? `${role}:${name}` : name;
+      }),
+      6,
+      46
+    );
+    const tags = uniqueTexts(
+      (lexicon?.tags ?? []).map((entry) => entry?.text ?? entry),
+      10,
+      24
+    );
+    const comments = uniqueTexts(options.comments, 10, 120);
+    return {
+      title,
+      season,
+      aliases,
+      mode,
+      watchedEpisode,
+      totalEpisodes,
+      progressLabel: formatReviewProgressLabel({
+        mode,
+        watchedEpisode,
+        totalEpisodes
+      }),
+      rating,
+      ratingLabel: rating !== null ? `${rating} / 10` : "暂未评分",
+      summary,
+      characters,
+      actors,
+      staff,
+      tags,
+      comments
+    };
+  }
+  function renderTemplate(template, tokens) {
+    return String(template ?? "").replace(
+      /\{([a-zA-Z]+)\}/gu,
+      (match, key) => Object.prototype.hasOwnProperty.call(tokens, key) ? tokens[key] : match
+    ).replace(/\n{3,}/gu, "\n\n").trim();
+  }
+  function buildContextLines(snapshot, config) {
+    const lines = [];
+    const titleLine = snapshot.season ? `${snapshot.title || "未命名作品"}（${snapshot.season}）` : snapshot.title || "未命名作品";
+    lines.push(`作品：${titleLine}`);
+    if (snapshot.aliases.length > 0) {
+      lines.push(`别名：${snapshot.aliases.join(" / ")}`);
+    }
+    lines.push(`进度：${snapshot.progressLabel}`);
+    lines.push(`我的评分：${snapshot.ratingLabel}`);
+    if (config.includeLexicon) {
+      if (snapshot.summary) {
+        lines.push(`简介：${snapshot.summary}`);
+      }
+      if (snapshot.characters.length > 0) {
+        lines.push(`主要角色：${snapshot.characters.join("、")}`);
+      }
+      if (snapshot.actors.length > 0) {
+        lines.push(`声优：${snapshot.actors.join("、")}`);
+      }
+      if (snapshot.staff.length > 0) {
+        lines.push(`核心制作：${snapshot.staff.join("、")}`);
+      }
+      if (snapshot.tags.length > 0) {
+        lines.push(`标签：${snapshot.tags.join("、")}`);
+      }
+    } else if (snapshot.summary) {
+      lines.push(`简介：${snapshot.summary}`);
+    }
+    if (config.includePageComments && snapshot.comments.length > 0) {
+      lines.push(
+        `页面短评氛围参考（仅供把握讨论点，勿照搬）：
+${snapshot.comments.map((comment) => `- ${comment}`).join("\n")}`
+      );
+    }
+    return lines;
+  }
+  function buildTemplateTokens(snapshot, config, extra = {}) {
+    const styleOption = getStyleOption(config.style);
+    const lengthOption = getLengthOption(config.length);
+    return {
+      title: snapshot.title,
+      season: snapshot.season,
+      aliases: snapshot.aliases.join(" / "),
+      progress: snapshot.progressLabel,
+      rating: snapshot.ratingLabel,
+      summary: snapshot.summary,
+      characters: config.includeLexicon ? snapshot.characters.join("、") : "",
+      actors: config.includeLexicon ? snapshot.actors.join("、") : "",
+      staff: config.includeLexicon ? snapshot.staff.join("、") : "",
+      tags: config.includeLexicon ? snapshot.tags.join("、") : "",
+      comments: config.includePageComments && snapshot.comments.length > 0 ? snapshot.comments.join("；") : "",
+      draft: String(extra.draft ?? ""),
+      tweak: String(extra.tweak ?? ""),
+      style: `${styleOption.label}（${styleOption.guidance}）`,
+      length: `${lengthOption.label}（${extra.forPolish ? lengthOption.polishGuidance : lengthOption.guidance}）`,
+      count: String(config.suggestionCount),
+      requirements: String(extra.requirements ?? ""),
+      extraInstruction: config.extraInstruction
+    };
+  }
+  function ratingToneRule(rating, mode) {
+    if (mode === WATCH_MODES.WATCHING && rating === null) {
+      return "尚未评分且未看完，候选短评请偏向阶段性观感、初印象或观望期待，不要假装已经看完结局。";
+    }
+    if (rating === null) {
+      return "尚未评分，候选短评请覆盖不同角度（例如整体印象、制作/角色亮点、克制的保留意见），方便我按真实感受选用。";
+    }
+    if (rating >= 8.5) {
+      return `评分偏高（${rating}/10），语气整体肯定但保持具体、克制，避免浮夸吹捧。`;
+    }
+    if (rating >= 6.5) {
+      return `评分中上（${rating}/10），突出喜欢的点，也可以顺带保留一点小遗憾或挑人之处。`;
+    }
+    if (rating >= 4.5) {
+      return `评分中等偏保守（${rating}/10），客观平衡地写清亮点与不足。`;
+    }
+    return `评分偏低（${rating}/10），克制、直接地说出劝退点或不及预期之处，避免人身攻击。`;
+  }
+  function buildSuggestPrompt(settings, contextSnapshot) {
+    const config = normalizeAiReviewConfig(settings?.aiReview);
+    const styleOption = getStyleOption(config.style);
+    const lengthOption = getLengthOption(config.length);
+    const requirements = [
+      config.showSummary ? "先用 summary 给出 1 句不超过 35 字的极简看点/印象总结。" : 'summary 字段请直接返回空字符串 ""。',
+      `给出 ${config.suggestionCount} 条彼此角度不同的候选短评，适合直接填入个人番剧记录。`,
+      `字数要求：${lengthOption.guidance}。宁短勿长，绝不凑字数。`,
+      `表达风格：${styleOption.label}，${styleOption.guidance}。`,
+      ratingToneRule(contextSnapshot.rating, contextSnapshot.mode),
+      config.avoidSpoilers ? contextSnapshot.mode === WATCH_MODES.WATCHING ? "严格防剧透：绝对不要提及当前观看进度之后的剧情、反转或结局。" : "尽量避免剧透核心反转与结局细节。" : "",
+      config.extraInstruction ? `补充偏好：${config.extraInstruction}` : ""
+    ].filter(Boolean);
+    const numberedRequirements = requirements.map((line, index) => `${index + 1}. ${line}`).join("\n");
+    const system = config.systemPrompt || DEFAULT_AI_REVIEW_SYSTEM_PROMPT;
+    const user = config.suggestTemplate ? `${renderTemplate(
+      config.suggestTemplate,
+      buildTemplateTokens(contextSnapshot, config, {
+        requirements: numberedRequirements
+      })
+    )}
+
+${SUGGEST_JSON_CONTRACT}` : `${buildContextLines(contextSnapshot, config).join("\n")}
+
+请帮我生成初始化参考短评：
+${numberedRequirements}
+
+${SUGGEST_JSON_CONTRACT}`;
+    return { system, user };
+  }
+  function buildPolishPrompt(settings, contextSnapshot, options = {}) {
+    const draft = normalizePromptText2(options.draft, 2e3);
+    if (!draft) {
+      throw new Error("请先输入一点评价内容再润色");
+    }
+    const tweak = normalizePromptText2(options.tweak, 200);
+    const config = normalizeAiReviewConfig(settings?.aiReview);
+    const styleOption = getStyleOption(config.style);
+    const lengthOption = getLengthOption(config.length);
+    const wantsExpand = config.length === REVIEW_AI_LENGTHS.LONG || /展开|丰富|详细|扩写|多写/u.test(tweak);
+    const variantRule = wantsExpand ? "给出 2 个润色版本：第 1 个标签为「贴近原意」（只修顺语病与停顿，忠实保留语气和篇幅），第 2 个标签为「略作丰满」（在绝不编造新剧情或相反立场的前提下补顺表达）。" : "给出 2 个润色版本：第 1 个标签为「贴近原意」（尽量保留我的措辞与语气，仅修顺语病、错别字与标点，不要拉长字数），第 2 个标签为「更精炼」（进一步压缩冗词，更短更利落）。";
+    const requirements = [
+      "严格忠实于我的原始立场、情绪与事实，不要编造我没提到的剧情、角色或评价态度。",
+      variantRule,
+      `字数要求：${lengthOption.polishGuidance}。默认不要把短句拉长。`,
+      `表达风格：${styleOption.label}，${styleOption.guidance}。`,
+      "若我把已知作品、角色、声优或制作人员名字写错/简写，可在不改变语气的前提下顺手修正。",
+      config.avoidSpoilers ? "不要额外补充剧透性的后续剧情细节。" : "",
+      tweak ? `本次额外微调要求（优先满足）：${tweak}` : "",
+      config.extraInstruction ? `补充偏好：${config.extraInstruction}` : ""
+    ].filter(Boolean);
+    const numberedRequirements = requirements.map((line, index) => `${index + 1}. ${line}`).join("\n");
+    const system = config.systemPrompt || DEFAULT_AI_REVIEW_SYSTEM_PROMPT;
+    const user = config.polishTemplate ? `${renderTemplate(
+      config.polishTemplate,
+      buildTemplateTokens(contextSnapshot, config, {
+        draft,
+        tweak,
+        forPolish: true,
+        requirements: numberedRequirements
+      })
+    )}
+
+${POLISH_JSON_CONTRACT}` : `${buildContextLines(contextSnapshot, config).join("\n")}
+
+我的原始评价：
+${draft}
+
+润色要求：
+${numberedRequirements}
+
+${POLISH_JSON_CONTRACT}`;
+    return { system, user };
+  }
+  function cleanReviewBody(value) {
+    return String(value ?? "").replace(/\r\n?/gu, "\n").replace(/\n{3,}/gu, "\n\n").trim();
+  }
+  function parseSuggestResponse(parsed, maxCount = 5) {
+    const limit = clampSuggestionCount(maxCount);
+    const summary = cleanSingleLine(parsed?.summary ?? "", 80);
+    const rawList = Array.isArray(parsed?.suggestions) ? parsed.suggestions : Array.isArray(parsed?.items) ? parsed.items : [];
+    const seen = /* @__PURE__ */ new Set();
+    const suggestions = [];
+    for (const entry of rawList) {
+      const text = cleanReviewBody(
+        typeof entry === "string" ? entry : entry?.text ?? entry?.review ?? ""
+      );
+      if (!text) {
+        continue;
+      }
+      const key = text.toLocaleLowerCase();
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const angle = cleanSingleLine(
+        typeof entry === "string" ? "" : entry?.angle ?? entry?.label ?? "",
+        14
+      ) || `角度 ${suggestions.length + 1}`;
+      suggestions.push({ angle, text });
+      if (suggestions.length >= limit) {
+        break;
+      }
+    }
+    if (suggestions.length === 0) {
+      throw new Error("DeepSeek 未返回可用的参考评价");
+    }
+    return { summary, suggestions };
+  }
+  function parsePolishResponse(parsed) {
+    const rawList = Array.isArray(parsed?.revisions) ? parsed.revisions : Array.isArray(parsed?.versions) ? parsed.versions : [];
+    const seen = /* @__PURE__ */ new Set();
+    const revisions = [];
+    for (const entry of rawList) {
+      const text = cleanReviewBody(
+        typeof entry === "string" ? entry : entry?.text ?? entry?.review ?? ""
+      );
+      if (!text) {
+        continue;
+      }
+      const key = text.toLocaleLowerCase();
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const label = cleanSingleLine(
+        typeof entry === "string" ? "" : entry?.label ?? entry?.style ?? "",
+        14
+      ) || (revisions.length === 0 ? "贴近原意" : `版本 ${revisions.length + 1}`);
+      const note = cleanSingleLine(
+        typeof entry === "string" ? "" : entry?.note ?? entry?.reason ?? "",
+        32
+      );
+      revisions.push({ label, text, note });
+      if (revisions.length >= 3) {
+        break;
+      }
+    }
+    if (revisions.length === 0 && typeof parsed?.text === "string") {
+      const text = cleanReviewBody(parsed.text);
+      if (text) {
+        revisions.push({ label: "润色结果", text, note: "" });
+      }
+    }
+    if (revisions.length === 0) {
+      throw new Error("DeepSeek 未返回可用的润色结果");
+    }
+    return { revisions };
+  }
+  function applyAiReviewText(currentText, candidateText, mode = "replace") {
+    const previousValue = String(currentText ?? "");
+    const insertion = cleanReviewBody(candidateText);
+    if (!insertion) {
+      return {
+        value: previousValue,
+        cursor: previousValue.length,
+        previousValue
+      };
+    }
+    if (mode !== "append") {
+      return {
+        value: insertion,
+        cursor: insertion.length,
+        previousValue
+      };
+    }
+    const base = previousValue.replace(/\s+$/u, "");
+    if (!base) {
+      return {
+        value: insertion,
+        cursor: insertion.length,
+        previousValue
+      };
+    }
+    const separator = base.includes("\n") ? "\n" : /[。！？!?…；;，,、]$/u.test(base) ? "" : "。";
+    const value = `${base}${separator}${insertion}`;
+    return {
+      value,
+      cursor: value.length,
+      previousValue
+    };
+  }
+  function hashPromptFingerprint(value) {
+    const text = String(value ?? "");
+    let hash = 2166136261;
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16).padStart(8, "0");
+  }
+  async function generateReviewSuggestionsWithDeepSeek(settings, contextSnapshot, options = {}) {
+    const config = normalizeAiReviewConfig(settings?.aiReview);
+    if (!config.enabled) {
+      throw new Error("AI 评价尚未启用");
+    }
+    const prompt = buildSuggestPrompt({ ...settings, aiReview: config }, contextSnapshot);
+    const parsed = await requestDeepSeekJson(settings, {
+      requestJsonImpl: options.requestJsonImpl,
+      temperature: 0.65,
+      maxTokens: 520,
+      timeout: 3e4,
+      messages: [
+        { role: "system", content: prompt.system },
+        { role: "user", content: prompt.user }
+      ]
+    });
+    return parseSuggestResponse(parsed, config.suggestionCount);
+  }
+  async function polishReviewWithDeepSeek(settings, contextSnapshot, input = {}, options = {}) {
+    const config = normalizeAiReviewConfig(settings?.aiReview);
+    if (!config.enabled) {
+      throw new Error("AI 评价尚未启用");
+    }
+    const prompt = buildPolishPrompt(
+      { ...settings, aiReview: config },
+      contextSnapshot,
+      input
+    );
+    const parsed = await requestDeepSeekJson(settings, {
+      requestJsonImpl: options.requestJsonImpl,
+      temperature: 0.45,
+      maxTokens: 480,
+      timeout: 3e4,
+      messages: [
+        { role: "system", content: prompt.system },
+        { role: "user", content: prompt.user }
+      ]
+    });
+    return parsePolishResponse(parsed);
+  }
+
+  // src/core/settings.js
+  var SETTINGS_KEY = "bangumi-scout.settings.v1";
+  var INDEX_SOURCES = Object.freeze({
+    BANGUMI_DATA: "bangumi-data",
+    CUSTOM: "custom"
+  });
+  var UPDATE_FREQUENCIES = Object.freeze({
+    STARTUP: "startup",
+    DAILY: "daily",
+    WEEKLY: "weekly",
+    MANUAL: "manual"
+  });
+  var DEFAULT_SETTINGS = Object.freeze({
+    index: {
+      enabled: true,
+      source: INDEX_SOURCES.BANGUMI_DATA,
+      customIndexUrl: "",
+      updateFrequency: UPDATE_FREQUENCIES.DAILY
+    },
+    matching: {
+      fuzzyThreshold: 0.42,
+      useRegexCandidates: true,
+      autoAiThreshold: 0.62
+    },
+    ai: {
+      enabled: false,
+      autoFallback: false,
+      apiKey: "",
+      baseUrl: "https://api.deepseek.com",
+      model: "deepseek-chat",
+      maxContextChars: 6e3
+    },
+    aiReview: {
+      ...DEFAULT_AI_REVIEW_CONFIG
+    },
+    github: {
+      enabled: false,
+      repositoryUrl: "",
+      token: "",
+      branch: "main",
+      lastSyncedAt: ""
+    },
+    mangaPrompt: {
+      ...DEFAULT_MANGA_PROMPT_CONFIG
+    },
+    ui: {
+      launcherVisible: true,
+      panelWidth: 420,
+      panelHeight: 680
+    }
+  });
+  function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+  function mergeSettings(base, incoming) {
+    const result = clone(base);
+    if (!incoming || typeof incoming !== "object") {
+      return result;
+    }
+    for (const section of Object.keys(result)) {
+      if (incoming[section] && typeof incoming[section] === "object" && !Array.isArray(incoming[section])) {
+        Object.assign(result[section], incoming[section]);
+      }
+    }
+    return sanitizeSettings(result);
+  }
+  function sanitizeSettings(input) {
+    const settings = mergeRawDefaults(input);
+    settings.index.enabled = Boolean(settings.index.enabled);
+    settings.index.source = Object.values(INDEX_SOURCES).includes(
+      settings.index.source
+    ) ? settings.index.source : INDEX_SOURCES.BANGUMI_DATA;
+    settings.index.customIndexUrl = String(
+      settings.index.customIndexUrl ?? ""
+    ).trim();
+    settings.index.updateFrequency = Object.values(UPDATE_FREQUENCIES).includes(
+      settings.index.updateFrequency
+    ) ? settings.index.updateFrequency : UPDATE_FREQUENCIES.DAILY;
+    settings.matching.fuzzyThreshold = clampNumber(
+      settings.matching.fuzzyThreshold,
+      0.15,
+      0.8,
+      0.42
+    );
+    settings.matching.useRegexCandidates = Boolean(
+      settings.matching.useRegexCandidates
+    );
+    settings.matching.autoAiThreshold = clampNumber(
+      settings.matching.autoAiThreshold,
+      0.3,
+      0.95,
+      0.62
+    );
+    settings.ai.enabled = Boolean(settings.ai.enabled);
+    settings.ai.autoFallback = Boolean(settings.ai.autoFallback);
+    settings.ai.apiKey = String(settings.ai.apiKey ?? "").trim();
+    settings.ai.baseUrl = String(settings.ai.baseUrl ?? "").trim() || "https://api.deepseek.com";
+    settings.ai.model = String(settings.ai.model ?? "").trim() || "deepseek-chat";
+    settings.ai.maxContextChars = Math.round(
+      clampNumber(settings.ai.maxContextChars, 1e3, 16e3, 6e3)
+    );
+    settings.aiReview = normalizeAiReviewConfig(settings.aiReview);
+    settings.github.enabled = Boolean(settings.github.enabled);
+    settings.github.repositoryUrl = String(
+      settings.github.repositoryUrl ?? ""
+    ).trim();
+    settings.github.token = String(settings.github.token ?? "").trim();
+    settings.github.branch = String(settings.github.branch ?? "").trim() || "main";
+    settings.github.lastSyncedAt = String(
+      settings.github.lastSyncedAt ?? ""
+    ).trim();
+    settings.mangaPrompt = normalizeMangaPromptConfig(settings.mangaPrompt);
+    settings.ui.launcherVisible = Boolean(settings.ui.launcherVisible);
+    settings.ui.panelWidth = Math.round(
+      clampNumber(settings.ui.panelWidth, 340, 1100, 420)
+    );
+    settings.ui.panelHeight = Math.round(
+      clampNumber(settings.ui.panelHeight, 420, 1e3, 680)
+    );
+    return settings;
+  }
+  function mergeRawDefaults(input) {
+    const result = clone(DEFAULT_SETTINGS);
+    if (!input || typeof input !== "object") {
+      return result;
+    }
+    for (const section of Object.keys(result)) {
+      if (input[section] && typeof input[section] === "object") {
+        Object.assign(result[section], input[section]);
+      }
+    }
+    return result;
+  }
+  function clampNumber(value, min, max, fallback) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+      return fallback;
+    }
+    return Math.min(max, Math.max(min, number));
+  }
+  function rawGet(key, fallback) {
+    if (typeof GM_getValue === "function") {
+      return GM_getValue(key, fallback);
+    }
+    try {
+      return localStorage.getItem(key) ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  function rawSet(key, value) {
+    if (typeof GM_setValue === "function") {
+      GM_setValue(key, value);
+      return;
+    }
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+    }
+  }
+  function loadSettings() {
+    const stored = rawGet(SETTINGS_KEY, "");
+    if (!stored) {
+      return clone(DEFAULT_SETTINGS);
+    }
+    try {
+      const parsed = typeof stored === "string" ? JSON.parse(stored) : stored;
+      return mergeSettings(DEFAULT_SETTINGS, parsed);
+    } catch {
+      return clone(DEFAULT_SETTINGS);
+    }
+  }
+  function createSettingsStore() {
+    let value = loadSettings();
+    const listeners = /* @__PURE__ */ new Set();
+    function notify() {
+      for (const listener of listeners) {
+        listener(clone(value));
+      }
+    }
+    return {
+      get() {
+        return clone(value);
+      },
+      update(patch) {
+        value = mergeSettings(value, patch);
+        rawSet(SETTINGS_KEY, JSON.stringify(value));
+        notify();
+        return clone(value);
+      },
+      reset() {
+        value = clone(DEFAULT_SETTINGS);
+        rawSet(SETTINGS_KEY, JSON.stringify(value));
+        notify();
+        return clone(value);
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    };
+  }
+
+  // src/core/site-allowlist.js
+  var ENABLED_SITE_DOMAINS = Object.freeze([
+    "bilibili.com",
+    "bilibili.tv",
+    "bangumi.tv",
+    "bgm.tv",
+    "acfun.cn",
+    "iqiyi.com",
+    "iq.com",
+    "v.qq.com",
+    "youku.com",
+    "mgtv.com",
+    "tv.sohu.com",
+    "pptv.com",
+    "1905.com",
+    "le.com",
+    "douban.com",
+    "imdb.com",
+    "themoviedb.org",
+    "thetvdb.com",
+    "myanimelist.net",
+    "anilist.co",
+    "anidb.net",
+    "annict.com",
+    "filmarks.com",
+    "kitsu.app",
+    "shikimori.one",
+    "simkl.com",
+    "trakt.tv",
+    "crunchyroll.com",
+    "netflix.com",
+    "primevideo.com",
+    "disneyplus.com",
+    "hulu.com",
+    "hulu.jp",
+    "max.com",
+    "hbomax.com",
+    "tv.apple.com",
+    "viki.com",
+    "wetv.vip",
+    "viu.com",
+    "ani.gamer.com.tw",
+    "nicovideo.jp",
+    "abema.tv",
+    "unext.jp",
+    "animestore.docomo.ne.jp"
+  ]);
+  var SITE_MODES = Object.freeze({
+    FLOATING: "floating",
+    PASSIVE: "passive"
+  });
+  function normalizedHostname(value) {
+    return String(value ?? "").trim().toLocaleLowerCase().replace(/\.$/u, "");
+  }
+  function isEnabledSite(input) {
+    let url;
+    try {
+      url = input instanceof URL ? input : new URL(String(input ?? ""));
+    } catch {
+      return false;
+    }
+    if (!["http:", "https:"].includes(url.protocol)) {
+      return false;
+    }
+    const hostname = normalizedHostname(url.hostname);
+    return ENABLED_SITE_DOMAINS.some(
+      (domain) => hostname === domain || hostname.endsWith(`.${domain}`)
+    );
+  }
+  function siteModeForUrl(input) {
+    return isEnabledSite(input) ? SITE_MODES.FLOATING : SITE_MODES.PASSIVE;
+  }
+
   // src/core/personal-records.js
   var RECORDS_KEY = "bangumi-scout.personal-records.v1";
   function sanitizeModeSource(value) {
@@ -1872,214 +2774,8 @@ query ($id: Int, $idMal: Int) {
     return /^(?:https?:\/\/|data:image\/)/iu.test(resolved) ? resolved : null;
   }
 
-  // src/core/network.js
-  function gmRequest(details) {
-    return new Promise((resolve, reject) => {
-      GM_xmlhttpRequest({
-        ...details,
-        onload(response) {
-          resolve(response);
-        },
-        onerror(error) {
-          const requestError = new Error(
-            error?.error ?? "Network request failed"
-          );
-          requestError.status = 0;
-          reject(requestError);
-        },
-        ontimeout() {
-          const timeoutError = new Error("Network request timed out");
-          timeoutError.status = 0;
-          reject(timeoutError);
-        }
-      });
-    });
-  }
-  var RETRYABLE_STATUS_CODES = /* @__PURE__ */ new Set([
-    408,
-    425,
-    429,
-    500,
-    502,
-    503,
-    504
-  ]);
-  var IDEMPOTENT_METHODS = /* @__PURE__ */ new Set(["GET", "HEAD"]);
-  var DEFAULT_MAX_ATTEMPTS = 3;
-  var DEFAULT_RETRY_BASE_DELAY_MS = 600;
-  var DEFAULT_RETRY_MAX_DELAY_MS = 6e3;
-  function responseSnippet(text, maxLength = 280) {
-    const normalized = String(text ?? "").replace(/\s+/gu, " ").trim();
-    return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized;
-  }
-  function parseResponseHeaders(value) {
-    const headers = /* @__PURE__ */ new Map();
-    for (const line of String(value ?? "").split(/\r?\n/u)) {
-      const separator = line.indexOf(":");
-      if (separator <= 0) {
-        continue;
-      }
-      headers.set(
-        line.slice(0, separator).trim().toLocaleLowerCase(),
-        line.slice(separator + 1).trim()
-      );
-    }
-    return headers;
-  }
-  function retryAfterMs(responseHeaders, maxDelayMs) {
-    const raw = responseHeaders instanceof Headers ? responseHeaders.get("retry-after") : parseResponseHeaders(responseHeaders).get("retry-after");
-    if (!raw) {
-      return null;
-    }
-    const seconds = Number(raw);
-    const delay = Number.isFinite(seconds) ? seconds * 1e3 : Date.parse(raw) - Date.now();
-    return Number.isFinite(delay) && delay > 0 ? Math.min(delay, maxDelayMs) : null;
-  }
-  function httpError(response, url, body) {
-    const host = new URL(url).host;
-    const detail = responseSnippet(body);
-    const error = new Error(
-      `HTTP ${response.status} while requesting ${host}${detail ? `: ${detail}` : ""}`
-    );
-    error.name = "HttpError";
-    error.status = response.status;
-    error.body = String(body ?? "");
-    error.url = url;
-    error.responseHeaders = response.responseHeaders ?? "";
-    error.retryAfterMs = retryAfterMs(
-      response.headers ?? response.responseHeaders,
-      DEFAULT_RETRY_MAX_DELAY_MS
-    );
-    return error;
-  }
-  function isRetryableError(error) {
-    if (!error) {
-      return false;
-    }
-    if (error.status === 0 || RETRYABLE_STATUS_CODES.has(Number(error.status))) {
-      return true;
-    }
-    return Number(error.status) === 403 && (Number(error.retryAfterMs) > 0 || /rate limit|secondary rate|abuse detection/iu.test(
-      String(error.body ?? error.message ?? "")
-    ));
-  }
-  function positiveInteger(value, fallback) {
-    const number = Number(value);
-    return Number.isInteger(number) && number > 0 ? number : fallback;
-  }
-  function nonNegativeNumber(value, fallback) {
-    const number = Number(value);
-    return Number.isFinite(number) && number >= 0 ? number : fallback;
-  }
-  async function requestTextOnce(url, details, options = {}) {
-    const fetchImpl = options.fetchImpl ?? fetch;
-    if (typeof GM_xmlhttpRequest === "function" && !options.fetchImpl) {
-      const response = await gmRequest(details);
-      if (response.status < 200 || response.status >= 300) {
-        throw httpError(response, url, response.responseText);
-      }
-      return response.responseText;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), details.timeout);
-    try {
-      const response = await fetchImpl(url, {
-        method: details.method,
-        headers: details.headers,
-        body: options.body,
-        signal: controller.signal
-      });
-      if (!response.ok) {
-        const body = await response.text();
-        throw httpError(response, url, body);
-      }
-      return response.text();
-    } catch (error) {
-      if (error?.name === "AbortError" || error?.name === "TimeoutError") {
-        const timeoutError = new Error("Network request timed out");
-        timeoutError.status = 0;
-        throw timeoutError;
-      }
-      if (Number.isFinite(Number(error?.status))) {
-        throw error;
-      }
-      const networkError = new Error(error?.message || "Network request failed");
-      networkError.status = 0;
-      throw networkError;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  async function requestText(url, options = {}) {
-    const method = String(options.method ?? "GET").toUpperCase();
-    const details = {
-      method,
-      url,
-      headers: options.headers ?? {},
-      timeout: options.timeout ?? 2e4
-    };
-    if (options.body !== void 0) {
-      details.data = options.body;
-    }
-    const canRetry = IDEMPOTENT_METHODS.has(method) || options.retryUnsafe;
-    const maxAttempts = canRetry ? positiveInteger(options.maxAttempts, DEFAULT_MAX_ATTEMPTS) : 1;
-    const retryBaseDelayMs = nonNegativeNumber(
-      options.retryBaseDelayMs,
-      DEFAULT_RETRY_BASE_DELAY_MS
-    );
-    const retryMaxDelayMs = nonNegativeNumber(
-      options.retryMaxDelayMs,
-      DEFAULT_RETRY_MAX_DELAY_MS
-    );
-    const sleep = options.sleepImpl ?? ((delay) => new Promise((resolve) => setTimeout(resolve, delay)));
-    let lastError = null;
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      try {
-        return await requestTextOnce(url, details, options);
-      } catch (error) {
-        lastError = error;
-        if (attempt >= maxAttempts || !isRetryableError(error)) {
-          break;
-        }
-        const exponentialDelay = Math.min(
-          retryMaxDelayMs,
-          retryBaseDelayMs * 2 ** (attempt - 1)
-        );
-        const delayMs = Number(error.retryAfterMs) > 0 ? Math.min(Number(error.retryAfterMs), retryMaxDelayMs) : exponentialDelay;
-        try {
-          options.onRetry?.({
-            attempt,
-            nextAttempt: attempt + 1,
-            maxAttempts,
-            delayMs,
-            status: Number(error.status) || 0,
-            method,
-            url
-          });
-        } catch {
-        }
-        await sleep(delayMs);
-      }
-    }
-    throw lastError;
-  }
-  async function requestJson(url, options = {}) {
-    const text = await requestText(url, options);
-    try {
-      return JSON.parse(text);
-    } catch {
-      throw new Error("Response was not valid JSON");
-    }
-  }
-  function toErrorMessage(error) {
-    if (error instanceof Error && error.message) {
-      return error.message;
-    }
-    return String(error ?? "未知错误");
-  }
-
   // src/recognizers/bangumi.js
-  var BANGUMI_USER_AGENT = "anime-index-userscript/0.7.0";
+  var BANGUMI_USER_AGENT = "anime-index-userscript/0.8.0";
   var BANGUMI_REQUEST_TIMEOUT_MS = 12e3;
   var EPISODE_PAGE_LIMIT = 100;
   var MAX_EPISODE_PAGES = 20;
@@ -3509,7 +4205,7 @@ query ($id: Int, $idMal: Int) {
   var CACHE_LIMIT4 = 250;
   var DEFAULT_CACHE_AGE2 = 30 * 24 * 60 * 60 * 1e3;
   var SOFT_MEMORY_AGE = 10 * 60 * 1e3;
-  var BANGUMI_USER_AGENT2 = "anime-index-userscript/0.7.0";
+  var BANGUMI_USER_AGENT2 = "anime-index-userscript/0.8.0";
   function defaultRawGet3(key, fallback) {
     if (typeof GM_getValue === "function") {
       return GM_getValue(key, fallback);
@@ -3673,6 +4369,175 @@ query ($id: Int, $idMal: Int) {
       return readFreshEntry(key);
     };
     return resolve;
+  }
+
+  // src/core/review-ai-cache.js
+  var REVIEW_AI_CACHE_KEY = "bangumi-scout.review-ai-cache.v1";
+  var CACHE_LIMIT5 = 100;
+  var DEFAULT_CACHE_AGE3 = 7 * 24 * 60 * 60 * 1e3;
+  function defaultRawGet4(key, fallback) {
+    if (typeof GM_getValue === "function") {
+      return GM_getValue(key, fallback);
+    }
+    try {
+      return localStorage.getItem(key) ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  function defaultRawSet4(key, value) {
+    if (typeof GM_setValue === "function") {
+      GM_setValue(key, value);
+      return;
+    }
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+    }
+  }
+  function trimCache5(cache, limit) {
+    return Object.fromEntries(
+      Object.entries(cache).sort(
+        (left, right) => Number(right[1]?.updatedAt ?? 0) - Number(left[1]?.updatedAt ?? 0)
+      ).slice(0, limit)
+    );
+  }
+  function hasValidSuggestData(data) {
+    return Boolean(
+      data && typeof data === "object" && Array.isArray(data.suggestions) && data.suggestions.length > 0
+    );
+  }
+  function buildReviewAiCacheKey(item, settings, snapshot) {
+    const sites = item?.sites ?? item?.externalIds ?? {};
+    const itemKey = sites.bangumi ? `bgm:${sites.bangumi}` : item?.id ? `id:${item.id}` : null;
+    if (!itemKey) {
+      return null;
+    }
+    const config = normalizeAiReviewConfig(settings?.aiReview);
+    const fingerprint = hashPromptFingerprint(
+      JSON.stringify({
+        baseUrl: String(settings?.ai?.baseUrl ?? "").trim(),
+        model: String(settings?.ai?.model ?? "").trim(),
+        mode: snapshot?.mode ?? "archived",
+        watchedEpisode: snapshot?.watchedEpisode ?? null,
+        rating: snapshot?.rating ?? null,
+        showSummary: config.showSummary,
+        style: config.style,
+        length: config.length,
+        suggestionCount: config.suggestionCount,
+        includeLexicon: config.includeLexicon,
+        includePageComments: config.includePageComments,
+        avoidSpoilers: config.avoidSpoilers,
+        extraInstruction: config.extraInstruction,
+        systemPrompt: config.systemPrompt,
+        suggestTemplate: config.suggestTemplate
+      })
+    );
+    return `${itemKey}:${fingerprint}`;
+  }
+  function createReviewAiService(options = {}) {
+    const suggestFetcher = options.suggestFetcher ?? generateReviewSuggestionsWithDeepSeek;
+    const polishFetcher = options.polishFetcher ?? polishReviewWithDeepSeek;
+    const rawGet5 = options.storageGet ?? defaultRawGet4;
+    const rawSet5 = options.storageSet ?? defaultRawSet4;
+    const now = options.now ?? (() => Date.now());
+    const cacheLimit = Number(options.cacheLimit) || CACHE_LIMIT5;
+    const cacheAge = Number(options.cacheAge) || DEFAULT_CACHE_AGE3;
+    function loadCache2() {
+      const stored = rawGet5(REVIEW_AI_CACHE_KEY, "");
+      if (!stored) {
+        return {};
+      }
+      try {
+        const parsed = typeof stored === "string" ? JSON.parse(stored) : stored;
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+    let cache = loadCache2();
+    const pending = /* @__PURE__ */ new Map();
+    function persistCache() {
+      cache = trimCache5(cache, cacheLimit);
+      rawSet5(REVIEW_AI_CACHE_KEY, JSON.stringify(cache));
+    }
+    function readFreshEntry(key) {
+      if (!key) {
+        return { hit: false, data: null, updatedAt: 0 };
+      }
+      const entry = cache[key];
+      if (!entry || typeof entry !== "object") {
+        return { hit: false, data: null, updatedAt: 0 };
+      }
+      const updatedAt = Number(entry.updatedAt);
+      if (!Number.isFinite(updatedAt) || now() - updatedAt >= cacheAge || !hasValidSuggestData(entry.data)) {
+        return { hit: false, data: null, updatedAt: 0 };
+      }
+      return { hit: true, data: entry.data, updatedAt };
+    }
+    function peekSuggestions(item, settings, snapshot) {
+      const key = buildReviewAiCacheKey(item, settings, snapshot);
+      const fresh = readFreshEntry(key);
+      return {
+        key,
+        hit: fresh.hit,
+        data: fresh.data,
+        fromCache: fresh.hit,
+        updatedAt: fresh.updatedAt
+      };
+    }
+    async function resolveSuggestions(item, settings, snapshot, callOptions = {}) {
+      const force = Boolean(callOptions.force);
+      const key = buildReviewAiCacheKey(item, settings, snapshot);
+      if (!force && key) {
+        const fresh = readFreshEntry(key);
+        if (fresh.hit) {
+          return {
+            key,
+            data: fresh.data,
+            fromCache: true,
+            updatedAt: fresh.updatedAt
+          };
+        }
+        if (pending.has(key)) {
+          return pending.get(key);
+        }
+      }
+      const request = Promise.resolve().then(() => suggestFetcher(settings, snapshot, callOptions)).then((data) => {
+        const updatedAt = now();
+        if (key && hasValidSuggestData(data)) {
+          cache[key] = { data, updatedAt };
+          persistCache();
+        }
+        return {
+          key,
+          data,
+          fromCache: false,
+          updatedAt
+        };
+      }).finally(() => {
+        if (key && pending.get(key) === request) {
+          pending.delete(key);
+        }
+      });
+      if (key) {
+        pending.set(key, request);
+      }
+      return request;
+    }
+    async function polish(settings, snapshot, input = {}, callOptions = {}) {
+      return polishFetcher(settings, snapshot, input, callOptions);
+    }
+    function clear() {
+      cache = {};
+      persistCache();
+    }
+    return {
+      peekSuggestions,
+      resolveSuggestions,
+      polish,
+      clear
+    };
   }
 
   // src/core/season.js
@@ -8992,96 +9857,6 @@ Source: Bilibili follow page in Tampermonkey`,
     };
   }
 
-  // src/recognizers/deepseek.js
-  function completionEndpoint(baseUrl) {
-    const trimmed = String(baseUrl ?? "").trim().replace(/\/+$/u, "");
-    if (/\/chat\/completions$/u.test(trimmed)) {
-      return trimmed;
-    }
-    return `${trimmed}/chat/completions`;
-  }
-  function stripCodeFence(value) {
-    return String(value ?? "").trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
-  }
-  function parseModelJson(content) {
-    const text = stripCodeFence(content);
-    try {
-      return JSON.parse(text);
-    } catch {
-      const start = text.indexOf("{");
-      const end = text.lastIndexOf("}");
-      if (start >= 0 && end > start) {
-        return JSON.parse(text.slice(start, end + 1));
-      }
-      throw new Error("DeepSeek 未返回可解析的 JSON");
-    }
-  }
-  async function inferAnimeWithDeepSeek(settings, pageContext) {
-    if (!settings.ai?.enabled) {
-      throw new Error("AI 识别尚未启用");
-    }
-    if (!settings.ai.apiKey) {
-      throw new Error("请先在设置中填写 DeepSeek API Key");
-    }
-    const maxChars = settings.ai.maxContextChars;
-    const promptPayload = {
-      url: pageContext.url,
-      pageTitle: pageContext.documentTitle,
-      openGraphTitle: pageContext.openGraphTitle,
-      headings: pageContext.headings.slice(0, 4),
-      structuredDataTitles: pageContext.jsonLdTitles.slice(0, 6),
-      breadcrumb: pageContext.breadcrumb,
-      synopsis: pageContext.summary,
-      comments: pageContext.comments.slice(0, 24),
-      regexMentions: pageContext.titleMentions.slice(0, 12),
-      bilibiliMetadata: pageContext.bilibiliMetadata ? {
-        title: pageContext.bilibiliMetadata.title,
-        names: pageContext.bilibiliMetadata.names,
-        synopsis: pageContext.bilibiliMetadata.summary,
-        rating: pageContext.bilibiliMetadata.rating
-      } : null,
-      pageExcerpt: pageContext.excerpt.slice(0, maxChars)
-    };
-    const response = await requestJson(completionEndpoint(settings.ai.baseUrl), {
-      method: "POST",
-      timeout: 3e4,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${settings.ai.apiKey}`
-      },
-      body: JSON.stringify({
-        model: settings.ai.model,
-        temperature: 0,
-        max_tokens: 400,
-        messages: [
-          {
-            role: "system",
-            content: "你是番剧识别器。根据网页上下文判断页面正在介绍、播放或讨论的具体动画系列。页面标题、结构化数据、作品简介比评论更可靠；评论可用于补充别名和线索，但评论里也可能提到其他作品。不要把集数、播放平台、清晰度、文章标题或评论者的泛称误认为作品名。只输出 JSON。"
-          },
-          {
-            role: "user",
-            content: `${JSON.stringify(promptPayload)}
-
-输出格式：{"title":"作品主标题或null","alternateTitles":["别名"],"confidence":0到1,"reason":"简短依据"}。无法确定时 title 为 null。`
-          }
-        ]
-      })
-    });
-    const content = response?.choices?.[0]?.message?.content;
-    if (!content) {
-      throw new Error("DeepSeek 返回内容为空");
-    }
-    const parsed = parseModelJson(content);
-    const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
-    const alternateTitles = Array.isArray(parsed.alternateTitles) ? parsed.alternateTitles.filter((item) => typeof item === "string") : [];
-    return {
-      title: title || null,
-      alternateTitles,
-      confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0)),
-      reason: String(parsed.reason ?? "")
-    };
-  }
-
   // src/recognizers/recognizer.js
   var MAX_REGEX_INDEX_QUERIES = 12;
   var BATCH_MATCH_CHUNK_SIZE = 40;
@@ -9913,7 +10688,7 @@ Source: Bilibili follow page in Tampermonkey`,
   ];
 
   // src/ui/panel.css
-  var panel_default = ':host {\n  all: initial;\n  --scout-bg: #f7f7f4;\n  --scout-panel: #ffffff;\n  --scout-ink: #161917;\n  --scout-muted: #66706a;\n  --scout-line: #dfe3df;\n  --scout-accent: #2563eb;\n  --scout-accent-soft: #e8efff;\n  --scout-good: #16845b;\n  --scout-warn: #b66a16;\n  --scout-bad: #c13c3c;\n  --scout-shadow: 0 18px 48px rgb(18 25 21 / 18%);\n  color: var(--scout-ink);\n  font-family:\n    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui,\n    sans-serif;\n  font-size: 14px;\n  line-height: 1.5;\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"],\n.scout-panel[data-page-kind="bilibili-follow"] {\n  --scout-accent: #e45886;\n  --scout-accent-soft: #fff0f5;\n  --scout-good: #be3e6a;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nbutton,\ninput,\nselect,\ntextarea {\n  font: inherit;\n}\n\nbutton {\n  color: inherit;\n  -webkit-tap-highlight-color: transparent;\n}\n\n.scout-root {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 2147483646;\n}\n\n.scout-launcher {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  display: grid;\n  width: 44px;\n  height: 44px;\n  padding: 0;\n  border: 1px solid rgb(255 255 255 / 22%);\n  border-radius: 9px;\n  background: #17201b;\n  color: #fff;\n  box-shadow: 0 8px 26px rgb(10 15 12 / 28%);\n  cursor: grab;\n  place-items: center;\n  touch-action: none;\n  user-select: none;\n  transition:\n    transform 140ms ease,\n    background 140ms ease,\n    width 140ms ease,\n    height 140ms ease,\n    border-radius 140ms ease;\n}\n\n.scout-launcher:hover {\n  background: #25312a;\n  transform: translateY(-1px);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"] {\n  border-color: rgb(255 255 255 / 42%);\n  background: #9f2f58;\n  box-shadow: 0 9px 28px rgb(133 31 70 / 34%);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"]:hover {\n  background: #b43a67;\n}\n\n.scout-launcher:active {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-launcher.is-dragging {\n  cursor: grabbing;\n  transform: none;\n  transition: none;\n}\n\n.scout-launcher-label {\n  display: none;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1;\n  writing-mode: vertical-rl;\n}\n\n.scout-launcher.is-side-docked {\n  display: flex;\n  width: 24px;\n  height: 64px;\n  flex-direction: column;\n  gap: 4px;\n  padding: 5px 2px;\n}\n\n.scout-launcher[data-site-mode="passive"] {\n  width: 21px;\n  height: 56px;\n  border-color: rgb(255 255 255 / 16%);\n  border-radius: 7px 0 0 7px;\n  opacity: 0.62;\n  transform: translateX(3px);\n}\n\n.scout-launcher[data-site-mode="passive"]:hover,\n.scout-launcher[data-site-mode="passive"]:focus-visible {\n  opacity: 1;\n  transform: translateX(0);\n}\n\n.scout-launcher.is-side-docked .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-label {\n  display: block;\n  font-size: 9px;\n}\n\n.scout-launcher.is-docked-left {\n  border-radius: 0 8px 8px 0;\n}\n\n.scout-launcher.is-docked-right {\n  border-radius: 8px 0 0 8px;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-dot {\n  top: 3px;\n  right: 2px;\n  width: 8px;\n  height: 8px;\n}\n\n.scout-root button:focus-visible,\n.scout-root input:focus-visible,\n.scout-root select:focus-visible,\n.scout-root textarea:focus-visible {\n  outline: 2px solid var(--scout-accent);\n  outline-offset: 2px;\n}\n\n.scout-launcher .lucide {\n  width: 21px;\n  height: 21px;\n}\n\n.scout-launcher-dot {\n  position: absolute;\n  top: -3px;\n  right: -3px;\n  width: 10px;\n  height: 10px;\n  border: 2px solid #fff;\n  border-radius: 999px;\n  background: var(--scout-muted);\n}\n\n.scout-launcher-dot[data-tone="good"] {\n  background: var(--scout-good);\n}\n\n.scout-launcher-dot[data-tone="warn"] {\n  background: var(--scout-warn);\n}\n\n.scout-launcher-dot[data-tone="bad"] {\n  background: var(--scout-bad);\n}\n\n.scout-panel {\n  position: fixed;\n  right: 20px;\n  bottom: 64px;\n  display: flex;\n  overflow: hidden;\n  width: min(420px, calc(100vw - 24px));\n  height: min(680px, calc(100vh - 96px));\n  min-width: 340px;\n  min-height: 420px;\n  max-width: calc(100vw - 24px);\n  max-height: calc(100vh - 24px);\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  container-name: scout-panel;\n  container-type: inline-size;\n}\n\n.scout-panel-header {\n  cursor: grab;\n  touch-action: none;\n}\n\n.scout-panel.is-dragging,\n.scout-panel.is-dragging .scout-panel-header {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.scout-panel.is-dragging .scout-panel-header {\n  background: var(--scout-bg);\n}\n\n.scout-panel.is-resizing,\n.scout-panel.is-resizing * {\n  cursor: nwse-resize !important;\n  user-select: none;\n}\n\n.scout-resize-handle {\n  position: absolute;\n  right: 2px;\n  bottom: 2px;\n  z-index: 5;\n  width: 25px;\n  height: 25px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  cursor: nwse-resize;\n  touch-action: none;\n}\n\n.scout-resize-handle::before,\n.scout-resize-handle::after {\n  position: absolute;\n  right: 5px;\n  bottom: 5px;\n  width: 10px;\n  height: 10px;\n  border-right: 2px solid #9aa39d;\n  border-bottom: 2px solid #9aa39d;\n  content: "";\n}\n\n.scout-resize-handle::after {\n  right: 9px;\n  bottom: 9px;\n  width: 5px;\n  height: 5px;\n  opacity: 0.55;\n}\n\n.scout-drag-indicator {\n  display: inline-grid;\n  width: 24px;\n  height: 30px;\n  flex: 0 0 auto;\n  color: #98a09b;\n  place-items: center;\n}\n\n.scout-drag-indicator .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-dock-button:hover {\n  color: var(--scout-accent);\n}\n\n.scout-settings-backdrop {\n  position: fixed;\n  z-index: 2147483645;\n  inset: 0;\n  background: rgb(12 18 14 / 24%);\n}\n\n.scout-cover-viewer {\n  position: fixed;\n  z-index: 2147483647;\n  display: grid;\n  padding: 28px;\n  background: rgb(7 11 9 / 88%);\n  cursor: zoom-out;\n  inset: 0;\n  place-items: center;\n}\n\n.scout-cover-viewer-image {\n  display: block;\n  width: auto;\n  max-width: min(92vw, 900px);\n  height: auto;\n  max-height: min(84vh, 1100px);\n  border: 1px solid rgb(255 255 255 / 24%);\n  border-radius: 10px;\n  object-fit: contain;\n  box-shadow: 0 30px 90px rgb(0 0 0 / 50%);\n  cursor: default;\n}\n\n.scout-cover-viewer-title {\n  position: absolute;\n  right: 28px;\n  bottom: 18px;\n  left: 28px;\n  margin: 0;\n  color: rgb(255 255 255 / 72%);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-cover-viewer-close {\n  position: absolute;\n  top: 18px;\n  right: 18px;\n  border-color: rgb(255 255 255 / 28%);\n  background: rgb(15 22 18 / 76%);\n  color: #fff;\n  cursor: pointer;\n}\n\n.scout-settings-window {\n  position: fixed;\n  top: 50%;\n  left: 50%;\n  z-index: 2147483647;\n  display: flex;\n  overflow: hidden;\n  width: min(430px, calc(100vw - 24px));\n  max-height: min(780px, calc(100vh - 48px));\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  transform: translate(-50%, -50%);\n}\n\n.scout-panel[hidden],\n.scout-settings-window[hidden],\n.scout-settings-backdrop[hidden],\n.scout-view[hidden],\n[hidden] {\n  display: none !important;\n}\n\n.scout-header {\n  display: flex;\n  min-height: 54px;\n  align-items: center;\n  gap: 10px;\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-brand-mark {\n  display: grid;\n  width: 30px;\n  height: 30px;\n  flex: 0 0 auto;\n  border-radius: 7px;\n  background: #17201b;\n  color: #fff;\n  place-items: center;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-brand-mark {\n  background: #9f2f58;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-section-title .lucide {\n  color: #c74574;\n}\n\n.scout-brand-mark .lucide {\n  width: 17px;\n  height: 17px;\n}\n\n.scout-brand {\n  min-width: 0;\n  flex: 1;\n}\n\n.scout-brand-title {\n  overflow: hidden;\n  margin: 0;\n  font-size: 14px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1.25;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-brand-state {\n  overflow: hidden;\n  margin: 2px 0 0;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-icon-button {\n  display: inline-grid;\n  width: 30px;\n  height: 30px;\n  padding: 0;\n  flex: 0 0 auto;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-icon-button:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-icon-button .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-body {\n  overflow: auto;\n  min-height: 0;\n  flex: 1;\n  overscroll-behavior: contain;\n}\n\n.scout-view {\n  padding: 14px;\n}\n\n.scout-result-head {\n  padding: 4px 2px 13px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-result-head.has-cover {\n  display: grid;\n  grid-template-columns: clamp(96px, 29%, 148px) minmax(0, 1fr);\n  gap: 14px;\n  align-items: start;\n}\n\n.scout-result-copy {\n  min-width: 0;\n}\n\n.scout-cover {\n  display: block;\n  overflow: hidden;\n  width: 100%;\n  padding: 0;\n  aspect-ratio: 3 / 4;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n  cursor: zoom-in;\n  box-shadow: 0 8px 20px rgb(19 28 23 / 12%);\n  transition:\n    transform 140ms ease,\n    box-shadow 140ms ease;\n}\n\n.scout-cover:hover:not(:disabled) {\n  transform: translateY(-1px);\n  box-shadow: 0 12px 26px rgb(19 28 23 / 18%);\n}\n\n.scout-cover-image {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-eyebrow {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 7px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n}\n\n.scout-confidence {\n  display: inline-flex;\n  align-items: center;\n  min-height: 19px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n}\n\n.scout-confidence[data-tone="good"] {\n  background: #e5f5ed;\n  color: #116b49;\n}\n\n.scout-confidence[data-tone="warn"] {\n  background: #fff1df;\n  color: #8a4c0a;\n}\n\n.scout-title {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 760;\n  letter-spacing: 0;\n  line-height: 1.2;\n  overflow-wrap: anywhere;\n}\n\n.scout-subtitle {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 12px;\n  overflow-wrap: anywhere;\n}\n\n.scout-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 12px;\n}\n\n.scout-button {\n  display: inline-flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 650;\n  text-decoration: none;\n  cursor: pointer;\n  transition:\n    transform 110ms ease,\n    border-color 110ms ease,\n    background 110ms ease,\n    box-shadow 110ms ease;\n}\n\n.scout-button:hover {\n  background: var(--scout-bg);\n}\n\n.scout-button:active:not(:disabled) {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-button.is-confirmed {\n  animation: scout-confirm 420ms ease;\n}\n\n.scout-button[data-variant="primary"] {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-button[data-variant="primary"]:hover {\n  background: #1d4fd0;\n}\n\n.scout-button[data-variant="danger"] {\n  border-color: var(--scout-bad);\n  background: var(--scout-bad);\n  color: #fff;\n}\n\n.scout-button[data-variant="danger"]:hover:not(:disabled) {\n  border-color: #a62f2f;\n  background: #a62f2f;\n}\n\n.scout-button:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-button .lucide {\n  width: 14px;\n  height: 14px;\n}\n\n.scout-spin {\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-button.is-loading .lucide {\n  animation: scout-spin 900ms linear infinite;\n}\n\n@keyframes scout-confirm {\n  0% {\n    box-shadow: 0 0 0 0 rgb(37 99 235 / 32%);\n  }\n\n  100% {\n    box-shadow: 0 0 0 8px rgb(37 99 235 / 0%);\n  }\n}\n\n@keyframes scout-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-search {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 12px;\n}\n\n.scout-search-field {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-search-field > .lucide {\n  position: absolute;\n  top: 50%;\n  left: 10px;\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.scout-search .scout-button {\n  flex-shrink: 0;\n  min-height: 34px;\n}\n\n.scout-search input,\n.scout-field input,\n.scout-field select,\n.scout-review {\n  width: 100%;\n  min-height: 34px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fff;\n  color: var(--scout-ink);\n}\n\n.scout-search input {\n  padding: 6px 9px 6px 32px;\n}\n\n.scout-field input,\n.scout-field select {\n  padding: 6px 9px;\n}\n\n.scout-field input::placeholder {\n  color: #929a95;\n}\n\n.scout-review {\n  min-height: 82px;\n  margin-top: 10px;\n  padding: 8px 9px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-review:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-evidence {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 9px;\n}\n\n.scout-evidence-item {\n  display: inline-flex;\n  min-height: 22px;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: var(--scout-bg);\n  color: #4e5752;\n  font-size: 10px;\n  font-weight: 650;\n}\n\n.scout-evidence-item .lucide {\n  width: 12px;\n  height: 12px;\n  color: var(--scout-muted);\n}\n\n.scout-section {\n  padding: 14px 0;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-section:first-child {\n  padding-top: 0;\n  border-top: 0;\n}\n\n.scout-section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0 0 10px;\n  font-size: 12px;\n  font-weight: 750;\n  letter-spacing: 0;\n}\n\n.scout-section-title .lucide {\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n}\n\n.scout-list {\n  display: grid;\n  gap: 0;\n  margin: 7px 0 0;\n}\n\n.scout-list-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 10px;\n  align-items: center;\n  padding: 8px 7px;\n  border: 0;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  background: transparent;\n  color: var(--scout-ink);\n  font: inherit;\n  text-align: left;\n  transition:\n    transform 100ms ease,\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-list-row:first-child {\n  border-top: 0;\n}\n\nbutton.scout-list-row {\n  cursor: pointer;\n}\n\nbutton.scout-list-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\nbutton.scout-list-row:active {\n  transform: scale(0.988);\n  background: var(--scout-accent-soft);\n}\n\n.scout-list-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #b9caf6;\n}\n\n.scout-list-copy {\n  min-width: 0;\n}\n\n.scout-list-title {\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-list-meta {\n  overflow: hidden;\n  margin-top: 2px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-score {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-row-tail {\n  display: inline-flex;\n  min-width: 48px;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 4px;\n}\n\n.scout-row-check {\n  display: inline-grid;\n  width: 17px;\n  height: 17px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  color: #fff;\n  opacity: 0;\n  place-items: center;\n  transform: scale(0.7);\n  transition:\n    opacity 120ms ease,\n    transform 120ms ease;\n}\n\n.scout-row-check .lucide {\n  width: 11px;\n  height: 11px;\n  stroke-width: 3;\n}\n\n.scout-list-row.is-selected .scout-row-check {\n  opacity: 1;\n  transform: scale(1);\n}\n\n.scout-batch-heading {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-batch-heading .scout-section-title {\n  min-width: 0;\n  margin-bottom: 0;\n}\n\n.scout-batch-heading .scout-section-title span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-summary {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress {\n  margin-top: 9px;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fafbfa;\n}\n\n.scout-batch-progress-copy {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  color: var(--scout-muted);\n  font-size: 10px;\n}\n\n.scout-batch-progress-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-progress-value {\n  flex: 0 0 auto;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress-bar {\n  position: relative;\n  overflow: hidden;\n  height: 4px;\n  margin-top: 7px;\n  border-radius: 999px;\n  background: #e7ebe8;\n}\n\n.scout-batch-progress-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--scout-accent);\n  transition: width 160ms ease;\n}\n\n.scout-batch-progress-bar[data-mode="indeterminate"]\n  .scout-batch-progress-fill {\n  width: 38%;\n  animation: scout-progress-indeterminate 1.15s ease-in-out infinite;\n}\n\n.scout-batch-list {\n  margin-top: 8px;\n}\n\n.scout-batch-skeleton {\n  display: grid;\n}\n\n.scout-batch-skeleton-row {\n  display: grid;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) 42px;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-batch-skeleton-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-skeleton-check,\n.scout-batch-skeleton-title,\n.scout-batch-skeleton-meta,\n.scout-batch-skeleton-tail {\n  display: block;\n  border-radius: 4px;\n  background: #e7ebe8;\n  animation: scout-skeleton-pulse 1.1s ease-in-out infinite alternate;\n}\n\n.scout-batch-skeleton-check {\n  width: 15px;\n  height: 15px;\n  border-radius: 4px;\n}\n\n.scout-batch-skeleton-copy {\n  display: grid;\n  gap: 5px;\n}\n\n.scout-batch-skeleton-title {\n  width: min(76%, 180px);\n  height: 9px;\n}\n\n.scout-batch-skeleton-meta {\n  width: min(48%, 120px);\n  height: 7px;\n}\n\n.scout-batch-skeleton-tail {\n  width: 40px;\n  height: 7px;\n}\n\n@keyframes scout-progress-indeterminate {\n  from {\n    transform: translateX(-105%);\n  }\n\n  to {\n    transform: translateX(270%);\n  }\n}\n\n@keyframes scout-skeleton-pulse {\n  from {\n    opacity: 0.5;\n  }\n\n  to {\n    opacity: 0.95;\n  }\n}\n\n.scout-batch-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) auto;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-batch-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\n.scout-batch-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #e1a7ba;\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-accent) 35%, white);\n}\n\n.scout-batch-row.is-unmatched {\n  cursor: default;\n  opacity: 0.62;\n}\n\n.scout-batch-checkbox {\n  width: 16px;\n  height: 16px;\n  margin: 0;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-batch-checkbox:disabled {\n  cursor: not-allowed;\n}\n\n.scout-batch-message {\n  margin: 0;\n  padding: 15px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-batch-status {\n  position: relative;\n  margin: 9px 0 0;\n  padding: 8px 9px 8px 26px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f6f8f6;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n\n.scout-batch-status::before {\n  position: absolute;\n  top: 9px;\n  left: 9px;\n  width: 9px;\n  height: 9px;\n  border: 2px solid currentColor;\n  border-radius: 999px;\n  content: "";\n}\n\n.scout-batch-status[data-tone="success"] {\n  border-color: #9ed4bf;\n  background: #eff9f4;\n  color: #126b4c;\n}\n\n.scout-batch-status[data-tone="progress"] {\n  border-color: #a9bee9;\n  background: #f0f5ff;\n  color: #2452a8;\n}\n\n.scout-batch-status[data-tone="progress"]::before {\n  border-color: #2452a8;\n  border-right-color: transparent;\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-batch-status[data-tone="warning"] {\n  border-color: #e4c477;\n  background: #fff9eb;\n  color: #7d5516;\n}\n\n.scout-batch-status[data-tone="error"] {\n  border-color: #e4a1a8;\n  background: #fff3f4;\n  color: #a32f3d;\n}\n\n.scout-batch-status[hidden] {\n  display: none;\n}\n\n.scout-batch-note {\n  margin: 6px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-batch-note[data-tone="warn"] {\n  color: #92631d;\n}\n\n.scout-batch-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-batch-toolbar .scout-button {\n  min-height: 30px;\n  padding: 5px 9px;\n  font-size: 11px;\n}\n\n.scout-batch-load-more {\n  width: 100%;\n  min-height: 34px;\n  margin-top: 6px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font: inherit;\n  font-size: 10px;\n}\n\n.scout-batch-load-more:hover {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-suggestions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-suggestion {\n  display: inline-flex;\n  min-height: 28px;\n  max-width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease;\n}\n\n.scout-suggestion:hover {\n  border-color: #bdc7c0;\n  background: var(--scout-bg);\n}\n\n.scout-suggestion:active {\n  transform: translateY(1px) scale(0.985);\n  background: var(--scout-accent-soft);\n}\n\n.scout-suggestion-title {\n  overflow: hidden;\n  max-width: 215px;\n  font-size: 11px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-suggestion-source {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 9px;\n}\n\n.scout-record-head {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-record-head .scout-section-title {\n  flex: 0 0 auto;\n  margin-bottom: 0;\n}\n\n.scout-record-context {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n}\n\n.scout-record-item {\n  min-width: 0;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-reselect {\n  display: inline-flex;\n  min-height: 24px;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-weight: 650;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-reselect:hover {\n  border-color: #b9caf6;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-reselect:active {\n  transform: scale(0.96);\n}\n\n.scout-reselect .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record:focus {\n  outline: none;\n}\n\n.scout-record-rating-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 0;\n}\n\n.scout-record-value {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-rating-options {\n  display: grid;\n  grid-template-columns: repeat(10, minmax(0, 1fr));\n  gap: 3px;\n  margin-top: 6px;\n}\n\n.scout-rating-option {\n  display: grid;\n  min-width: 0;\n  height: 29px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n  place-items: center;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-review {\n  flex: 1;\n  min-height: 112px;\n  margin-top: 10px;\n  padding: 10px 11px;\n  line-height: 1.65;\n  resize: vertical;\n}\n\n.scout-review-display {\n  position: relative;\n  display: block;\n  flex: 1;\n  min-height: 112px;\n  margin: 10px 0 0;\n  padding: 17px 16px 14px 28px;\n  border: 1px solid #d9e2dc;\n  border-left: 3px solid var(--scout-accent);\n  border-radius: 7px;\n  outline: 0;\n  background: linear-gradient(135deg, #f8faf8, #f2f5f2);\n  color: #26312c;\n  cursor: text;\n}\n\n.scout-review-display:hover,\n.scout-review-display:focus-visible {\n  border-color: #b9c9bf;\n  box-shadow: inset 0 0 0 1px rgb(37 99 235 / 8%);\n}\n\n.scout-review-display-mark {\n  position: absolute;\n  top: 1px;\n  left: 9px;\n  color: color-mix(in srgb, var(--scout-accent) 54%, white);\n  font-family: Georgia, "Songti SC", serif;\n  font-size: 32px;\n  line-height: 1;\n}\n\n.scout-review-display-text {\n  display: block;\n  overflow-wrap: anywhere;\n  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;\n  font-size: 15px;\n  font-weight: 500;\n  line-height: 1.72;\n  white-space: pre-wrap;\n}\n\n.scout-rating-option:hover:not(:disabled) {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-rating-option:active:not(:disabled) {\n  transform: scale(0.94);\n}\n\n.scout-rating-option.is-selected {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-rating-option:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-footer {\n  display: grid;\n  min-width: 0;\n  gap: 7px;\n  margin-top: 9px;\n}\n\n.scout-record-footer .scout-footer-status {\n  min-width: 0;\n  overflow: hidden;\n  padding: 4px 6px;\n  border-radius: 5px;\n  color: var(--scout-muted);\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="progress"] {\n  background: #edf3ff;\n  color: #2452a8;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="success"] {\n  background: #eaf7f1;\n  color: #126b4c;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="warning"] {\n  background: #fff7e7;\n  color: #805713;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="error"] {\n  background: #fff0f2;\n  color: #a32f3d;\n}\n\n.scout-record-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n}\n\n.scout-record-actions .scout-button {\n  min-height: 30px;\n  padding: 4px 8px;\n  font-size: 10px;\n}\n\n@media (max-width: 520px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n.scout-record-remote-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  margin-top: 9px;\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 650;\n  text-decoration: none;\n}\n\n.scout-record-remote-link:hover {\n  text-decoration: underline;\n}\n\n.scout-record-remote-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record-remote-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 10px;\n  margin-top: 9px;\n}\n\n.scout-record-remote-bar .scout-record-remote-link {\n  margin-top: 0;\n}\n\n.scout-record-delete-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  margin-left: auto;\n  padding: 2px 6px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: #a32f3d;\n  font-size: 10px;\n  font-weight: 650;\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    border-color 120ms ease,\n    color 120ms ease;\n}\n\n.scout-record-delete-link:hover:not(:disabled) {\n  border-color: #f0c2c7;\n  background: #fff0f2;\n  color: #87212d;\n}\n\n.scout-record-delete-link:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-delete-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-delete-confirm {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e8b4ba;\n  border-radius: 7px;\n  background: #fff5f6;\n  color: #6e1f29;\n  box-shadow: 0 0 0 3px rgb(193 60 60 / 9%);\n}\n\n.scout-delete-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-delete-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n  color: var(--scout-bad);\n}\n\n.scout-delete-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-delete-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #f0cfd3;\n}\n\n.scout-delete-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-delete-copy strong,\n.scout-delete-copy span,\n.scout-delete-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-delete-copy strong {\n  font-size: 10px;\n}\n\n.scout-delete-copy span,\n.scout-delete-row code {\n  color: #8f3a45;\n  font-size: 9px;\n}\n\n.scout-delete-row code {\n  max-width: 128px;\n}\n\n.scout-delete-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-duplicate-warning {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e6c77a;\n  border-radius: 7px;\n  background: #fffaf0;\n  color: #5f4917;\n}\n\n.scout-duplicate-warning[data-kind="existing"] {\n  border-color: #e49b5a;\n  background: #fff5e9;\n  box-shadow: 0 0 0 3px rgb(228 155 90 / 12%);\n}\n\n.scout-duplicate-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-duplicate-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-duplicate-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-duplicate-list {\n  display: grid;\n  gap: 6px;\n}\n\n.scout-duplicate-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #ead9ad;\n}\n\n.scout-duplicate-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-duplicate-copy strong,\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-duplicate-copy strong {\n  font-size: 10px;\n}\n\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  color: #80672e;\n  font-size: 9px;\n}\n\n.scout-duplicate-row code {\n  max-width: 110px;\n}\n\n.scout-duplicate-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-empty {\n  padding: 18px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-diagnostics {\n  margin-top: 12px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-diagnostics summary {\n  cursor: pointer;\n}\n\n.scout-diagnostics ul {\n  margin: 7px 0 0;\n  padding-left: 18px;\n}\n\n.scout-field {\n  display: grid;\n  gap: 5px;\n  margin-top: 10px;\n}\n\n.scout-field:first-child {\n  margin-top: 0;\n}\n\n.scout-field > span,\n.scout-range-label {\n  color: #3d4641;\n  font-size: 11px;\n  font-weight: 650;\n}\n\n.scout-field-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n\n.scout-switch {\n  display: flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 3px 0;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.scout-switch input {\n  position: relative;\n  width: 34px;\n  height: 19px;\n  flex: 0 0 auto;\n  appearance: none;\n  border: 1px solid #c6ccc8;\n  border-radius: 999px;\n  background: #dfe3df;\n  cursor: pointer;\n  transition: background 120ms ease;\n}\n\n.scout-switch input::after {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 13px;\n  height: 13px;\n  border-radius: 999px;\n  background: #fff;\n  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);\n  content: "";\n  transition: transform 120ms ease;\n}\n\n.scout-switch input:checked {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n}\n\n.scout-switch input:checked::after {\n  transform: translateX(15px);\n}\n\n.scout-range-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.scout-range-head output {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-range {\n  width: 100%;\n  margin: 5px 0 0;\n  accent-color: var(--scout-accent);\n}\n\n.scout-note {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-note[data-tone="good"] {\n  color: #116b49;\n}\n\n.scout-note[data-tone="bad"] {\n  color: #a13c1d;\n}\n\n.scout-onboarding {\n  margin: 10px 0 12px;\n  padding: 10px 11px;\n  border: 1px solid #cdd9f2;\n  border-radius: 7px;\n  background: #f4f7fd;\n}\n\n.scout-onboarding h4 {\n  margin: 0;\n  color: #26334c;\n  font-size: 11px;\n  font-weight: 750;\n}\n\n.scout-onboarding h4 + * {\n  margin-top: 7px;\n}\n\n.scout-onboarding h4:not(:first-child) {\n  margin-top: 11px;\n  padding-top: 10px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-repo-roles {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n\n.scout-repo-role {\n  display: grid;\n  min-width: 0;\n  gap: 3px;\n  padding: 8px;\n  border: 1px solid #d7e1f3;\n  border-radius: 6px;\n  background: #fff;\n}\n\n.scout-repo-role-own {\n  border-color: #bccef0;\n  background: #edf3ff;\n}\n\n.scout-repo-role-label {\n  color: #62708a;\n  font-size: 9px;\n  font-weight: 750;\n}\n\n.scout-repo-role strong {\n  overflow: hidden;\n  color: #25334d;\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-repo-role small {\n  color: #657187;\n  font-size: 9px;\n  line-height: 1.4;\n}\n\n.scout-onboarding ol {\n  margin: 7px 0 9px;\n  padding-left: 18px;\n  color: #4e5c72;\n  font-size: 10px;\n  line-height: 1.55;\n}\n\n.scout-onboarding-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-setup-checklist {\n  display: grid;\n  gap: 4px;\n  margin-top: 9px;\n  padding-top: 9px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-setup-step {\n  display: grid;\n  min-height: 25px;\n  grid-template-columns: 14px minmax(0, 1fr) auto;\n  gap: 6px;\n  align-items: center;\n  color: #4e5c72;\n  font-size: 10px;\n}\n\n.scout-setup-step .lucide {\n  width: 13px;\n  height: 13px;\n  color: #9aa5b8;\n}\n\n.scout-setup-state {\n  overflow: hidden;\n  max-width: 150px;\n  color: #7d879a;\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-setup-step[data-state="ready"] .lucide,\n.scout-setup-step[data-state="ready"] .scout-setup-state {\n  color: #16845b;\n}\n\n.scout-setup-step[data-state="bad"] .lucide,\n.scout-setup-step[data-state="bad"] .scout-setup-state {\n  color: #b33245;\n}\n\n.scout-setup-step[data-state="bad"] {\n  color: #913044;\n}\n\n.scout-setup-summary {\n  margin: 2px 0 0;\n  color: #52627d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n.scout-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-footer-status {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-footer-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: 6px;\n}\n\n.scout-toast {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  left: 10px;\n  display: grid;\n  max-height: min(190px, calc(100% - 20px));\n  grid-template-columns: 22px minmax(0, 1fr) 22px;\n  gap: 9px;\n  align-items: start;\n  overflow: auto;\n  padding: 10px;\n  border: 1px solid rgb(255 255 255 / 18%);\n  border-radius: 8px;\n  background: #17201b;\n  color: #fff;\n  font-size: 11px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);\n  animation: scout-toast-in 160ms ease-out;\n  z-index: 8;\n}\n\n.scout-toast::after {\n  position: absolute;\n  right: 0;\n  bottom: 0;\n  left: 0;\n  height: 2px;\n  background: currentColor;\n  content: "";\n  opacity: 0.42;\n  transform-origin: left;\n}\n\n.scout-toast[data-auto-dismiss="true"]::after {\n  animation: scout-toast-progress var(--scout-toast-duration) linear forwards;\n}\n\n.scout-toast[data-tone="success"] {\n  border-color: #2d9d76;\n  background: #0f3d2e;\n}\n\n.scout-toast[data-tone="warning"] {\n  border-color: #d8a441;\n  background: #49330f;\n}\n\n.scout-toast[data-tone="error"] {\n  border-color: #e16d78;\n  background: #4b1720;\n}\n\n.scout-toast[data-tone="progress"] {\n  border-color: #7295e5;\n  background: #142b55;\n}\n\n.scout-toast-icon {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  border-radius: 999px;\n  background: rgb(255 255 255 / 10%);\n  place-items: center;\n}\n\n.scout-toast-icon .lucide {\n  width: 15px;\n  height: 15px;\n  stroke-width: 2.25;\n}\n\n.scout-toast-copy {\n  min-width: 0;\n}\n\n.scout-toast-title,\n.scout-toast-message {\n  display: block;\n  overflow-wrap: anywhere;\n}\n\n.scout-toast-title {\n  margin: 0 0 2px;\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-toast-message {\n  margin: 0;\n  color: rgb(255 255 255 / 78%);\n  line-height: 1.55;\n  white-space: pre-wrap;\n}\n\n.scout-toast-close {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: rgb(255 255 255 / 70%);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-toast-close:hover {\n  background: rgb(255 255 255 / 12%);\n  color: #fff;\n}\n\n.scout-toast-close .lucide {\n  width: 13px;\n  height: 13px;\n}\n\n@keyframes scout-toast-in {\n  from {\n    opacity: 0;\n    transform: translateY(5px);\n  }\n\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@keyframes scout-toast-progress {\n  from {\n    transform: scaleX(1);\n  }\n\n  to {\n    transform: scaleX(0);\n  }\n}\n\n@media (max-width: 520px) {\n  .scout-root {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher[data-site-mode="passive"] {\n    right: 0;\n    bottom: 0;\n  }\n\n  .scout-panel {\n    right: 12px;\n    bottom: 64px;\n    left: 12px;\n    width: auto;\n    height: min(720px, calc(100vh - 84px));\n    min-width: 0;\n    max-height: calc(100vh - 84px);\n  }\n\n  .scout-resize-handle {\n    display: none;\n  }\n\n  .scout-settings-window {\n    width: calc(100vw - 24px);\n    max-height: calc(100vh - 24px);\n  }\n\n  .scout-repo-roles {\n    grid-template-columns: 1fr;\n  }\n\n  .scout-setup-state {\n    max-width: 120px;\n  }\n}\n\n@container scout-panel (max-width: 380px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n@media (prefers-color-scheme: dark) {\n  :host {\n    --scout-bg: #eef0ed;\n    --scout-panel: #ffffff;\n    --scout-ink: #161917;\n    --scout-muted: #66706a;\n    --scout-line: #dfe3df;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  * {\n    scroll-behavior: auto !important;\n    transition: none !important;\n    animation-duration: 0.01ms !important;\n    animation-iteration-count: 1 !important;\n  }\n}\n\n.scout-mode-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-mode-switch {\n  display: inline-grid;\n  grid-template-columns: repeat(2, minmax(0, auto));\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f1f5f9;\n  gap: 2px;\n}\n\n.scout-mode-option {\n  min-height: 25px;\n  padding: 2px 10px;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 11px;\n  font-weight: 600;\n  transition:\n    background 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-mode-option.is-selected {\n  background: #fff;\n  color: var(--scout-ink);\n  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);\n}\n\n.scout-mode-option[data-mode="watching"].is-selected {\n  color: #0f766e;\n}\n\n.scout-mode-option:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-mode-hint {\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-mode-hint[data-tone="watching"] {\n  color: #0f766e;\n  font-weight: 600;\n}\n\n.scout-mode-hint[data-tone="locked"] {\n  color: #b45309;\n}\n\n.scout-episode-row {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin-bottom: 8px;\n  padding: 7px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f8fafc;\n}\n\n.scout-episode-row.is-known-watching {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n}\n\n.scout-episode-row.is-plan-to-watch {\n  border-color: #f3d17a;\n  background: #fffcf4;\n}\n\n.scout-episode-row[hidden] {\n  display: none;\n}\n\n.scout-episode-head {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 8px;\n}\n\n.scout-episode-meta {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n\n.scout-episode-primary {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n\n.scout-episode-primary .lucide {\n  width: 13px;\n  height: 13px;\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n}\n\n.scout-episode-row.is-known-watching .scout-episode-primary .lucide {\n  color: #0f766e;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-primary .lucide {\n  color: #b45309;\n}\n\n.scout-episode-label {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-label {\n  color: #8a5a00;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label::after {\n  margin-left: 5px;\n  opacity: 0.55;\n  content: "·";\n}\n\n.scout-episode-value {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-value {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-value.is-plan-to-watch {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border: 1px solid #f0c969;\n  border-radius: 999px;\n  background: #fef3c7;\n  color: #8a5a00;\n  font-size: 11px;\n  font-weight: 700;\n}\n\n.scout-episode-sub {\n  padding-left: 18px;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-sub {\n  color: #0f766e;\n  opacity: 0.84;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-sub {\n  color: #9a6700;\n  opacity: 0.88;\n}\n\n.scout-episode-sub[hidden] {\n  display: none;\n}\n\n.scout-episode-controls {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n  margin-left: auto;\n}\n\n.scout-episode-controls[hidden] {\n  display: none;\n}\n\n.scout-episode-latest-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.scout-episode-quick-next,\n.scout-episode-toggle {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-quick-next:not(:disabled),\n.scout-episode-row.is-plan-to-watch .scout-episode-quick-next:not(:disabled) {\n  border-color: #0f766e;\n  background: #fff;\n  color: #0f766e;\n}\n\n.scout-episode-quick-next:hover:not(:disabled),\n.scout-episode-toggle:hover:not(:disabled),\n.scout-episode-row.is-picker-open .scout-episode-toggle {\n  border-color: #0f766e;\n  color: #0f766e;\n  background: #ccfbf1;\n}\n\n.scout-episode-quick-next:disabled,\n.scout-episode-toggle:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-quick-next.is-caught-up:disabled {\n  border-color: #99f6e4;\n  background: #e6fffa;\n  color: #0f766e;\n  opacity: 0.86;\n}\n\n.scout-episode-quick-next .lucide,\n.scout-episode-toggle .lucide {\n  width: 12px;\n  height: 12px;\n  transition: transform 150ms ease;\n}\n\n.scout-episode-row.is-picker-open .scout-episode-toggle .lucide {\n  transform: rotate(180deg);\n}\n\n.scout-episode-picker {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-episode-picker[hidden] {\n  display: none;\n}\n\n.scout-episode-picker-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.scout-episode-quick-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.scout-episode-chip {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 2px;\n  height: 24px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\n.scout-episode-chip .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-episode-chip:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip:hover:not(:disabled) {\n  border-color: #c2850c;\n  color: #8a5a00;\n  background: #fef9ec;\n}\n\n.scout-episode-chip.is-selected {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 600;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip.is-selected {\n  border-color: #b7791f;\n  background: #d69e2e;\n  color: #fff;\n}\n\n.scout-episode-chip:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-jump {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-episode-input {\n  width: 52px;\n  height: 24px;\n  padding: 0 5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  appearance: textfield;\n  -moz-appearance: textfield;\n}\n\n.scout-episode-input::-webkit-outer-spin-button,\n.scout-episode-input::-webkit-inner-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.scout-episode-input:focus {\n  outline: none;\n  border-color: #0f766e;\n  box-shadow: 0 0 0 2px rgb(15 118 110 / 15%);\n}\n\n.scout-episode-input[aria-invalid="true"] {\n  border-color: var(--scout-bad);\n}\n\n.scout-episode-grid {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(0, 1fr));\n  gap: 5px;\n}\n\n.scout-episode-tile {\n  height: 28px;\n  padding: 0 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;\n}\n\n.scout-episode-tile:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-watched {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-unaired {\n  border-style: dashed;\n  color: var(--scout-muted);\n  opacity: 0.72;\n}\n\n.scout-episode-tile.is-selected {\n  border-color: #0f766e;\n  border-style: solid;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 700;\n  opacity: 1;\n}\n\n.scout-episode-tile:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-pager {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.scout-episode-pager[hidden] {\n  display: none;\n}\n\n.scout-episode-page-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  height: 25px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-episode-page-btn .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-episode-page-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-page-btn:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-page-select {\n  height: 25px;\n  padding: 0 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.scout-episode-source {\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.scout-manga-note {\n  margin-top: 10px;\n  padding: 6px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-panel);\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-manga-note[hidden] {\n  display: none;\n}\n\n.scout-result-head.has-cover .scout-manga-note {\n  grid-column: 1 / -1;\n  margin-top: 0;\n}\n\n.scout-manga-main {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 6px;\n}\n\n.scout-manga-trigger {\n  display: inline-flex;\n  flex: 1 1 auto;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 7px;\n  min-width: 0;\n  padding: 2px 5px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-ink);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-trigger:hover,\n.scout-manga-trigger:focus-visible {\n  background: var(--scout-bg);\n}\n\n.scout-manga-trigger.is-copied {\n  background: rgb(22 132 91 / 10%);\n}\n\n.scout-manga-label {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-good);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.scout-manga-label svg {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-manga-summary {\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-copy-hint {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 3px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  opacity: 0.72;\n  transition: opacity 140ms ease, color 140ms ease;\n}\n\n.scout-manga-copy-hint svg {\n  width: 10.5px;\n  height: 10.5px;\n}\n\n.scout-manga-trigger:hover .scout-manga-copy-hint,\n.scout-manga-trigger:focus-visible .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-ink);\n}\n\n.scout-manga-trigger.is-copied .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-good);\n}\n\n.scout-manga-links {\n  display: inline-flex;\n  flex: 0 0 auto;\n  flex-wrap: wrap;\n  gap: 4px;\n  margin-left: auto;\n}\n\n.scout-manga-links[hidden] {\n  display: none;\n}\n\n.scout-manga-link {\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  text-decoration: none;\n  transition: border-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-link:hover {\n  border-color: var(--scout-ink);\n  color: var(--scout-ink);\n}\n\n.scout-manga-range {\n  margin-top: 3px;\n  padding: 0 5px;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-range[hidden] {\n  display: none;\n}\n\n.scout-textarea {\n  width: 100%;\n  min-height: 58px;\n  padding: 7px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-manga-details {\n  margin-top: 8px;\n  padding: 8px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-manga-details > summary {\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.scout-manga-details[open] > summary {\n  margin-bottom: 8px;\n}\n\n.scout-confidence[data-tone="watching"] {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-overview[hidden] {\n  display: none;\n}\n\n.scout-watching-overview-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-watching-overview-head .scout-section-title {\n  margin: 0;\n}\n\n.scout-watching-count {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 18px;\n  height: 17px;\n  padding: 0 5px;\n  border: 1px solid #99f6e4;\n  border-radius: 999px;\n  background: #f0fdfa;\n  color: #0f766e;\n  font-size: 10px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-watching-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-watching-refresh:hover:not(:disabled) {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-refresh:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-watching-refresh .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-watching-overview-status {\n  margin: 0;\n  padding: 14px 8px;\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  text-align: center;\n}\n\n.scout-watching-overview-status[hidden] {\n  display: none;\n}\n\n.scout-watching-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.scout-watching-list[hidden] {\n  display: none;\n}\n\n.scout-watching-item {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px 6px 6px;\n  border: 1px solid var(--scout-line);\n  border-left: 3px solid #0f766e;\n  border-radius: 7px;\n  background: #f8fafc;\n  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;\n}\n\n.scout-watching-item.is-plan-to-watch {\n  border-left-color: #d6a935;\n  background: #fffcf4;\n}\n\n.scout-watching-item:hover {\n  border-color: #cbd5e1;\n  border-left-color: #0f766e;\n  background: #f0fdfa;\n}\n\n.scout-watching-item.is-plan-to-watch:hover {\n  border-color: #f3d17a;\n  border-left-color: #d6a935;\n  background: #fef9ec;\n}\n\n.scout-watching-item-main {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  gap: 9px;\n  min-width: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.scout-watching-thumb {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 34px;\n  height: 46px;\n  flex: 0 0 auto;\n  overflow: hidden;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #e6f4f1;\n}\n\n.scout-watching-thumb img {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-watching-thumb-fallback {\n  color: #0f766e;\n  font-size: 13px;\n  font-weight: 700;\n}\n\n.scout-watching-item-copy {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.scout-watching-item-title {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-size: 12.5px;\n  font-weight: 600;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-item-meta {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.scout-watching-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border: 1px solid #99f6e4;\n  border-radius: 999px;\n  background: #e6fffa;\n  color: #0f766e;\n  font-size: 10px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.35;\n  white-space: nowrap;\n}\n\n.scout-watching-pill.is-plan-to-watch {\n  border-color: #f0c969;\n  background: #fef3c7;\n  color: #8a5a00;\n}\n\n.scout-watching-pill.is-empty {\n  border-color: var(--scout-line);\n  background: #fff;\n  color: var(--scout-muted);\n  font-weight: 600;\n}\n\n.scout-watching-meta-text,\n.scout-watching-rating {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-rating {\n  flex: 0 0 auto;\n  color: #b45309;\n  font-weight: 600;\n}\n\n.scout-watching-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  flex: 0 0 auto;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;\n}\n\n.scout-watching-copy-btn .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-watching-copy-btn:hover {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-copy-btn.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-watching-overview-footer {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 7px;\n  padding-top: 6px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-watching-overview-footer[hidden] {\n  display: none;\n}\n\n.scout-watching-draft-link {\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  cursor: pointer;\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}\n\n.scout-watching-draft-link:hover {\n  color: #0f766e;\n}\n\n.scout-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 10px;\n}\n\n.scout-review-head + .scout-review,\n.scout-review-head + .scout-review + .scout-review-display {\n  margin-top: 5px;\n}\n\n.scout-lexicon-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-toggle .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-lexicon-toggle-caret {\n  transition: transform 140ms ease;\n}\n\n.scout-lexicon-toggle:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-toggle.is-open {\n  border-color: #b7caf7;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-toggle.is-open .scout-lexicon-toggle-caret {\n  transform: rotate(180deg);\n}\n\n.scout-lexicon-toggle:disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n\n.scout-lexicon {\n  margin-top: 7px;\n  padding: 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-lexicon[hidden] {\n  display: none;\n}\n\n.scout-lexicon-tabs {\n  display: flex;\n  align-items: center;\n  gap: 3px;\n  overflow-x: auto;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--scout-line);\n  scrollbar-width: none;\n}\n\n.scout-lexicon-tabs::-webkit-scrollbar {\n  display: none;\n}\n\n.scout-lexicon-tab {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  flex: 0 0 auto;\n  padding: 3px 7px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n\n.scout-lexicon-tab:hover {\n  background: rgba(255, 255, 255, 0.75);\n  color: var(--scout-ink);\n}\n\n.scout-lexicon-tab.is-active {\n  border-color: var(--scout-line);\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-weight: 600;\n}\n\n.scout-lexicon-tab-count {\n  font-size: 9.5px;\n  font-weight: 500;\n  color: var(--scout-muted);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-lexicon-tab-count[hidden] {\n  display: none;\n}\n\n.scout-lexicon-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.scout-lexicon-toolbar[hidden] {\n  display: none;\n}\n\n.scout-lexicon-search {\n  position: relative;\n  display: flex;\n  align-items: center;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-lexicon-search .lucide {\n  position: absolute;\n  left: 7px;\n  width: 11.5px;\n  height: 11.5px;\n  color: var(--scout-muted);\n  pointer-events: none;\n}\n\n.scout-lexicon-filter {\n  width: 100%;\n  height: 25px;\n  padding: 2px 7px 2px 24px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  line-height: 1.3;\n  outline: none;\n}\n\n.scout-lexicon-filter:focus {\n  border-color: var(--scout-accent);\n}\n\n.scout-lexicon-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 25px;\n  height: 25px;\n  flex: 0 0 auto;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;\n}\n\n.scout-lexicon-refresh .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-lexicon-refresh:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-refresh:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-lexicon-refresh.is-spinning .lucide {\n  animation: scout-lexicon-spin 0.8s linear infinite;\n}\n\n@keyframes scout-lexicon-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-lexicon-status {\n  margin-top: 6px;\n  font-size: 10.5px;\n  line-height: 1.4;\n  color: var(--scout-muted);\n}\n\n.scout-lexicon-status[data-tone="warn"] {\n  color: var(--scout-warn);\n}\n\n.scout-lexicon-status[data-tone="error"] {\n  color: var(--scout-bad);\n}\n\n.scout-lexicon-status[hidden] {\n  display: none;\n}\n\n.scout-lexicon-body {\n  margin-top: 7px;\n}\n\n.scout-lexicon-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  max-height: 146px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.scout-lexicon-chip {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  padding: 2.5px 7.5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  line-height: 1.35;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  cursor: pointer;\n  transition: transform 80ms ease, border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-chip[data-category="characters"] {\n  border-color: #d2e0fb;\n  background: #f1f6ff;\n  color: #1e40af;\n}\n\n.scout-lexicon-chip[data-category="actors"] {\n  border-color: #c7e9e0;\n  background: #effaf7;\n  color: #0f766e;\n}\n\n.scout-lexicon-chip[data-category="staff"] {\n  border-color: #eedbbb;\n  background: #fcf6ec;\n  color: #92400e;\n}\n\n.scout-lexicon-chip[data-category="tags"] {\n  border-color: #dfd8f6;\n  background: #f6f3fd;\n  color: #5b21b6;\n}\n\n.scout-lexicon-chip[data-category="dimensions"] {\n  border-color: #d8ddd8;\n  background: var(--scout-panel);\n  color: #3f4842;\n}\n\n.scout-lexicon-chip:hover {\n  filter: brightness(0.96);\n}\n\n.scout-lexicon-chip:active {\n  transform: scale(0.97);\n}\n\n.scout-lexicon-chip.is-inserted {\n  border-color: var(--scout-good);\n  background: var(--scout-good);\n  color: #fff;\n}\n\n.scout-lexicon-chip.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-lexicon-more {\n  display: inline-flex;\n  margin-top: 6px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--scout-accent);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-lexicon-more:hover {\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}\n\n.scout-lexicon-summary {\n  max-height: 132px;\n  overflow-y: auto;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  line-height: 1.6;\n  white-space: pre-wrap;\n  word-break: break-word;\n  user-select: text;\n}\n\n.scout-lexicon-summary-footer {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.scout-lexicon-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 25px;\n  padding: 0 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-copy-btn .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-lexicon-copy-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-lexicon-copy-btn.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-lexicon-copy-btn:disabled {\n  cursor: not-allowed;\n  opacity: 0.5;\n}\n\n.scout-lexicon-empty {\n  padding: 8px 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  text-align: center;\n}\n\n.scout-lexicon-hint {\n  margin-top: 6px;\n  padding-top: 5px;\n  border-top: 1px dashed var(--scout-line);\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n}\n\n.scout-lexicon-hint[hidden] {\n  display: none;\n}\n';
+  var panel_default = ':host {\n  all: initial;\n  --scout-bg: #f7f7f4;\n  --scout-panel: #ffffff;\n  --scout-ink: #161917;\n  --scout-muted: #66706a;\n  --scout-line: #dfe3df;\n  --scout-accent: #2563eb;\n  --scout-accent-soft: #e8efff;\n  --scout-good: #16845b;\n  --scout-warn: #b66a16;\n  --scout-bad: #c13c3c;\n  --scout-shadow: 0 18px 48px rgb(18 25 21 / 18%);\n  color: var(--scout-ink);\n  font-family:\n    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui,\n    sans-serif;\n  font-size: 14px;\n  line-height: 1.5;\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"],\n.scout-panel[data-page-kind="bilibili-follow"] {\n  --scout-accent: #e45886;\n  --scout-accent-soft: #fff0f5;\n  --scout-good: #be3e6a;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nbutton,\ninput,\nselect,\ntextarea {\n  font: inherit;\n}\n\nbutton {\n  color: inherit;\n  -webkit-tap-highlight-color: transparent;\n}\n\n.scout-root {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 2147483646;\n}\n\n.scout-launcher {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  display: grid;\n  width: 44px;\n  height: 44px;\n  padding: 0;\n  border: 1px solid rgb(255 255 255 / 22%);\n  border-radius: 9px;\n  background: #17201b;\n  color: #fff;\n  box-shadow: 0 8px 26px rgb(10 15 12 / 28%);\n  cursor: grab;\n  place-items: center;\n  touch-action: none;\n  user-select: none;\n  transition:\n    transform 140ms ease,\n    background 140ms ease,\n    width 140ms ease,\n    height 140ms ease,\n    border-radius 140ms ease;\n}\n\n.scout-launcher:hover {\n  background: #25312a;\n  transform: translateY(-1px);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"] {\n  border-color: rgb(255 255 255 / 42%);\n  background: #9f2f58;\n  box-shadow: 0 9px 28px rgb(133 31 70 / 34%);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"]:hover {\n  background: #b43a67;\n}\n\n.scout-launcher:active {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-launcher.is-dragging {\n  cursor: grabbing;\n  transform: none;\n  transition: none;\n}\n\n.scout-launcher-label {\n  display: none;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1;\n  writing-mode: vertical-rl;\n}\n\n.scout-launcher.is-side-docked {\n  display: flex;\n  width: 24px;\n  height: 64px;\n  flex-direction: column;\n  gap: 4px;\n  padding: 5px 2px;\n}\n\n.scout-launcher[data-site-mode="passive"] {\n  width: 21px;\n  height: 56px;\n  border-color: rgb(255 255 255 / 16%);\n  border-radius: 7px 0 0 7px;\n  opacity: 0.62;\n  transform: translateX(3px);\n}\n\n.scout-launcher[data-site-mode="passive"]:hover,\n.scout-launcher[data-site-mode="passive"]:focus-visible {\n  opacity: 1;\n  transform: translateX(0);\n}\n\n.scout-launcher.is-side-docked .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-label {\n  display: block;\n  font-size: 9px;\n}\n\n.scout-launcher.is-docked-left {\n  border-radius: 0 8px 8px 0;\n}\n\n.scout-launcher.is-docked-right {\n  border-radius: 8px 0 0 8px;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-dot {\n  top: 3px;\n  right: 2px;\n  width: 8px;\n  height: 8px;\n}\n\n.scout-root button:focus-visible,\n.scout-root input:focus-visible,\n.scout-root select:focus-visible,\n.scout-root textarea:focus-visible {\n  outline: 2px solid var(--scout-accent);\n  outline-offset: 2px;\n}\n\n.scout-launcher .lucide {\n  width: 21px;\n  height: 21px;\n}\n\n.scout-launcher-dot {\n  position: absolute;\n  top: -3px;\n  right: -3px;\n  width: 10px;\n  height: 10px;\n  border: 2px solid #fff;\n  border-radius: 999px;\n  background: var(--scout-muted);\n}\n\n.scout-launcher-dot[data-tone="good"] {\n  background: var(--scout-good);\n}\n\n.scout-launcher-dot[data-tone="warn"] {\n  background: var(--scout-warn);\n}\n\n.scout-launcher-dot[data-tone="bad"] {\n  background: var(--scout-bad);\n}\n\n.scout-panel {\n  position: fixed;\n  right: 20px;\n  bottom: 64px;\n  display: flex;\n  overflow: hidden;\n  width: min(420px, calc(100vw - 24px));\n  height: min(680px, calc(100vh - 96px));\n  min-width: 340px;\n  min-height: 420px;\n  max-width: calc(100vw - 24px);\n  max-height: calc(100vh - 24px);\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  container-name: scout-panel;\n  container-type: inline-size;\n}\n\n.scout-panel-header {\n  cursor: grab;\n  touch-action: none;\n}\n\n.scout-panel.is-dragging,\n.scout-panel.is-dragging .scout-panel-header {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.scout-panel.is-dragging .scout-panel-header {\n  background: var(--scout-bg);\n}\n\n.scout-panel.is-resizing,\n.scout-panel.is-resizing * {\n  cursor: nwse-resize !important;\n  user-select: none;\n}\n\n.scout-resize-handle {\n  position: absolute;\n  right: 2px;\n  bottom: 2px;\n  z-index: 5;\n  width: 25px;\n  height: 25px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  cursor: nwse-resize;\n  touch-action: none;\n}\n\n.scout-resize-handle::before,\n.scout-resize-handle::after {\n  position: absolute;\n  right: 5px;\n  bottom: 5px;\n  width: 10px;\n  height: 10px;\n  border-right: 2px solid #9aa39d;\n  border-bottom: 2px solid #9aa39d;\n  content: "";\n}\n\n.scout-resize-handle::after {\n  right: 9px;\n  bottom: 9px;\n  width: 5px;\n  height: 5px;\n  opacity: 0.55;\n}\n\n.scout-drag-indicator {\n  display: inline-grid;\n  width: 24px;\n  height: 30px;\n  flex: 0 0 auto;\n  color: #98a09b;\n  place-items: center;\n}\n\n.scout-drag-indicator .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-dock-button:hover {\n  color: var(--scout-accent);\n}\n\n.scout-settings-backdrop {\n  position: fixed;\n  z-index: 2147483645;\n  inset: 0;\n  background: rgb(12 18 14 / 24%);\n}\n\n.scout-cover-viewer {\n  position: fixed;\n  z-index: 2147483647;\n  display: grid;\n  padding: 28px;\n  background: rgb(7 11 9 / 88%);\n  cursor: zoom-out;\n  inset: 0;\n  place-items: center;\n}\n\n.scout-cover-viewer-image {\n  display: block;\n  width: auto;\n  max-width: min(92vw, 900px);\n  height: auto;\n  max-height: min(84vh, 1100px);\n  border: 1px solid rgb(255 255 255 / 24%);\n  border-radius: 10px;\n  object-fit: contain;\n  box-shadow: 0 30px 90px rgb(0 0 0 / 50%);\n  cursor: default;\n}\n\n.scout-cover-viewer-title {\n  position: absolute;\n  right: 28px;\n  bottom: 18px;\n  left: 28px;\n  margin: 0;\n  color: rgb(255 255 255 / 72%);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-cover-viewer-close {\n  position: absolute;\n  top: 18px;\n  right: 18px;\n  border-color: rgb(255 255 255 / 28%);\n  background: rgb(15 22 18 / 76%);\n  color: #fff;\n  cursor: pointer;\n}\n\n.scout-settings-window {\n  position: fixed;\n  top: 50%;\n  left: 50%;\n  z-index: 2147483647;\n  display: flex;\n  overflow: hidden;\n  width: min(430px, calc(100vw - 24px));\n  max-height: min(780px, calc(100vh - 48px));\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  transform: translate(-50%, -50%);\n}\n\n.scout-panel[hidden],\n.scout-settings-window[hidden],\n.scout-settings-backdrop[hidden],\n.scout-view[hidden],\n[hidden] {\n  display: none !important;\n}\n\n.scout-header {\n  display: flex;\n  min-height: 54px;\n  align-items: center;\n  gap: 10px;\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-brand-mark {\n  display: grid;\n  width: 30px;\n  height: 30px;\n  flex: 0 0 auto;\n  border-radius: 7px;\n  background: #17201b;\n  color: #fff;\n  place-items: center;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-brand-mark {\n  background: #9f2f58;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-section-title .lucide {\n  color: #c74574;\n}\n\n.scout-brand-mark .lucide {\n  width: 17px;\n  height: 17px;\n}\n\n.scout-brand {\n  min-width: 0;\n  flex: 1;\n}\n\n.scout-brand-title {\n  overflow: hidden;\n  margin: 0;\n  font-size: 14px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1.25;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-brand-state {\n  overflow: hidden;\n  margin: 2px 0 0;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-icon-button {\n  display: inline-grid;\n  width: 30px;\n  height: 30px;\n  padding: 0;\n  flex: 0 0 auto;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-icon-button:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-icon-button .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-body {\n  overflow: auto;\n  min-height: 0;\n  flex: 1;\n  overscroll-behavior: contain;\n}\n\n.scout-view {\n  padding: 14px;\n}\n\n.scout-result-head {\n  padding: 4px 2px 13px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-result-head.has-cover {\n  display: grid;\n  grid-template-columns: clamp(96px, 29%, 148px) minmax(0, 1fr);\n  gap: 14px;\n  align-items: start;\n}\n\n.scout-result-copy {\n  min-width: 0;\n}\n\n.scout-cover {\n  display: block;\n  overflow: hidden;\n  width: 100%;\n  padding: 0;\n  aspect-ratio: 3 / 4;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n  cursor: zoom-in;\n  box-shadow: 0 8px 20px rgb(19 28 23 / 12%);\n  transition:\n    transform 140ms ease,\n    box-shadow 140ms ease;\n}\n\n.scout-cover:hover:not(:disabled) {\n  transform: translateY(-1px);\n  box-shadow: 0 12px 26px rgb(19 28 23 / 18%);\n}\n\n.scout-cover-image {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-eyebrow {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 7px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n}\n\n.scout-confidence {\n  display: inline-flex;\n  align-items: center;\n  min-height: 19px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n}\n\n.scout-confidence[data-tone="good"] {\n  background: #e5f5ed;\n  color: #116b49;\n}\n\n.scout-confidence[data-tone="warn"] {\n  background: #fff1df;\n  color: #8a4c0a;\n}\n\n.scout-title {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 760;\n  letter-spacing: 0;\n  line-height: 1.2;\n  overflow-wrap: anywhere;\n}\n\n.scout-subtitle {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 12px;\n  overflow-wrap: anywhere;\n}\n\n.scout-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 12px;\n}\n\n.scout-button {\n  display: inline-flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 650;\n  text-decoration: none;\n  cursor: pointer;\n  transition:\n    transform 110ms ease,\n    border-color 110ms ease,\n    background 110ms ease,\n    box-shadow 110ms ease;\n}\n\n.scout-button:hover {\n  background: var(--scout-bg);\n}\n\n.scout-button:active:not(:disabled) {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-button.is-confirmed {\n  animation: scout-confirm 420ms ease;\n}\n\n.scout-button[data-variant="primary"] {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-button[data-variant="primary"]:hover {\n  background: #1d4fd0;\n}\n\n.scout-button[data-variant="danger"] {\n  border-color: var(--scout-bad);\n  background: var(--scout-bad);\n  color: #fff;\n}\n\n.scout-button[data-variant="danger"]:hover:not(:disabled) {\n  border-color: #a62f2f;\n  background: #a62f2f;\n}\n\n.scout-button:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-button .lucide {\n  width: 14px;\n  height: 14px;\n}\n\n.scout-spin {\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-button.is-loading .lucide {\n  animation: scout-spin 900ms linear infinite;\n}\n\n@keyframes scout-confirm {\n  0% {\n    box-shadow: 0 0 0 0 rgb(37 99 235 / 32%);\n  }\n\n  100% {\n    box-shadow: 0 0 0 8px rgb(37 99 235 / 0%);\n  }\n}\n\n@keyframes scout-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-search {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 12px;\n}\n\n.scout-search-field {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-search-field > .lucide {\n  position: absolute;\n  top: 50%;\n  left: 10px;\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.scout-search .scout-button {\n  flex-shrink: 0;\n  min-height: 34px;\n}\n\n.scout-search input,\n.scout-field input,\n.scout-field select,\n.scout-review {\n  width: 100%;\n  min-height: 34px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fff;\n  color: var(--scout-ink);\n}\n\n.scout-search input {\n  padding: 6px 9px 6px 32px;\n}\n\n.scout-field input,\n.scout-field select {\n  padding: 6px 9px;\n}\n\n.scout-field input::placeholder {\n  color: #929a95;\n}\n\n.scout-review {\n  min-height: 82px;\n  margin-top: 10px;\n  padding: 8px 9px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-review:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-evidence {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 9px;\n}\n\n.scout-evidence-item {\n  display: inline-flex;\n  min-height: 22px;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: var(--scout-bg);\n  color: #4e5752;\n  font-size: 10px;\n  font-weight: 650;\n}\n\n.scout-evidence-item .lucide {\n  width: 12px;\n  height: 12px;\n  color: var(--scout-muted);\n}\n\n.scout-section {\n  padding: 14px 0;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-section:first-child {\n  padding-top: 0;\n  border-top: 0;\n}\n\n.scout-section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0 0 10px;\n  font-size: 12px;\n  font-weight: 750;\n  letter-spacing: 0;\n}\n\n.scout-section-title .lucide {\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n}\n\n.scout-list {\n  display: grid;\n  gap: 0;\n  margin: 7px 0 0;\n}\n\n.scout-list-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 10px;\n  align-items: center;\n  padding: 8px 7px;\n  border: 0;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  background: transparent;\n  color: var(--scout-ink);\n  font: inherit;\n  text-align: left;\n  transition:\n    transform 100ms ease,\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-list-row:first-child {\n  border-top: 0;\n}\n\nbutton.scout-list-row {\n  cursor: pointer;\n}\n\nbutton.scout-list-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\nbutton.scout-list-row:active {\n  transform: scale(0.988);\n  background: var(--scout-accent-soft);\n}\n\n.scout-list-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #b9caf6;\n}\n\n.scout-list-copy {\n  min-width: 0;\n}\n\n.scout-list-title {\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-list-meta {\n  overflow: hidden;\n  margin-top: 2px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-score {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-row-tail {\n  display: inline-flex;\n  min-width: 48px;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 4px;\n}\n\n.scout-row-check {\n  display: inline-grid;\n  width: 17px;\n  height: 17px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  color: #fff;\n  opacity: 0;\n  place-items: center;\n  transform: scale(0.7);\n  transition:\n    opacity 120ms ease,\n    transform 120ms ease;\n}\n\n.scout-row-check .lucide {\n  width: 11px;\n  height: 11px;\n  stroke-width: 3;\n}\n\n.scout-list-row.is-selected .scout-row-check {\n  opacity: 1;\n  transform: scale(1);\n}\n\n.scout-batch-heading {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-batch-heading .scout-section-title {\n  min-width: 0;\n  margin-bottom: 0;\n}\n\n.scout-batch-heading .scout-section-title span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-summary {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress {\n  margin-top: 9px;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fafbfa;\n}\n\n.scout-batch-progress-copy {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  color: var(--scout-muted);\n  font-size: 10px;\n}\n\n.scout-batch-progress-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-progress-value {\n  flex: 0 0 auto;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress-bar {\n  position: relative;\n  overflow: hidden;\n  height: 4px;\n  margin-top: 7px;\n  border-radius: 999px;\n  background: #e7ebe8;\n}\n\n.scout-batch-progress-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--scout-accent);\n  transition: width 160ms ease;\n}\n\n.scout-batch-progress-bar[data-mode="indeterminate"]\n  .scout-batch-progress-fill {\n  width: 38%;\n  animation: scout-progress-indeterminate 1.15s ease-in-out infinite;\n}\n\n.scout-batch-list {\n  margin-top: 8px;\n}\n\n.scout-batch-skeleton {\n  display: grid;\n}\n\n.scout-batch-skeleton-row {\n  display: grid;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) 42px;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-batch-skeleton-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-skeleton-check,\n.scout-batch-skeleton-title,\n.scout-batch-skeleton-meta,\n.scout-batch-skeleton-tail {\n  display: block;\n  border-radius: 4px;\n  background: #e7ebe8;\n  animation: scout-skeleton-pulse 1.1s ease-in-out infinite alternate;\n}\n\n.scout-batch-skeleton-check {\n  width: 15px;\n  height: 15px;\n  border-radius: 4px;\n}\n\n.scout-batch-skeleton-copy {\n  display: grid;\n  gap: 5px;\n}\n\n.scout-batch-skeleton-title {\n  width: min(76%, 180px);\n  height: 9px;\n}\n\n.scout-batch-skeleton-meta {\n  width: min(48%, 120px);\n  height: 7px;\n}\n\n.scout-batch-skeleton-tail {\n  width: 40px;\n  height: 7px;\n}\n\n@keyframes scout-progress-indeterminate {\n  from {\n    transform: translateX(-105%);\n  }\n\n  to {\n    transform: translateX(270%);\n  }\n}\n\n@keyframes scout-skeleton-pulse {\n  from {\n    opacity: 0.5;\n  }\n\n  to {\n    opacity: 0.95;\n  }\n}\n\n.scout-batch-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) auto;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-batch-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\n.scout-batch-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #e1a7ba;\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-accent) 35%, white);\n}\n\n.scout-batch-row.is-unmatched {\n  cursor: default;\n  opacity: 0.62;\n}\n\n.scout-batch-checkbox {\n  width: 16px;\n  height: 16px;\n  margin: 0;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-batch-checkbox:disabled {\n  cursor: not-allowed;\n}\n\n.scout-batch-message {\n  margin: 0;\n  padding: 15px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-batch-status {\n  position: relative;\n  margin: 9px 0 0;\n  padding: 8px 9px 8px 26px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f6f8f6;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n\n.scout-batch-status::before {\n  position: absolute;\n  top: 9px;\n  left: 9px;\n  width: 9px;\n  height: 9px;\n  border: 2px solid currentColor;\n  border-radius: 999px;\n  content: "";\n}\n\n.scout-batch-status[data-tone="success"] {\n  border-color: #9ed4bf;\n  background: #eff9f4;\n  color: #126b4c;\n}\n\n.scout-batch-status[data-tone="progress"] {\n  border-color: #a9bee9;\n  background: #f0f5ff;\n  color: #2452a8;\n}\n\n.scout-batch-status[data-tone="progress"]::before {\n  border-color: #2452a8;\n  border-right-color: transparent;\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-batch-status[data-tone="warning"] {\n  border-color: #e4c477;\n  background: #fff9eb;\n  color: #7d5516;\n}\n\n.scout-batch-status[data-tone="error"] {\n  border-color: #e4a1a8;\n  background: #fff3f4;\n  color: #a32f3d;\n}\n\n.scout-batch-status[hidden] {\n  display: none;\n}\n\n.scout-batch-note {\n  margin: 6px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-batch-note[data-tone="warn"] {\n  color: #92631d;\n}\n\n.scout-batch-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-batch-toolbar .scout-button {\n  min-height: 30px;\n  padding: 5px 9px;\n  font-size: 11px;\n}\n\n.scout-batch-load-more {\n  width: 100%;\n  min-height: 34px;\n  margin-top: 6px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font: inherit;\n  font-size: 10px;\n}\n\n.scout-batch-load-more:hover {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-suggestions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-suggestion {\n  display: inline-flex;\n  min-height: 28px;\n  max-width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease;\n}\n\n.scout-suggestion:hover {\n  border-color: #bdc7c0;\n  background: var(--scout-bg);\n}\n\n.scout-suggestion:active {\n  transform: translateY(1px) scale(0.985);\n  background: var(--scout-accent-soft);\n}\n\n.scout-suggestion-title {\n  overflow: hidden;\n  max-width: 215px;\n  font-size: 11px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-suggestion-source {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 9px;\n}\n\n.scout-record-head {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-record-head .scout-section-title {\n  flex: 0 0 auto;\n  margin-bottom: 0;\n}\n\n.scout-record-context {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n}\n\n.scout-record-item {\n  min-width: 0;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-reselect {\n  display: inline-flex;\n  min-height: 24px;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-weight: 650;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-reselect:hover {\n  border-color: #b9caf6;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-reselect:active {\n  transform: scale(0.96);\n}\n\n.scout-reselect .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record:focus {\n  outline: none;\n}\n\n.scout-record-rating-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 0;\n}\n\n.scout-record-value {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-rating-options {\n  display: grid;\n  grid-template-columns: repeat(10, minmax(0, 1fr));\n  gap: 3px;\n  margin-top: 6px;\n}\n\n.scout-rating-option {\n  display: grid;\n  min-width: 0;\n  height: 29px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n  place-items: center;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-review {\n  flex: 1;\n  min-height: 112px;\n  margin-top: 10px;\n  padding: 10px 11px;\n  line-height: 1.65;\n  resize: vertical;\n}\n\n.scout-review-display {\n  position: relative;\n  display: block;\n  flex: 1;\n  min-height: 112px;\n  margin: 10px 0 0;\n  padding: 17px 16px 14px 28px;\n  border: 1px solid #d9e2dc;\n  border-left: 3px solid var(--scout-accent);\n  border-radius: 7px;\n  outline: 0;\n  background: linear-gradient(135deg, #f8faf8, #f2f5f2);\n  color: #26312c;\n  cursor: text;\n}\n\n.scout-review-display:hover,\n.scout-review-display:focus-visible {\n  border-color: #b9c9bf;\n  box-shadow: inset 0 0 0 1px rgb(37 99 235 / 8%);\n}\n\n.scout-review-display-mark {\n  position: absolute;\n  top: 1px;\n  left: 9px;\n  color: color-mix(in srgb, var(--scout-accent) 54%, white);\n  font-family: Georgia, "Songti SC", serif;\n  font-size: 32px;\n  line-height: 1;\n}\n\n.scout-review-display-text {\n  display: block;\n  overflow-wrap: anywhere;\n  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;\n  font-size: 15px;\n  font-weight: 500;\n  line-height: 1.72;\n  white-space: pre-wrap;\n}\n\n.scout-rating-option:hover:not(:disabled) {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-rating-option:active:not(:disabled) {\n  transform: scale(0.94);\n}\n\n.scout-rating-option.is-selected {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-rating-option:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-footer {\n  display: grid;\n  min-width: 0;\n  gap: 7px;\n  margin-top: 9px;\n}\n\n.scout-record-footer .scout-footer-status {\n  min-width: 0;\n  overflow: hidden;\n  padding: 4px 6px;\n  border-radius: 5px;\n  color: var(--scout-muted);\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="progress"] {\n  background: #edf3ff;\n  color: #2452a8;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="success"] {\n  background: #eaf7f1;\n  color: #126b4c;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="warning"] {\n  background: #fff7e7;\n  color: #805713;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="error"] {\n  background: #fff0f2;\n  color: #a32f3d;\n}\n\n.scout-record-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n}\n\n.scout-record-actions .scout-button {\n  min-height: 30px;\n  padding: 4px 8px;\n  font-size: 10px;\n}\n\n@media (max-width: 520px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n.scout-record-remote-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  margin-top: 9px;\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 650;\n  text-decoration: none;\n}\n\n.scout-record-remote-link:hover {\n  text-decoration: underline;\n}\n\n.scout-record-remote-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record-remote-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 10px;\n  margin-top: 9px;\n}\n\n.scout-record-remote-bar .scout-record-remote-link {\n  margin-top: 0;\n}\n\n.scout-record-delete-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  margin-left: auto;\n  padding: 2px 6px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: #a32f3d;\n  font-size: 10px;\n  font-weight: 650;\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    border-color 120ms ease,\n    color 120ms ease;\n}\n\n.scout-record-delete-link:hover:not(:disabled) {\n  border-color: #f0c2c7;\n  background: #fff0f2;\n  color: #87212d;\n}\n\n.scout-record-delete-link:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-delete-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-delete-confirm {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e8b4ba;\n  border-radius: 7px;\n  background: #fff5f6;\n  color: #6e1f29;\n  box-shadow: 0 0 0 3px rgb(193 60 60 / 9%);\n}\n\n.scout-delete-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-delete-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n  color: var(--scout-bad);\n}\n\n.scout-delete-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-delete-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #f0cfd3;\n}\n\n.scout-delete-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-delete-copy strong,\n.scout-delete-copy span,\n.scout-delete-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-delete-copy strong {\n  font-size: 10px;\n}\n\n.scout-delete-copy span,\n.scout-delete-row code {\n  color: #8f3a45;\n  font-size: 9px;\n}\n\n.scout-delete-row code {\n  max-width: 128px;\n}\n\n.scout-delete-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-duplicate-warning {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e6c77a;\n  border-radius: 7px;\n  background: #fffaf0;\n  color: #5f4917;\n}\n\n.scout-duplicate-warning[data-kind="existing"] {\n  border-color: #e49b5a;\n  background: #fff5e9;\n  box-shadow: 0 0 0 3px rgb(228 155 90 / 12%);\n}\n\n.scout-duplicate-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-duplicate-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-duplicate-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-duplicate-list {\n  display: grid;\n  gap: 6px;\n}\n\n.scout-duplicate-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #ead9ad;\n}\n\n.scout-duplicate-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-duplicate-copy strong,\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-duplicate-copy strong {\n  font-size: 10px;\n}\n\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  color: #80672e;\n  font-size: 9px;\n}\n\n.scout-duplicate-row code {\n  max-width: 110px;\n}\n\n.scout-duplicate-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-empty {\n  padding: 18px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-diagnostics {\n  margin-top: 12px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-diagnostics summary {\n  cursor: pointer;\n}\n\n.scout-diagnostics ul {\n  margin: 7px 0 0;\n  padding-left: 18px;\n}\n\n.scout-field {\n  display: grid;\n  gap: 5px;\n  margin-top: 10px;\n}\n\n.scout-field:first-child {\n  margin-top: 0;\n}\n\n.scout-field > span,\n.scout-range-label {\n  color: #3d4641;\n  font-size: 11px;\n  font-weight: 650;\n}\n\n.scout-field-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n\n.scout-switch {\n  display: flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 3px 0;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.scout-switch input {\n  position: relative;\n  width: 34px;\n  height: 19px;\n  flex: 0 0 auto;\n  appearance: none;\n  border: 1px solid #c6ccc8;\n  border-radius: 999px;\n  background: #dfe3df;\n  cursor: pointer;\n  transition: background 120ms ease;\n}\n\n.scout-switch input::after {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 13px;\n  height: 13px;\n  border-radius: 999px;\n  background: #fff;\n  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);\n  content: "";\n  transition: transform 120ms ease;\n}\n\n.scout-switch input:checked {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n}\n\n.scout-switch input:checked::after {\n  transform: translateX(15px);\n}\n\n.scout-range-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.scout-range-head output {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-range {\n  width: 100%;\n  margin: 5px 0 0;\n  accent-color: var(--scout-accent);\n}\n\n.scout-note {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-note[data-tone="good"] {\n  color: #116b49;\n}\n\n.scout-note[data-tone="bad"] {\n  color: #a13c1d;\n}\n\n.scout-onboarding {\n  margin: 10px 0 12px;\n  padding: 10px 11px;\n  border: 1px solid #cdd9f2;\n  border-radius: 7px;\n  background: #f4f7fd;\n}\n\n.scout-onboarding h4 {\n  margin: 0;\n  color: #26334c;\n  font-size: 11px;\n  font-weight: 750;\n}\n\n.scout-onboarding h4 + * {\n  margin-top: 7px;\n}\n\n.scout-onboarding h4:not(:first-child) {\n  margin-top: 11px;\n  padding-top: 10px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-repo-roles {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n\n.scout-repo-role {\n  display: grid;\n  min-width: 0;\n  gap: 3px;\n  padding: 8px;\n  border: 1px solid #d7e1f3;\n  border-radius: 6px;\n  background: #fff;\n}\n\n.scout-repo-role-own {\n  border-color: #bccef0;\n  background: #edf3ff;\n}\n\n.scout-repo-role-label {\n  color: #62708a;\n  font-size: 9px;\n  font-weight: 750;\n}\n\n.scout-repo-role strong {\n  overflow: hidden;\n  color: #25334d;\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-repo-role small {\n  color: #657187;\n  font-size: 9px;\n  line-height: 1.4;\n}\n\n.scout-onboarding ol {\n  margin: 7px 0 9px;\n  padding-left: 18px;\n  color: #4e5c72;\n  font-size: 10px;\n  line-height: 1.55;\n}\n\n.scout-onboarding-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-setup-checklist {\n  display: grid;\n  gap: 4px;\n  margin-top: 9px;\n  padding-top: 9px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-setup-step {\n  display: grid;\n  min-height: 25px;\n  grid-template-columns: 14px minmax(0, 1fr) auto;\n  gap: 6px;\n  align-items: center;\n  color: #4e5c72;\n  font-size: 10px;\n}\n\n.scout-setup-step .lucide {\n  width: 13px;\n  height: 13px;\n  color: #9aa5b8;\n}\n\n.scout-setup-state {\n  overflow: hidden;\n  max-width: 150px;\n  color: #7d879a;\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-setup-step[data-state="ready"] .lucide,\n.scout-setup-step[data-state="ready"] .scout-setup-state {\n  color: #16845b;\n}\n\n.scout-setup-step[data-state="bad"] .lucide,\n.scout-setup-step[data-state="bad"] .scout-setup-state {\n  color: #b33245;\n}\n\n.scout-setup-step[data-state="bad"] {\n  color: #913044;\n}\n\n.scout-setup-summary {\n  margin: 2px 0 0;\n  color: #52627d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n.scout-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-footer-status {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-footer-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: 6px;\n}\n\n.scout-toast {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  left: 10px;\n  display: grid;\n  max-height: min(190px, calc(100% - 20px));\n  grid-template-columns: 22px minmax(0, 1fr) 22px;\n  gap: 9px;\n  align-items: start;\n  overflow: auto;\n  padding: 10px;\n  border: 1px solid rgb(255 255 255 / 18%);\n  border-radius: 8px;\n  background: #17201b;\n  color: #fff;\n  font-size: 11px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);\n  animation: scout-toast-in 160ms ease-out;\n  z-index: 8;\n}\n\n.scout-toast::after {\n  position: absolute;\n  right: 0;\n  bottom: 0;\n  left: 0;\n  height: 2px;\n  background: currentColor;\n  content: "";\n  opacity: 0.42;\n  transform-origin: left;\n}\n\n.scout-toast[data-auto-dismiss="true"]::after {\n  animation: scout-toast-progress var(--scout-toast-duration) linear forwards;\n}\n\n.scout-toast[data-tone="success"] {\n  border-color: #2d9d76;\n  background: #0f3d2e;\n}\n\n.scout-toast[data-tone="warning"] {\n  border-color: #d8a441;\n  background: #49330f;\n}\n\n.scout-toast[data-tone="error"] {\n  border-color: #e16d78;\n  background: #4b1720;\n}\n\n.scout-toast[data-tone="progress"] {\n  border-color: #7295e5;\n  background: #142b55;\n}\n\n.scout-toast-icon {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  border-radius: 999px;\n  background: rgb(255 255 255 / 10%);\n  place-items: center;\n}\n\n.scout-toast-icon .lucide {\n  width: 15px;\n  height: 15px;\n  stroke-width: 2.25;\n}\n\n.scout-toast-copy {\n  min-width: 0;\n}\n\n.scout-toast-title,\n.scout-toast-message {\n  display: block;\n  overflow-wrap: anywhere;\n}\n\n.scout-toast-title {\n  margin: 0 0 2px;\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-toast-message {\n  margin: 0;\n  color: rgb(255 255 255 / 78%);\n  line-height: 1.55;\n  white-space: pre-wrap;\n}\n\n.scout-toast-close {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: rgb(255 255 255 / 70%);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-toast-close:hover {\n  background: rgb(255 255 255 / 12%);\n  color: #fff;\n}\n\n.scout-toast-close .lucide {\n  width: 13px;\n  height: 13px;\n}\n\n@keyframes scout-toast-in {\n  from {\n    opacity: 0;\n    transform: translateY(5px);\n  }\n\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@keyframes scout-toast-progress {\n  from {\n    transform: scaleX(1);\n  }\n\n  to {\n    transform: scaleX(0);\n  }\n}\n\n@media (max-width: 520px) {\n  .scout-root {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher[data-site-mode="passive"] {\n    right: 0;\n    bottom: 0;\n  }\n\n  .scout-panel {\n    right: 12px;\n    bottom: 64px;\n    left: 12px;\n    width: auto;\n    height: min(720px, calc(100vh - 84px));\n    min-width: 0;\n    max-height: calc(100vh - 84px);\n  }\n\n  .scout-resize-handle {\n    display: none;\n  }\n\n  .scout-settings-window {\n    width: calc(100vw - 24px);\n    max-height: calc(100vh - 24px);\n  }\n\n  .scout-repo-roles {\n    grid-template-columns: 1fr;\n  }\n\n  .scout-setup-state {\n    max-width: 120px;\n  }\n}\n\n@container scout-panel (max-width: 380px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n@media (prefers-color-scheme: dark) {\n  :host {\n    --scout-bg: #eef0ed;\n    --scout-panel: #ffffff;\n    --scout-ink: #161917;\n    --scout-muted: #66706a;\n    --scout-line: #dfe3df;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  * {\n    scroll-behavior: auto !important;\n    transition: none !important;\n    animation-duration: 0.01ms !important;\n    animation-iteration-count: 1 !important;\n  }\n}\n\n.scout-mode-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-mode-switch {\n  display: inline-grid;\n  grid-template-columns: repeat(2, minmax(0, auto));\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f1f5f9;\n  gap: 2px;\n}\n\n.scout-mode-option {\n  min-height: 25px;\n  padding: 2px 10px;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 11px;\n  font-weight: 600;\n  transition:\n    background 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-mode-option.is-selected {\n  background: #fff;\n  color: var(--scout-ink);\n  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);\n}\n\n.scout-mode-option[data-mode="watching"].is-selected {\n  color: #0f766e;\n}\n\n.scout-mode-option:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-mode-hint {\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-mode-hint[data-tone="watching"] {\n  color: #0f766e;\n  font-weight: 600;\n}\n\n.scout-mode-hint[data-tone="locked"] {\n  color: #b45309;\n}\n\n.scout-episode-row {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin-bottom: 8px;\n  padding: 7px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f8fafc;\n}\n\n.scout-episode-row.is-known-watching {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n}\n\n.scout-episode-row.is-plan-to-watch {\n  border-color: #f3d17a;\n  background: #fffcf4;\n}\n\n.scout-episode-row[hidden] {\n  display: none;\n}\n\n.scout-episode-head {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 8px;\n}\n\n.scout-episode-meta {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n\n.scout-episode-primary {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n\n.scout-episode-primary .lucide {\n  width: 13px;\n  height: 13px;\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n}\n\n.scout-episode-row.is-known-watching .scout-episode-primary .lucide {\n  color: #0f766e;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-primary .lucide {\n  color: #b45309;\n}\n\n.scout-episode-label {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-label {\n  color: #8a5a00;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label::after {\n  margin-left: 5px;\n  opacity: 0.55;\n  content: "·";\n}\n\n.scout-episode-value {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-value {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-value.is-plan-to-watch {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border: 1px solid #f0c969;\n  border-radius: 999px;\n  background: #fef3c7;\n  color: #8a5a00;\n  font-size: 11px;\n  font-weight: 700;\n}\n\n.scout-episode-sub {\n  padding-left: 18px;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-sub {\n  color: #0f766e;\n  opacity: 0.84;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-sub {\n  color: #9a6700;\n  opacity: 0.88;\n}\n\n.scout-episode-sub[hidden] {\n  display: none;\n}\n\n.scout-episode-controls {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n  margin-left: auto;\n}\n\n.scout-episode-controls[hidden] {\n  display: none;\n}\n\n.scout-episode-latest-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.scout-episode-quick-next,\n.scout-episode-toggle {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-quick-next:not(:disabled),\n.scout-episode-row.is-plan-to-watch .scout-episode-quick-next:not(:disabled) {\n  border-color: #0f766e;\n  background: #fff;\n  color: #0f766e;\n}\n\n.scout-episode-quick-next:hover:not(:disabled),\n.scout-episode-toggle:hover:not(:disabled),\n.scout-episode-row.is-picker-open .scout-episode-toggle {\n  border-color: #0f766e;\n  color: #0f766e;\n  background: #ccfbf1;\n}\n\n.scout-episode-quick-next:disabled,\n.scout-episode-toggle:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-quick-next.is-caught-up:disabled {\n  border-color: #99f6e4;\n  background: #e6fffa;\n  color: #0f766e;\n  opacity: 0.86;\n}\n\n.scout-episode-quick-next .lucide,\n.scout-episode-toggle .lucide {\n  width: 12px;\n  height: 12px;\n  transition: transform 150ms ease;\n}\n\n.scout-episode-row.is-picker-open .scout-episode-toggle .lucide {\n  transform: rotate(180deg);\n}\n\n.scout-episode-picker {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-episode-picker[hidden] {\n  display: none;\n}\n\n.scout-episode-picker-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.scout-episode-quick-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.scout-episode-chip {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 2px;\n  height: 24px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\n.scout-episode-chip .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-episode-chip:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip:hover:not(:disabled) {\n  border-color: #c2850c;\n  color: #8a5a00;\n  background: #fef9ec;\n}\n\n.scout-episode-chip.is-selected {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 600;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip.is-selected {\n  border-color: #b7791f;\n  background: #d69e2e;\n  color: #fff;\n}\n\n.scout-episode-chip:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-jump {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-episode-input {\n  width: 52px;\n  height: 24px;\n  padding: 0 5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  appearance: textfield;\n  -moz-appearance: textfield;\n}\n\n.scout-episode-input::-webkit-outer-spin-button,\n.scout-episode-input::-webkit-inner-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.scout-episode-input:focus {\n  outline: none;\n  border-color: #0f766e;\n  box-shadow: 0 0 0 2px rgb(15 118 110 / 15%);\n}\n\n.scout-episode-input[aria-invalid="true"] {\n  border-color: var(--scout-bad);\n}\n\n.scout-episode-grid {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(0, 1fr));\n  gap: 5px;\n}\n\n.scout-episode-tile {\n  height: 28px;\n  padding: 0 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;\n}\n\n.scout-episode-tile:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-watched {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-unaired {\n  border-style: dashed;\n  color: var(--scout-muted);\n  opacity: 0.72;\n}\n\n.scout-episode-tile.is-selected {\n  border-color: #0f766e;\n  border-style: solid;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 700;\n  opacity: 1;\n}\n\n.scout-episode-tile:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-pager {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.scout-episode-pager[hidden] {\n  display: none;\n}\n\n.scout-episode-page-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  height: 25px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-episode-page-btn .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-episode-page-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-page-btn:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-page-select {\n  height: 25px;\n  padding: 0 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.scout-episode-source {\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.scout-manga-note {\n  margin-top: 10px;\n  padding: 6px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-panel);\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-manga-note[hidden] {\n  display: none;\n}\n\n.scout-result-head.has-cover .scout-manga-note {\n  grid-column: 1 / -1;\n  margin-top: 0;\n}\n\n.scout-manga-main {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 6px;\n}\n\n.scout-manga-trigger {\n  display: inline-flex;\n  flex: 1 1 auto;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 7px;\n  min-width: 0;\n  padding: 2px 5px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-ink);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-trigger:hover,\n.scout-manga-trigger:focus-visible {\n  background: var(--scout-bg);\n}\n\n.scout-manga-trigger.is-copied {\n  background: rgb(22 132 91 / 10%);\n}\n\n.scout-manga-label {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-good);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.scout-manga-label svg {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-manga-summary {\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-copy-hint {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 3px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  opacity: 0.72;\n  transition: opacity 140ms ease, color 140ms ease;\n}\n\n.scout-manga-copy-hint svg {\n  width: 10.5px;\n  height: 10.5px;\n}\n\n.scout-manga-trigger:hover .scout-manga-copy-hint,\n.scout-manga-trigger:focus-visible .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-ink);\n}\n\n.scout-manga-trigger.is-copied .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-good);\n}\n\n.scout-manga-links {\n  display: inline-flex;\n  flex: 0 0 auto;\n  flex-wrap: wrap;\n  gap: 4px;\n  margin-left: auto;\n}\n\n.scout-manga-links[hidden] {\n  display: none;\n}\n\n.scout-manga-link {\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  text-decoration: none;\n  transition: border-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-link:hover {\n  border-color: var(--scout-ink);\n  color: var(--scout-ink);\n}\n\n.scout-manga-range {\n  margin-top: 3px;\n  padding: 0 5px;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-range[hidden] {\n  display: none;\n}\n\n.scout-textarea {\n  width: 100%;\n  min-height: 58px;\n  padding: 7px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-manga-details {\n  margin-top: 8px;\n  padding: 8px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-manga-details > summary {\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.scout-manga-details[open] > summary {\n  margin-bottom: 8px;\n}\n\n.scout-confidence[data-tone="watching"] {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-overview[hidden] {\n  display: none;\n}\n\n.scout-watching-overview-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-watching-overview-head .scout-section-title {\n  margin: 0;\n}\n\n.scout-watching-count {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 18px;\n  height: 17px;\n  padding: 0 5px;\n  border: 1px solid #99f6e4;\n  border-radius: 999px;\n  background: #f0fdfa;\n  color: #0f766e;\n  font-size: 10px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-watching-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-watching-refresh:hover:not(:disabled) {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-refresh:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-watching-refresh .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-watching-overview-status {\n  margin: 0;\n  padding: 14px 8px;\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  text-align: center;\n}\n\n.scout-watching-overview-status[hidden] {\n  display: none;\n}\n\n.scout-watching-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.scout-watching-list[hidden] {\n  display: none;\n}\n\n.scout-watching-item {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px 6px 6px;\n  border: 1px solid var(--scout-line);\n  border-left: 3px solid #0f766e;\n  border-radius: 7px;\n  background: #f8fafc;\n  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;\n}\n\n.scout-watching-item.is-plan-to-watch {\n  border-left-color: #d6a935;\n  background: #fffcf4;\n}\n\n.scout-watching-item:hover {\n  border-color: #cbd5e1;\n  border-left-color: #0f766e;\n  background: #f0fdfa;\n}\n\n.scout-watching-item.is-plan-to-watch:hover {\n  border-color: #f3d17a;\n  border-left-color: #d6a935;\n  background: #fef9ec;\n}\n\n.scout-watching-item-main {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  gap: 9px;\n  min-width: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.scout-watching-thumb {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 34px;\n  height: 46px;\n  flex: 0 0 auto;\n  overflow: hidden;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #e6f4f1;\n}\n\n.scout-watching-thumb img {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-watching-thumb-fallback {\n  color: #0f766e;\n  font-size: 13px;\n  font-weight: 700;\n}\n\n.scout-watching-item-copy {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.scout-watching-item-title {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-size: 12.5px;\n  font-weight: 600;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-item-meta {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.scout-watching-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border: 1px solid #99f6e4;\n  border-radius: 999px;\n  background: #e6fffa;\n  color: #0f766e;\n  font-size: 10px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.35;\n  white-space: nowrap;\n}\n\n.scout-watching-pill.is-plan-to-watch {\n  border-color: #f0c969;\n  background: #fef3c7;\n  color: #8a5a00;\n}\n\n.scout-watching-pill.is-empty {\n  border-color: var(--scout-line);\n  background: #fff;\n  color: var(--scout-muted);\n  font-weight: 600;\n}\n\n.scout-watching-meta-text,\n.scout-watching-rating {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-rating {\n  flex: 0 0 auto;\n  color: #b45309;\n  font-weight: 600;\n}\n\n.scout-watching-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  flex: 0 0 auto;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;\n}\n\n.scout-watching-copy-btn .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-watching-copy-btn:hover {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-copy-btn.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-watching-overview-footer {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 7px;\n  padding-top: 6px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-watching-overview-footer[hidden] {\n  display: none;\n}\n\n.scout-watching-draft-link {\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  cursor: pointer;\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}\n\n.scout-watching-draft-link:hover {\n  color: #0f766e;\n}\n\n.scout-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 10px;\n}\n\n.scout-review-head + .scout-review,\n.scout-review-head + .scout-review + .scout-review-display {\n  margin-top: 5px;\n}\n\n.scout-lexicon-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-toggle .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-lexicon-toggle-caret {\n  transition: transform 140ms ease;\n}\n\n.scout-lexicon-toggle:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-toggle.is-open {\n  border-color: #b7caf7;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-toggle.is-open .scout-lexicon-toggle-caret {\n  transform: rotate(180deg);\n}\n\n.scout-lexicon-toggle:disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n\n.scout-lexicon {\n  margin-top: 7px;\n  padding: 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-lexicon[hidden] {\n  display: none;\n}\n\n.scout-lexicon-tabs {\n  display: flex;\n  align-items: center;\n  gap: 3px;\n  overflow-x: auto;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--scout-line);\n  scrollbar-width: none;\n}\n\n.scout-lexicon-tabs::-webkit-scrollbar {\n  display: none;\n}\n\n.scout-lexicon-tab {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  flex: 0 0 auto;\n  padding: 3px 7px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n\n.scout-lexicon-tab:hover {\n  background: rgba(255, 255, 255, 0.75);\n  color: var(--scout-ink);\n}\n\n.scout-lexicon-tab.is-active {\n  border-color: var(--scout-line);\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-weight: 600;\n}\n\n.scout-lexicon-tab-count {\n  font-size: 9.5px;\n  font-weight: 500;\n  color: var(--scout-muted);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-lexicon-tab-count[hidden] {\n  display: none;\n}\n\n.scout-lexicon-toolbar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.scout-lexicon-toolbar[hidden] {\n  display: none;\n}\n\n.scout-lexicon-search {\n  position: relative;\n  display: flex;\n  align-items: center;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-lexicon-search .lucide {\n  position: absolute;\n  left: 7px;\n  width: 11.5px;\n  height: 11.5px;\n  color: var(--scout-muted);\n  pointer-events: none;\n}\n\n.scout-lexicon-filter {\n  width: 100%;\n  height: 25px;\n  padding: 2px 7px 2px 24px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  line-height: 1.3;\n  outline: none;\n}\n\n.scout-lexicon-filter:focus {\n  border-color: var(--scout-accent);\n}\n\n.scout-lexicon-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 25px;\n  height: 25px;\n  flex: 0 0 auto;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;\n}\n\n.scout-lexicon-refresh .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-lexicon-refresh:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  color: var(--scout-accent);\n}\n\n.scout-lexicon-refresh:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-lexicon-refresh.is-spinning .lucide {\n  animation: scout-lexicon-spin 0.8s linear infinite;\n}\n\n@keyframes scout-lexicon-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-lexicon-status {\n  margin-top: 6px;\n  font-size: 10.5px;\n  line-height: 1.4;\n  color: var(--scout-muted);\n}\n\n.scout-lexicon-status[data-tone="warn"] {\n  color: var(--scout-warn);\n}\n\n.scout-lexicon-status[data-tone="error"] {\n  color: var(--scout-bad);\n}\n\n.scout-lexicon-status[hidden] {\n  display: none;\n}\n\n.scout-lexicon-body {\n  margin-top: 7px;\n}\n\n.scout-lexicon-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  max-height: 146px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.scout-lexicon-chip {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  padding: 2.5px 7.5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  line-height: 1.35;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  cursor: pointer;\n  transition: transform 80ms ease, border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-chip[data-category="characters"] {\n  border-color: #d2e0fb;\n  background: #f1f6ff;\n  color: #1e40af;\n}\n\n.scout-lexicon-chip[data-category="actors"] {\n  border-color: #c7e9e0;\n  background: #effaf7;\n  color: #0f766e;\n}\n\n.scout-lexicon-chip[data-category="staff"] {\n  border-color: #eedbbb;\n  background: #fcf6ec;\n  color: #92400e;\n}\n\n.scout-lexicon-chip[data-category="tags"] {\n  border-color: #dfd8f6;\n  background: #f6f3fd;\n  color: #5b21b6;\n}\n\n.scout-lexicon-chip[data-category="dimensions"] {\n  border-color: #d8ddd8;\n  background: var(--scout-panel);\n  color: #3f4842;\n}\n\n.scout-lexicon-chip:hover {\n  filter: brightness(0.96);\n}\n\n.scout-lexicon-chip:active {\n  transform: scale(0.97);\n}\n\n.scout-lexicon-chip.is-inserted {\n  border-color: var(--scout-good);\n  background: var(--scout-good);\n  color: #fff;\n}\n\n.scout-lexicon-chip.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-lexicon-more {\n  display: inline-flex;\n  margin-top: 6px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--scout-accent);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-lexicon-more:hover {\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}\n\n.scout-lexicon-summary {\n  max-height: 132px;\n  overflow-y: auto;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  line-height: 1.6;\n  white-space: pre-wrap;\n  word-break: break-word;\n  user-select: text;\n}\n\n.scout-lexicon-summary-footer {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 6px;\n}\n\n.scout-lexicon-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 25px;\n  padding: 0 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-lexicon-copy-btn .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-lexicon-copy-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-lexicon-copy-btn.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-lexicon-copy-btn:disabled {\n  cursor: not-allowed;\n  opacity: 0.5;\n}\n\n.scout-lexicon-empty {\n  padding: 8px 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  text-align: center;\n}\n\n.scout-lexicon-hint {\n  margin-top: 6px;\n  padding-top: 5px;\n  border-top: 1px dashed var(--scout-line);\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n}\n\n.scout-lexicon-hint[hidden] {\n  display: none;\n}\n\n.scout-review-head-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-toggle[hidden] {\n  display: none;\n}\n\n.scout-ai-review-toggle.is-loading .lucide:first-child {\n  animation: scout-spin 1.1s linear infinite;\n}\n\n.scout-ai-review-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  flex: 0 0 auto;\n}\n\n.scout-ai-review-dot[hidden] {\n  display: none;\n}\n\n.scout-ai-review-dot.is-loading {\n  opacity: 0.55;\n  animation: scout-ai-pulse 1s ease-in-out infinite;\n}\n\n@keyframes scout-ai-pulse {\n  0%, 100% { opacity: 0.35; }\n  50% { opacity: 1; }\n}\n\n.scout-ai-review {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n\n.scout-ai-review-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  padding-bottom: 6px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-ai-review-tabs {\n  padding-bottom: 0;\n  border-bottom: 0;\n}\n\n.scout-ai-review-tools {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex: 0 0 auto;\n}\n\n.scout-ai-review-undo {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  padding: 5px 7px;\n  border: 1px solid #c5d3f6;\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  color: var(--scout-text);\n  font-size: 11px;\n}\n\n.scout-ai-review-undo[hidden] {\n  display: none;\n}\n\n.scout-ai-review-undo-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n}\n\n.scout-ai-review-dismiss {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n}\n\n.scout-ai-review-dismiss:hover {\n  background: rgba(15, 23, 42, 0.06);\n  color: var(--scout-text);\n}\n\n.scout-ai-review-dismiss .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-ai-review-polish-controls {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n.scout-ai-review-polish-controls[hidden] {\n  display: none;\n}\n\n.scout-ai-review-polish-bar {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-tweak-input {\n  flex: 1 1 auto;\n  min-width: 0;\n  padding: 5px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-text);\n  font-size: 11.5px;\n  font-family: inherit;\n  outline: none;\n}\n\n.scout-ai-review-tweak-input:focus {\n  border-color: var(--scout-accent);\n}\n\n.scout-ai-review-tweaks {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.scout-ai-review-tweak-chip {\n  padding: 2px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.4;\n  cursor: pointer;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-ai-review-tweak-chip:hover,\n.scout-ai-review-tweak-chip.is-active {\n  border-color: #b7caf7;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-ai-review-body {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.scout-ai-review-status {\n  padding: 8px 4px;\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-ai-review-empty {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  line-height: 1.5;\n}\n\n.scout-ai-review-empty p {\n  margin: 0;\n}\n\n.scout-ai-review-empty.is-error {\n  border-color: #f3c6c6;\n  color: #b42318;\n  background: #fff7f7;\n}\n\n.scout-ai-review-summary {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  padding: 6px 8px;\n  border: 1px solid #d5e0fa;\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  color: var(--scout-text);\n  font-size: 11.5px;\n  line-height: 1.45;\n}\n\n.scout-ai-review-summary-copy {\n  display: flex;\n  align-items: baseline;\n  gap: 5px;\n  min-width: 0;\n  word-break: break-word;\n}\n\n.scout-ai-review-summary-label {\n  flex: 0 0 auto;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--scout-panel);\n  color: var(--scout-accent);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.scout-ai-review-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.scout-ai-review-card {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  padding: 7px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n}\n\n.scout-ai-review-card-head {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 5px;\n}\n\n.scout-ai-review-tag {\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-bg);\n  border: 1px solid var(--scout-line);\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  font-weight: 500;\n  line-height: 1.4;\n}\n\n.scout-ai-review-note {\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.4;\n}\n\n.scout-ai-review-text {\n  margin: 0;\n  color: var(--scout-text);\n  font-size: 12px;\n  line-height: 1.55;\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n\n.scout-ai-review-card-actions {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n}\n\n.scout-ai-review-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  padding: 3px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: var(--scout-panel);\n  color: var(--scout-text);\n  font-size: 11px;\n  font-family: inherit;\n  line-height: 1.35;\n  cursor: pointer;\n  flex: 0 0 auto;\n  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;\n}\n\n.scout-ai-review-btn .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-ai-review-btn:hover:not(:disabled) {\n  border-color: #c5d3f6;\n  background: var(--scout-accent-soft);\n  color: var(--scout-accent);\n}\n\n.scout-ai-review-btn-primary {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-ai-review-btn-primary:hover:not(:disabled) {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n  filter: brightness(0.95);\n}\n\n.scout-ai-review-btn-ghost {\n  border-color: transparent;\n  background: transparent;\n  color: var(--scout-muted);\n  padding: 2px 5px;\n}\n\n.scout-ai-review-btn-ghost:hover:not(:disabled) {\n  border-color: transparent;\n  background: rgba(15, 23, 42, 0.05);\n  color: var(--scout-text);\n}\n\n.scout-ai-review-btn.is-copied {\n  color: #0f766e;\n}\n\n.scout-ai-review-btn:disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n\n.scout-ai-review-meta {\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-field-grid-3 {\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n}\n';
 
   // src/ui/panel.js
   var WATCHING_SHELF_CACHE_KEY = "bangumi-scout.watching-shelf.v1";
@@ -10188,6 +10963,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.episodeCountResolver = options.episodeCountResolver;
       this.mangaSourceResolver = options.mangaSourceResolver;
       this.reviewLexiconResolver = options.reviewLexiconResolver;
+      this.reviewAiService = options.reviewAiService ?? createReviewAiService();
       this.githubRecords = options.githubRecords;
       this.siteMode = options.siteMode === SITE_MODES.PASSIVE ? SITE_MODES.PASSIVE : SITE_MODES.FLOATING;
       this.onOpen = options.onOpen;
@@ -10219,6 +10995,25 @@ Source: Bilibili follow page in Tampermonkey`,
       this.reviewLexiconData = null;
       this.reviewLexiconRequestId = 0;
       this.reviewLexiconFlashTimers = /* @__PURE__ */ new WeakMap();
+      this.reviewAiOpen = false;
+      this.reviewAiMode = REVIEW_AI_MODES.SUGGEST;
+      this.reviewAiModeTouchedItemId = null;
+      this.reviewAiItemId = null;
+      this.reviewAiSuggestLoading = false;
+      this.reviewAiSuggestError = "";
+      this.reviewAiSuggestData = null;
+      this.reviewAiSuggestFromCache = false;
+      this.reviewAiSuggestKey = null;
+      this.reviewAiSuggestRequestId = 0;
+      this.reviewAiAutoTriggeredItemId = null;
+      this.reviewAiPolishLoading = false;
+      this.reviewAiPolishError = "";
+      this.reviewAiPolishData = null;
+      this.reviewAiPolishTweak = "";
+      this.reviewAiPolishRequestId = 0;
+      this.reviewAiUndoValue = null;
+      this.reviewAiCopyTimers = /* @__PURE__ */ new WeakMap();
+      this.recordRemoteLoadInFlight = false;
       this.recordRating = null;
       this.recordMode = WATCH_MODES.ARCHIVED;
       this.recordModeSource = "auto";
@@ -11261,9 +12056,40 @@ Source: Bilibili follow page in Tampermonkey`,
           icon(ChevronDown, "scout-lexicon-toggle-caret")
         ]
       );
+      this.reviewAiToggleDot = element("span", {
+        className: "scout-ai-review-dot",
+        attrs: { hidden: "", "aria-hidden": "true" }
+      });
+      this.reviewAiToggle = element(
+        "button",
+        {
+          className: "scout-lexicon-toggle scout-ai-review-toggle",
+          attrs: {
+            type: "button",
+            "aria-expanded": "false",
+            title: "展开或收起 AI 评价助手"
+          },
+          on: {
+            mousedown: (event) => {
+              this.captureReviewSelection();
+              event.preventDefault();
+            },
+            click: () => this.toggleReviewAi()
+          }
+        },
+        [
+          icon(Sparkles),
+          element("span", { text: "AI 评价" }),
+          this.reviewAiToggleDot,
+          icon(ChevronDown, "scout-lexicon-toggle-caret")
+        ]
+      );
       this.reviewHead = element("div", { className: "scout-review-head" }, [
         element("span", { className: "scout-range-label", text: "短评" }),
-        this.reviewLexiconToggle
+        element("div", { className: "scout-review-head-actions" }, [
+          this.reviewLexiconToggle,
+          this.reviewAiToggle
+        ])
       ]);
       this.reviewInput = element("textarea", {
         className: "scout-review",
@@ -11280,7 +12106,7 @@ Source: Bilibili follow page in Tampermonkey`,
           blur: () => {
             this.captureReviewSelection();
             setTimeout(() => {
-              if (!this.reviewLexiconOpen) {
+              if (!this.reviewLexiconOpen && !this.reviewAiOpen) {
                 this.renderRecordReview();
               }
             }, 80);
@@ -11292,6 +12118,12 @@ Source: Bilibili follow page in Tampermonkey`,
             this.setRecordStatus("正在缓存本机草稿", "progress");
             this.clearDuplicateWarning();
             this.clearDeleteArchivedConfirm();
+            if (this.reviewAiUndoValue !== null) {
+              this.reviewAiUndoValue = null;
+            }
+            if (this.reviewAiOpen) {
+              this.renderReviewAi();
+            }
             this.scheduleRecognitionDraftSave();
           }
         }
@@ -11399,6 +12231,169 @@ Source: Bilibili follow page in Tampermonkey`,
           this.reviewLexiconStatus,
           this.reviewLexiconBody,
           this.reviewLexiconHint
+        ]
+      );
+      this.reviewAiTabButtons = /* @__PURE__ */ new Map();
+      this.reviewAiTabs = element(
+        "div",
+        {
+          className: "scout-lexicon-tabs scout-ai-review-tabs",
+          attrs: { role: "tablist", "aria-label": "AI 评价模式" }
+        },
+        [
+          { id: REVIEW_AI_MODES.SUGGEST, label: "参考评价" },
+          { id: REVIEW_AI_MODES.POLISH, label: "润色草稿" }
+        ].map((tab) => {
+          const tabButton = element(
+            "button",
+            {
+              className: "scout-lexicon-tab",
+              dataset: { aiTab: tab.id },
+              attrs: {
+                type: "button",
+                role: "tab",
+                "aria-selected": tab.id === this.reviewAiMode ? "true" : "false"
+              },
+              on: {
+                click: () => this.setReviewAiMode(tab.id)
+              }
+            },
+            [tab.label]
+          );
+          this.reviewAiTabButtons.set(tab.id, tabButton);
+          return tabButton;
+        })
+      );
+      this.reviewAiRefreshButton = iconButton(
+        "重新生成参考评价",
+        RefreshCw,
+        () => this.loadReviewAiSuggestions({ force: true }),
+        "scout-lexicon-refresh"
+      );
+      this.reviewAiSettingsButton = iconButton(
+        "AI 评价设置",
+        Settings2,
+        () => this.openSettings({ focus: "aiReview" }),
+        "scout-lexicon-refresh"
+      );
+      this.reviewAiHead = element(
+        "div",
+        { className: "scout-ai-review-head" },
+        [
+          this.reviewAiTabs,
+          element("div", { className: "scout-ai-review-tools" }, [
+            this.reviewAiRefreshButton,
+            this.reviewAiSettingsButton
+          ])
+        ]
+      );
+      this.reviewAiUndoButton = element(
+        "button",
+        {
+          className: "scout-ai-review-btn scout-ai-review-btn-ghost",
+          attrs: { type: "button" },
+          on: { click: () => this.undoAiReviewApply() }
+        },
+        [icon(RotateCcw), element("span", { text: "撤销" })]
+      );
+      this.reviewAiUndoDismissButton = element(
+        "button",
+        {
+          className: "scout-ai-review-dismiss",
+          attrs: { type: "button", "aria-label": "关闭撤销提示", title: "关闭" },
+          on: {
+            click: () => {
+              this.reviewAiUndoValue = null;
+              this.renderReviewAi();
+            }
+          }
+        },
+        [icon(X)]
+      );
+      this.reviewAiUndoBar = element(
+        "div",
+        { className: "scout-ai-review-undo", attrs: { hidden: "" } },
+        [
+          element("span", { text: "已填入 AI 内容到短评框" }),
+          element("div", { className: "scout-ai-review-undo-actions" }, [
+            this.reviewAiUndoButton,
+            this.reviewAiUndoDismissButton
+          ])
+        ]
+      );
+      this.reviewAiTweakInput = element("input", {
+        type: "text",
+        className: "scout-ai-review-tweak-input",
+        maxLength: 200,
+        autocomplete: "off",
+        placeholder: "微调要求（可选，如：更简短、提一下配乐）",
+        attrs: { "aria-label": "润色微调要求" },
+        on: {
+          input: () => {
+            this.reviewAiPolishTweak = this.reviewAiTweakInput.value;
+            this.syncReviewAiTweakChips();
+          },
+          keydown: (event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              this.runReviewAiPolish();
+            }
+          }
+        }
+      });
+      this.reviewAiPolishRunButton = element(
+        "button",
+        {
+          className: "scout-ai-review-btn scout-ai-review-btn-primary",
+          attrs: { type: "button" },
+          on: { click: () => this.runReviewAiPolish() }
+        },
+        [icon(Sparkles), element("span", { text: "润色" })]
+      );
+      this.reviewAiTweakChipButtons = POLISH_QUICK_TWEAKS.map(
+        (tweak) => element("button", {
+          className: "scout-ai-review-tweak-chip",
+          text: tweak,
+          dataset: { tweak },
+          attrs: { type: "button" },
+          on: {
+            click: () => {
+              const next = this.reviewAiPolishTweak.trim() === tweak ? "" : tweak;
+              this.reviewAiPolishTweak = next;
+              this.reviewAiTweakInput.value = next;
+              this.syncReviewAiTweakChips();
+              this.reviewAiTweakInput.focus({ preventScroll: true });
+            }
+          }
+        })
+      );
+      this.reviewAiPolishControls = element(
+        "div",
+        { className: "scout-ai-review-polish-controls", attrs: { hidden: "" } },
+        [
+          element("div", { className: "scout-ai-review-polish-bar" }, [
+            this.reviewAiTweakInput,
+            this.reviewAiPolishRunButton
+          ]),
+          element("div", { className: "scout-ai-review-tweaks" }, this.reviewAiTweakChipButtons)
+        ]
+      );
+      this.reviewAiBody = element("div", { className: "scout-ai-review-body" });
+      this.reviewAiPanel = element(
+        "div",
+        {
+          className: "scout-lexicon scout-ai-review",
+          attrs: {
+            hidden: "",
+            role: "region",
+            "aria-label": "AI 评价助手"
+          }
+        },
+        [
+          this.reviewAiHead,
+          this.reviewAiUndoBar,
+          this.reviewAiPolishControls,
+          this.reviewAiBody
         ]
       );
       this.reviewDisplayText = element("span", {
@@ -11604,6 +12599,7 @@ Source: Bilibili follow page in Tampermonkey`,
           this.reviewInput,
           this.reviewDisplay,
           this.reviewLexiconPanel,
+          this.reviewAiPanel,
           this.duplicateWarning,
           this.deleteConfirm,
           element("div", { className: "scout-record-footer" }, [
@@ -11854,6 +12850,122 @@ Source: Bilibili follow page in Tampermonkey`,
         max: "16000",
         step: "500"
       });
+      this.aiReviewEnabled = element("input", {
+        type: "checkbox",
+        name: "aiReview.enabled",
+        checked: settings.aiReview.enabled,
+        on: { change: () => this.syncSettingsDisabledState() }
+      });
+      this.aiReviewAutoSummarize = element("input", {
+        type: "checkbox",
+        name: "aiReview.autoSummarize",
+        checked: settings.aiReview.autoSummarize
+      });
+      this.aiReviewAutoGenerateOnOpen = element("input", {
+        type: "checkbox",
+        name: "aiReview.autoGenerateOnOpen",
+        checked: settings.aiReview.autoGenerateOnOpen
+      });
+      this.aiReviewShowSummary = element("input", {
+        type: "checkbox",
+        name: "aiReview.showSummary",
+        checked: settings.aiReview.showSummary
+      });
+      this.aiReviewStyle = element(
+        "select",
+        { className: "scout-select", name: "aiReview.style" },
+        REVIEW_AI_STYLE_OPTIONS.map(
+          (option2) => element("option", { value: option2.id, text: option2.label })
+        )
+      );
+      this.aiReviewLength = element(
+        "select",
+        { className: "scout-select", name: "aiReview.length" },
+        REVIEW_AI_LENGTH_OPTIONS.map(
+          (option2) => element("option", { value: option2.id, text: option2.label })
+        )
+      );
+      this.aiReviewSuggestionCount = element(
+        "select",
+        { className: "scout-select", name: "aiReview.suggestionCount" },
+        [2, 3, 4, 5].map(
+          (count) => element("option", { value: String(count), text: `${count} 条` })
+        )
+      );
+      this.aiReviewIncludeLexicon = element("input", {
+        type: "checkbox",
+        name: "aiReview.includeLexicon",
+        checked: settings.aiReview.includeLexicon
+      });
+      this.aiReviewIncludePageComments = element("input", {
+        type: "checkbox",
+        name: "aiReview.includePageComments",
+        checked: settings.aiReview.includePageComments
+      });
+      this.aiReviewAvoidSpoilers = element("input", {
+        type: "checkbox",
+        name: "aiReview.avoidSpoilers",
+        checked: settings.aiReview.avoidSpoilers
+      });
+      this.aiReviewExtraInstruction = element("textarea", {
+        className: "scout-textarea",
+        name: "aiReview.extraInstruction",
+        attrs: {
+          rows: "2",
+          maxlength: "400",
+          placeholder: "例如：优先聊演出和节奏，不要堆砌感叹号"
+        }
+      });
+      this.aiReviewSystemPrompt = element("textarea", {
+        className: "scout-textarea",
+        name: "aiReview.systemPrompt",
+        attrs: {
+          rows: "3",
+          maxlength: "1600",
+          placeholder: "留空使用默认系统提示词（默认强调简短自然、不写套话）"
+        }
+      });
+      this.aiReviewSuggestTemplate = element("textarea", {
+        className: "scout-textarea",
+        name: "aiReview.suggestTemplate",
+        attrs: {
+          rows: "4",
+          maxlength: "2400",
+          placeholder: "留空使用默认参考评价模板（默认短句精简、宁短勿长）"
+        }
+      });
+      this.aiReviewPolishTemplate = element("textarea", {
+        className: "scout-textarea",
+        name: "aiReview.polishTemplate",
+        attrs: {
+          rows: "4",
+          maxlength: "2400",
+          placeholder: "留空使用默认润色模板（默认贴近原意、不主动拉长）"
+        }
+      });
+      this.aiReviewResetButton = button(
+        "恢复默认评价设置",
+        RotateCcw,
+        () => {
+          this.populateAiReviewSettings(DEFAULT_AI_REVIEW_CONFIG);
+          this.syncSettingsDisabledState();
+          this.showToast("已恢复默认 AI 评价设置，点击保存后生效");
+        }
+      );
+      this.aiReviewClearCacheButton = button(
+        "清空评价缓存",
+        Trash2,
+        () => {
+          this.reviewAiService?.clear();
+          this.reviewAiSuggestData = null;
+          this.reviewAiSuggestFromCache = false;
+          this.reviewAiSuggestKey = null;
+          this.reviewAiSuggestError = "";
+          this.reviewAiAutoTriggeredItemId = null;
+          this.renderReviewAi();
+          this.showToast("已清空本机 AI 评价缓存");
+        }
+      );
       this.githubEnabled = element("input", {
         type: "checkbox",
         name: "github.enabled",
@@ -12120,7 +13232,44 @@ Source: Bilibili follow page in Tampermonkey`,
             this.field("页面上下文上限（字符）", this.maxContextChars),
             element("p", {
               className: "scout-note",
-              text: "密钥仅保存在本机 Tampermonkey 存储中，不会写入当前 Git 仓库。"
+              text: "密钥与模型供 AI 识别与 AI 评价共用，仅保存在本机油猴扩展存储（无扩展接口时回退浏览器 localStorage），不会写入 GitHub 仓库。"
+            })
+          ]),
+          this.aiReviewSection = element("section", { className: "scout-section" }, [
+            element("h3", { className: "scout-section-title" }, [
+              icon(Sparkles),
+              "AI 评价"
+            ]),
+            this.switchRow("启用 AI 评价（短评栏入口）", this.aiReviewEnabled),
+            this.switchRow("识别到未写短评的作品时自动总结与生成", this.aiReviewAutoSummarize),
+            this.switchRow("展开「AI 评价」时自动生成参考评价", this.aiReviewAutoGenerateOnOpen),
+            this.switchRow("附带一句话看点总结", this.aiReviewShowSummary),
+            element("div", { className: "scout-field-grid scout-field-grid-3" }, [
+              this.field("表达风格", this.aiReviewStyle),
+              this.field("默认篇幅", this.aiReviewLength),
+              this.field("候选条数", this.aiReviewSuggestionCount)
+            ]),
+            this.switchRow("附带词盘上下文（简介、角色、声优、标签）", this.aiReviewIncludeLexicon),
+            this.switchRow("附带当前页评论作为语境参考", this.aiReviewIncludePageComments),
+            this.switchRow("提醒 AI 避免剧透", this.aiReviewAvoidSpoilers),
+            this.field("补充要求（可选）", this.aiReviewExtraInstruction),
+            element("details", { className: "scout-manga-details" }, [
+              element("summary", { text: "自定义提示词（高级，留空用默认）" }),
+              element("p", {
+                className: "scout-note",
+                text: `可用占位符：${AI_REVIEW_PLACEHOLDERS.join(" ")}。自定义模板会自动附加 JSON 输出格式约束。`
+              }),
+              this.field("系统提示词", this.aiReviewSystemPrompt),
+              this.field("参考评价模板", this.aiReviewSuggestTemplate),
+              this.field("润色草稿模板", this.aiReviewPolishTemplate)
+            ]),
+            element("div", { className: "scout-actions" }, [
+              this.aiReviewResetButton,
+              this.aiReviewClearCacheButton
+            ]),
+            element("p", {
+              className: "scout-note",
+              text: "复用上方 DeepSeek 密钥与模型，即使关闭「启用 AI 识别」也可单独使用；配置与 7 天参考评价缓存均仅保存在本机。"
             })
           ]),
           element("section", { className: "scout-section" }, [
@@ -12303,6 +13452,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.githubBranch.value = settings.github.branch;
       this.githubToken.value = settings.github.token;
       this.githubLastSyncedAt = settings.github.lastSyncedAt;
+      this.populateAiReviewSettings(settings.aiReview);
       this.populateMangaPromptSettings(settings.mangaPrompt);
       if (!preserveGithubConnection) {
         this.githubConnectionStatus.textContent = this.githubLastSyncedAt ? `上次 GitHub 保存：${formatRecordTime(this.githubLastSyncedAt)}` : "尚未检查仓库连接。";
@@ -12325,12 +13475,27 @@ Source: Bilibili follow page in Tampermonkey`,
       this.updateFrequency.disabled = indexControlsDisabled;
       this.clearIndexButton.disabled = indexControlsDisabled;
       this.customIndexUrl.disabled = indexControlsDisabled || this.indexSource.value !== INDEX_SOURCES.CUSTOM;
-      const aiDisabled = !this.aiEnabled.checked;
-      this.aiAutoFallback.disabled = aiDisabled;
-      this.apiKey.disabled = aiDisabled;
-      this.aiBaseUrl.disabled = aiDisabled;
-      this.aiModel.disabled = aiDisabled;
-      this.maxContextChars.disabled = aiDisabled;
+      const aiRecognitionDisabled = !this.aiEnabled.checked;
+      const aiReviewDisabled = !this.aiReviewEnabled.checked;
+      const deepSeekCredentialsDisabled = aiRecognitionDisabled && aiReviewDisabled;
+      this.aiAutoFallback.disabled = aiRecognitionDisabled;
+      this.apiKey.disabled = deepSeekCredentialsDisabled;
+      this.aiBaseUrl.disabled = deepSeekCredentialsDisabled;
+      this.aiModel.disabled = deepSeekCredentialsDisabled;
+      this.maxContextChars.disabled = aiRecognitionDisabled;
+      this.aiReviewAutoSummarize.disabled = aiReviewDisabled;
+      this.aiReviewAutoGenerateOnOpen.disabled = aiReviewDisabled;
+      this.aiReviewShowSummary.disabled = aiReviewDisabled;
+      this.aiReviewStyle.disabled = aiReviewDisabled;
+      this.aiReviewLength.disabled = aiReviewDisabled;
+      this.aiReviewSuggestionCount.disabled = aiReviewDisabled;
+      this.aiReviewIncludeLexicon.disabled = aiReviewDisabled;
+      this.aiReviewIncludePageComments.disabled = aiReviewDisabled;
+      this.aiReviewAvoidSpoilers.disabled = aiReviewDisabled;
+      this.aiReviewExtraInstruction.disabled = aiReviewDisabled;
+      this.aiReviewSystemPrompt.disabled = aiReviewDisabled;
+      this.aiReviewSuggestTemplate.disabled = aiReviewDisabled;
+      this.aiReviewPolishTemplate.disabled = aiReviewDisabled;
       this.aiButton.disabled = this.busy;
     }
     syncGithubRepositoryLinks() {
@@ -12412,6 +13577,41 @@ Source: Bilibili follow page in Tampermonkey`,
       if (repositoryState === "bad") {
         this.githubSetupSummary.textContent += " · 同步地址不能是公开模板仓库";
       }
+    }
+    populateAiReviewSettings(aiReviewSettings = DEFAULT_AI_REVIEW_CONFIG) {
+      const config = normalizeAiReviewConfig(aiReviewSettings);
+      this.aiReviewEnabled.checked = config.enabled;
+      this.aiReviewAutoSummarize.checked = config.autoSummarize;
+      this.aiReviewAutoGenerateOnOpen.checked = config.autoGenerateOnOpen;
+      this.aiReviewShowSummary.checked = config.showSummary;
+      this.aiReviewStyle.value = config.style;
+      this.aiReviewLength.value = config.length;
+      this.aiReviewSuggestionCount.value = String(config.suggestionCount);
+      this.aiReviewIncludeLexicon.checked = config.includeLexicon;
+      this.aiReviewIncludePageComments.checked = config.includePageComments;
+      this.aiReviewAvoidSpoilers.checked = config.avoidSpoilers;
+      this.aiReviewExtraInstruction.value = config.extraInstruction;
+      this.aiReviewSystemPrompt.value = config.systemPrompt;
+      this.aiReviewSuggestTemplate.value = config.suggestTemplate;
+      this.aiReviewPolishTemplate.value = config.polishTemplate;
+    }
+    collectAiReviewSettings() {
+      return {
+        enabled: this.aiReviewEnabled.checked,
+        autoSummarize: this.aiReviewAutoSummarize.checked,
+        autoGenerateOnOpen: this.aiReviewAutoGenerateOnOpen.checked,
+        showSummary: this.aiReviewShowSummary.checked,
+        style: this.aiReviewStyle.value,
+        length: this.aiReviewLength.value,
+        suggestionCount: Number(this.aiReviewSuggestionCount.value),
+        includeLexicon: this.aiReviewIncludeLexicon.checked,
+        includePageComments: this.aiReviewIncludePageComments.checked,
+        avoidSpoilers: this.aiReviewAvoidSpoilers.checked,
+        extraInstruction: this.aiReviewExtraInstruction.value,
+        systemPrompt: this.aiReviewSystemPrompt.value,
+        suggestTemplate: this.aiReviewSuggestTemplate.value,
+        polishTemplate: this.aiReviewPolishTemplate.value
+      };
     }
     populateMangaPromptSettings(promptSettings = DEFAULT_MANGA_PROMPT_CONFIG) {
       const config = {
@@ -12514,6 +13714,7 @@ Source: Bilibili follow page in Tampermonkey`,
           model: this.aiModel.value,
           maxContextChars: Number(this.maxContextChars.value)
         },
+        aiReview: this.collectAiReviewSettings(),
         github: this.collectGithubSettings(),
         mangaPrompt: this.collectMangaPromptSettings()
       });
@@ -12542,6 +13743,7 @@ Source: Bilibili follow page in Tampermonkey`,
       if (options.reloadGithub !== false && this.recordItem?.id && this.githubRecordConfig(settings)) {
         this.loadRemoteRecordForCurrentItem();
       }
+      this.syncReviewAiAfterSettingsChange(settings);
       return settings;
     }
     resetSettings() {
@@ -12564,6 +13766,7 @@ Source: Bilibili follow page in Tampermonkey`,
       if (this.currentResult?.context?.pageKind === "bilibili-follow" && this.batchSection) {
         this.renderBatchCards();
       }
+      this.syncReviewAiAfterSettingsChange(settings);
     }
     async runGithubTemplateCheck() {
       if (!this.githubRecords || this.githubTemplateChecking) {
@@ -12897,6 +14100,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.autoRestoredDraft = false;
       this.episodePickerOpen = false;
       this.resetReviewLexicon({ close: true });
+      this.resetReviewAi({ close: true });
       this.setSelectedCover(null);
       this.resultBadge.textContent = "等待识别";
       this.resultBadge.dataset.tone = "none";
@@ -13095,6 +14299,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       this.resetReviewLexicon({ close: true });
+      this.resetReviewAi({ close: true });
       this.setSelectedCover(null);
       this.resultBadge.textContent = loading ? "正在同步" : "正在追番";
       this.resultBadge.dataset.tone = loading ? "none" : "watching";
@@ -14300,7 +15505,9 @@ Source: Bilibili follow page in Tampermonkey`,
       this.recordWatchedEpisode = null;
       this.pendingCatchUpToLatest = false;
       this.reviewInput.value = "";
+      this.reviewAiUndoValue = null;
       this.renderRecordReview();
+      this.renderReviewAi();
       this.recordDirty = false;
       if (this.recordRemoteRecord) {
         const source = normalizeWatchMode(
@@ -14344,7 +15551,9 @@ Source: Bilibili follow page in Tampermonkey`,
       this.episodePickerOpen = false;
       this.episodePickerPage = 0;
       this.reviewInput.value = "";
+      this.reviewAiUndoValue = null;
       this.renderRecordReview();
+      this.renderReviewAi();
       this.recordDirty = false;
       this.recordMode = this.recordInferredMode;
       this.recordModeSource = "auto";
@@ -14366,6 +15575,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.clearDeleteArchivedConfirm();
       this.setRecordStatus("正在缓存本机草稿", "progress");
       this.syncRecordRating();
+      this.syncReviewAiCachePreview();
       this.scheduleRecognitionDraftSave();
     }
     enterRecordFocusMode() {
@@ -14412,7 +15622,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.captureReviewSelection();
     }
     renderRecordReview() {
-      if (this.reviewLexiconOpen && this.recordItem && !this.reviewInput.disabled) {
+      if ((this.reviewLexiconOpen || this.reviewAiOpen) && this.recordItem && !this.reviewInput.disabled) {
         this.reviewDisplay.hidden = true;
         this.reviewInput.hidden = false;
         return;
@@ -14488,6 +15698,10 @@ Source: Bilibili follow page in Tampermonkey`,
       const nextOpen = typeof forceOpen === "boolean" ? forceOpen : !this.reviewLexiconOpen;
       this.reviewLexiconOpen = nextOpen;
       if (nextOpen) {
+        if (this.reviewAiOpen) {
+          this.reviewAiOpen = false;
+          this.renderReviewAi();
+        }
         if (this.recordItem && !this.reviewInput.disabled) {
           this.reviewDisplay.hidden = true;
           this.reviewInput.hidden = false;
@@ -14810,6 +16024,618 @@ Source: Bilibili follow page in Tampermonkey`,
         this.reviewLexiconBody.append(toggleMore);
       }
     }
+    getAiReviewConfig(settings = this.settingsStore.get()) {
+      return normalizeAiReviewConfig(settings?.aiReview);
+    }
+    getCurrentPageCommentsForItem(item) {
+      if (!item?.id || this.currentResult?.best?.item?.id !== item.id) {
+        return [];
+      }
+      return Array.isArray(this.currentResult?.context?.comments) ? this.currentResult.context.comments : [];
+    }
+    buildCurrentReviewAiSnapshot(item, config, lexiconData = null) {
+      const lexiconContext = this.getReviewLexiconContext(item);
+      const activeLexicon = lexiconData ?? (this.reviewLexiconItemId === item?.id ? this.reviewLexiconData : null);
+      return buildReviewAiContextSnapshot(item, {
+        displayTitle: itemDisplayTitle2(item),
+        season: seasonLabelFromItem(item),
+        extraTitles: lexiconContext.extraTitles,
+        mode: this.recordMode,
+        watchedEpisode: this.recordWatchedEpisode,
+        totalEpisodes: this.recordTotalEpisodes,
+        rating: this.recordRating,
+        summary: lexiconContext.fallbackSummary,
+        lexicon: config.includeLexicon ? activeLexicon : null,
+        comments: config.includePageComments ? this.getCurrentPageCommentsForItem(item) : []
+      });
+    }
+    async resolveLexiconForAiReview(item, config) {
+      if (!config.includeLexicon || !item?.id) {
+        return null;
+      }
+      if (this.reviewLexiconItemId === item.id && this.reviewLexiconData) {
+        return this.reviewLexiconData;
+      }
+      if (!this.reviewLexiconResolver) {
+        return null;
+      }
+      try {
+        const context = this.getReviewLexiconContext(item);
+        const result = await this.reviewLexiconResolver(item, {
+          ...context,
+          force: false
+        });
+        const info = result?.info ?? null;
+        if (info && this.recordItem?.id === item.id && !this.reviewLexiconData) {
+          this.reviewLexiconItemId = item.id;
+          this.reviewLexiconData = info;
+          this.reviewLexiconPartial = Boolean(result?.partial);
+          this.reviewLexiconError = Boolean(result?.failed);
+        }
+        return info;
+      } catch {
+        return null;
+      }
+    }
+    resetReviewAi({ close = false } = {}) {
+      this.reviewAiSuggestRequestId += 1;
+      this.reviewAiPolishRequestId += 1;
+      this.reviewAiItemId = this.recordItem?.id ?? null;
+      this.reviewAiModeTouchedItemId = null;
+      this.reviewAiSuggestLoading = false;
+      this.reviewAiSuggestError = "";
+      this.reviewAiSuggestData = null;
+      this.reviewAiSuggestFromCache = false;
+      this.reviewAiSuggestKey = null;
+      this.reviewAiAutoTriggeredItemId = null;
+      this.reviewAiPolishLoading = false;
+      this.reviewAiPolishError = "";
+      this.reviewAiPolishData = null;
+      this.reviewAiPolishTweak = "";
+      this.reviewAiUndoValue = null;
+      if (this.reviewAiTweakInput) {
+        this.reviewAiTweakInput.value = "";
+      }
+      if (close) {
+        this.reviewAiOpen = false;
+      }
+      this.renderReviewAi();
+    }
+    syncReviewAiCachePreview() {
+      const item = this.recordItem;
+      const settings = this.settingsStore.get();
+      const config = this.getAiReviewConfig(settings);
+      if (!item?.id || !config.enabled || !this.reviewAiService) {
+        this.renderReviewAi();
+        return;
+      }
+      const snapshot = this.buildCurrentReviewAiSnapshot(item, config);
+      const cached = this.reviewAiService.peekSuggestions(item, settings, snapshot);
+      if (cached.hit) {
+        this.reviewAiItemId = item.id;
+        this.reviewAiSuggestData = cached.data;
+        this.reviewAiSuggestFromCache = true;
+        this.reviewAiSuggestKey = cached.key;
+        this.reviewAiSuggestError = "";
+      } else if (this.reviewAiSuggestKey && cached.key && this.reviewAiSuggestKey !== cached.key && !this.reviewAiSuggestLoading) {
+        this.reviewAiSuggestData = null;
+        this.reviewAiSuggestFromCache = false;
+        this.reviewAiSuggestKey = null;
+      }
+      this.renderReviewAi();
+    }
+    syncReviewAiAfterSettingsChange(settings = this.settingsStore.get()) {
+      const config = this.getAiReviewConfig(settings);
+      if (!config.enabled && this.reviewAiOpen) {
+        this.reviewAiOpen = false;
+        if (this.shadow?.activeElement !== this.reviewInput) {
+          this.renderRecordReview();
+        }
+      }
+      this.reviewAiAutoTriggeredItemId = null;
+      this.syncReviewAiCachePreview();
+      if (config.enabled) {
+        if (this.reviewAiOpen && this.reviewAiMode === REVIEW_AI_MODES.SUGGEST && config.autoGenerateOnOpen && !this.reviewAiSuggestData && !this.reviewAiSuggestLoading && isAiReviewReady(settings)) {
+          this.loadReviewAiSuggestions({ force: false });
+        } else {
+          this.scheduleAutoSummarizeReview();
+        }
+      }
+    }
+    scheduleAutoSummarizeReview() {
+      const item = this.recordItem;
+      const settings = this.settingsStore.get();
+      const config = this.getAiReviewConfig(settings);
+      if (!item?.id || !config.enabled || !config.autoSummarize || !isAiReviewReady(settings) || this.recordRemoteLoadInFlight || this.recordRemoteSource === WATCH_MODES.ARCHIVED || this.reviewInput.disabled || this.reviewInput.value.trim() || this.reviewAiSuggestLoading || this.reviewAiAutoTriggeredItemId === item.id) {
+        return;
+      }
+      const snapshot = this.buildCurrentReviewAiSnapshot(item, config);
+      const cached = this.reviewAiService?.peekSuggestions(item, settings, snapshot);
+      if (cached?.hit) {
+        this.reviewAiItemId = item.id;
+        this.reviewAiSuggestData = cached.data;
+        this.reviewAiSuggestFromCache = true;
+        this.reviewAiSuggestKey = cached.key;
+        this.reviewAiSuggestError = "";
+        this.reviewAiAutoTriggeredItemId = item.id;
+        this.renderReviewAi();
+        return;
+      }
+      this.reviewAiAutoTriggeredItemId = item.id;
+      this.loadReviewAiSuggestions({ force: false, silent: true });
+    }
+    toggleReviewAi(forceOpen) {
+      const item = this.recordItem;
+      const config = this.getAiReviewConfig();
+      if ((!item || !config.enabled) && forceOpen !== false) {
+        return;
+      }
+      const nextOpen = typeof forceOpen === "boolean" ? forceOpen : !this.reviewAiOpen;
+      this.reviewAiOpen = nextOpen;
+      if (nextOpen) {
+        if (this.reviewLexiconOpen) {
+          this.reviewLexiconOpen = false;
+          this.renderReviewLexicon();
+        }
+        if (item && !this.reviewInput.disabled) {
+          this.reviewDisplay.hidden = true;
+          this.reviewInput.hidden = false;
+        }
+        if (item && this.reviewAiModeTouchedItemId !== item.id) {
+          this.reviewAiMode = this.reviewInput.value.trim() ? REVIEW_AI_MODES.POLISH : REVIEW_AI_MODES.SUGGEST;
+        }
+        this.syncReviewAiCachePreview();
+        const settings = this.settingsStore.get();
+        if (this.reviewAiMode === REVIEW_AI_MODES.SUGGEST && config.autoGenerateOnOpen && isAiReviewReady(settings) && !this.reviewAiSuggestLoading && (!this.reviewAiSuggestData || this.reviewAiItemId !== item.id)) {
+          this.loadReviewAiSuggestions({ force: false });
+        }
+        return;
+      }
+      this.renderReviewAi();
+      if (this.shadow?.activeElement !== this.reviewInput) {
+        this.renderRecordReview();
+      }
+    }
+    setReviewAiMode(mode) {
+      const nextMode = mode === REVIEW_AI_MODES.POLISH ? REVIEW_AI_MODES.POLISH : REVIEW_AI_MODES.SUGGEST;
+      this.reviewAiMode = nextMode;
+      this.reviewAiModeTouchedItemId = this.recordItem?.id ?? null;
+      this.renderReviewAi();
+      const settings = this.settingsStore.get();
+      const config = this.getAiReviewConfig(settings);
+      if (nextMode === REVIEW_AI_MODES.SUGGEST && this.reviewAiOpen && config.autoGenerateOnOpen && isAiReviewReady(settings) && !this.reviewAiSuggestLoading && !this.reviewAiSuggestData && !this.reviewAiSuggestError) {
+        this.loadReviewAiSuggestions({ force: false });
+      }
+    }
+    async loadReviewAiSuggestions({ force = false, silent = false } = {}) {
+      const item = this.recordItem;
+      const settings = this.settingsStore.get();
+      const config = this.getAiReviewConfig(settings);
+      if (!item?.id || !this.reviewAiService || !config.enabled) {
+        return;
+      }
+      if (!hasAiReviewApiKey(settings)) {
+        this.reviewAiSuggestError = "请先在设置中填写 DeepSeek API Key。";
+        this.renderReviewAi();
+        return;
+      }
+      const requestId = ++this.reviewAiSuggestRequestId;
+      this.reviewAiItemId = item.id;
+      this.reviewAiSuggestLoading = true;
+      this.reviewAiSuggestError = "";
+      this.renderReviewAi();
+      try {
+        const lexicon = await this.resolveLexiconForAiReview(item, config);
+        if (requestId !== this.reviewAiSuggestRequestId || this.recordItem?.id !== item.id) {
+          return;
+        }
+        const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon);
+        const result = await this.reviewAiService.resolveSuggestions(
+          item,
+          settings,
+          snapshot,
+          { force }
+        );
+        if (requestId !== this.reviewAiSuggestRequestId || this.recordItem?.id !== item.id) {
+          return;
+        }
+        this.reviewAiSuggestLoading = false;
+        this.reviewAiSuggestData = result?.data ?? null;
+        this.reviewAiSuggestFromCache = Boolean(result?.fromCache);
+        this.reviewAiSuggestKey = result?.key ?? null;
+        this.reviewAiSuggestError = "";
+        this.renderReviewAi();
+      } catch (error) {
+        if (requestId !== this.reviewAiSuggestRequestId || this.recordItem?.id !== item.id) {
+          return;
+        }
+        this.reviewAiSuggestLoading = false;
+        this.reviewAiSuggestError = toErrorMessage(error);
+        this.renderReviewAi();
+        if (!silent) {
+          this.showToast(`AI 参考评价生成失败：${this.reviewAiSuggestError}`, {
+            tone: "error"
+          });
+        }
+      }
+    }
+    async runReviewAiPolish() {
+      const item = this.recordItem;
+      const settings = this.settingsStore.get();
+      const config = this.getAiReviewConfig(settings);
+      if (!item?.id || !this.reviewAiService || !config.enabled || this.reviewAiPolishLoading) {
+        return;
+      }
+      if (!hasAiReviewApiKey(settings)) {
+        this.reviewAiPolishError = "请先在设置中填写 DeepSeek API Key。";
+        this.renderReviewAi();
+        return;
+      }
+      const draft = this.reviewInput.value.trim();
+      if (!draft) {
+        this.reviewAiPolishError = "先在上方短评框写几句想法，再来润色。";
+        this.renderReviewAi();
+        this.reviewInput.focus({ preventScroll: true });
+        return;
+      }
+      const requestId = ++this.reviewAiPolishRequestId;
+      this.reviewAiItemId = item.id;
+      this.reviewAiPolishLoading = true;
+      this.reviewAiPolishError = "";
+      this.renderReviewAi();
+      try {
+        const lexicon = await this.resolveLexiconForAiReview(item, config);
+        if (requestId !== this.reviewAiPolishRequestId || this.recordItem?.id !== item.id) {
+          return;
+        }
+        const snapshot = this.buildCurrentReviewAiSnapshot(item, config, lexicon);
+        const data = await this.reviewAiService.polish(settings, snapshot, {
+          draft,
+          tweak: this.reviewAiPolishTweak
+        });
+        if (requestId !== this.reviewAiPolishRequestId || this.recordItem?.id !== item.id) {
+          return;
+        }
+        this.reviewAiPolishLoading = false;
+        this.reviewAiPolishData = data;
+        this.reviewAiPolishError = "";
+        this.renderReviewAi();
+      } catch (error) {
+        if (requestId !== this.reviewAiPolishRequestId || this.recordItem?.id !== item.id) {
+          return;
+        }
+        this.reviewAiPolishLoading = false;
+        this.reviewAiPolishError = toErrorMessage(error);
+        this.renderReviewAi();
+        this.showToast(`AI 润色失败：${this.reviewAiPolishError}`, {
+          tone: "error"
+        });
+      }
+    }
+    applyAiReviewCandidate(text, mode = "replace") {
+      if (!this.recordItem || this.reviewInput.disabled) {
+        return;
+      }
+      const next = applyAiReviewText(this.reviewInput.value, text, mode);
+      if (next.value === next.previousValue) {
+        return;
+      }
+      this.reviewAiUndoValue = next.previousValue;
+      this.reviewInput.value = next.value;
+      this.reviewSelectionRange = { start: next.cursor, end: next.cursor };
+      this.enterRecordReviewEdit({ range: this.reviewSelectionRange });
+      this.enterRecordFocusMode();
+      this.recordDirty = true;
+      this.clearDuplicateWarning();
+      this.clearDeleteArchivedConfirm();
+      this.setRecordStatus("正在缓存本机草稿", "progress");
+      this.scheduleRecognitionDraftSave();
+      this.renderReviewAi();
+    }
+    undoAiReviewApply() {
+      if (this.reviewAiUndoValue === null || !this.recordItem || this.reviewInput.disabled) {
+        return;
+      }
+      const previous = this.reviewAiUndoValue;
+      this.reviewAiUndoValue = null;
+      this.reviewInput.value = previous;
+      this.reviewSelectionRange = { start: previous.length, end: previous.length };
+      this.enterRecordReviewEdit({ range: this.reviewSelectionRange });
+      this.recordDirty = true;
+      this.setRecordStatus("正在缓存本机草稿", "progress");
+      this.scheduleRecognitionDraftSave();
+      this.renderReviewAi();
+      this.showToast("已恢复填入前的短评内容");
+    }
+    async copyAiReviewText(text, copyButton, successMessage = "已复制到剪贴板") {
+      const copied = await this.copyTextToClipboard(text);
+      if (!copied) {
+        this.showToast("复制失败，请稍后重试", { tone: "error" });
+        return;
+      }
+      this.showToast(successMessage);
+      const previous = this.reviewAiCopyTimers.get(copyButton);
+      if (previous) {
+        clearTimeout(previous);
+      }
+      const labelNode = copyButton.querySelector("span");
+      const original = labelNode?.textContent ?? "";
+      if (labelNode) {
+        labelNode.textContent = "已复制";
+      }
+      copyButton.classList.add("is-copied");
+      const timer = setTimeout(() => {
+        if (labelNode) {
+          labelNode.textContent = original || "复制";
+        }
+        copyButton.classList.remove("is-copied");
+        this.reviewAiCopyTimers.delete(copyButton);
+      }, 1e3);
+      this.reviewAiCopyTimers.set(copyButton, timer);
+    }
+    syncReviewAiTweakChips() {
+      const active = this.reviewAiPolishTweak.trim();
+      for (const chip of this.reviewAiTweakChipButtons ?? []) {
+        chip.classList.toggle("is-active", chip.dataset.tweak === active);
+      }
+    }
+    renderReviewAiToggleState() {
+      if (!this.reviewAiToggle) {
+        return;
+      }
+      const config = this.getAiReviewConfig();
+      const visible = config.enabled;
+      this.reviewAiToggle.hidden = !visible;
+      const isOpen = visible && this.reviewAiOpen && Boolean(this.recordItem);
+      this.reviewAiToggle.classList.toggle("is-open", isOpen);
+      this.reviewAiToggle.classList.toggle(
+        "is-loading",
+        this.reviewAiSuggestLoading || this.reviewAiPolishLoading
+      );
+      this.reviewAiToggle.setAttribute("aria-expanded", String(isOpen));
+      if (this.reviewAiToggleDot) {
+        const hasReady = !isOpen && visible && (this.reviewAiSuggestLoading || this.reviewAiItemId === this.recordItem?.id && Boolean(this.reviewAiSuggestData?.suggestions?.length));
+        this.reviewAiToggleDot.hidden = !hasReady;
+        this.reviewAiToggleDot.classList.toggle(
+          "is-loading",
+          this.reviewAiSuggestLoading
+        );
+      }
+    }
+    buildReviewAiCard({ tag, note = "", text, allowAppend = false, primaryLabel = "填入" }) {
+      const copyBtn = element(
+        "button",
+        {
+          className: "scout-ai-review-btn scout-ai-review-btn-ghost",
+          attrs: { type: "button" },
+          on: { click: () => this.copyAiReviewText(text, copyBtn, "已复制短评") }
+        },
+        [icon(Copy), element("span", { text: "复制" })]
+      );
+      const actions = [
+        element("button", {
+          className: "scout-ai-review-btn scout-ai-review-btn-primary",
+          text: primaryLabel,
+          attrs: { type: "button", ...this.reviewInput.disabled ? { disabled: "" } : {} },
+          on: { click: () => this.applyAiReviewCandidate(text, "replace") }
+        })
+      ];
+      if (allowAppend) {
+        actions.push(
+          element("button", {
+            className: "scout-ai-review-btn",
+            text: "追加",
+            attrs: { type: "button", ...this.reviewInput.disabled ? { disabled: "" } : {} },
+            on: { click: () => this.applyAiReviewCandidate(text, "append") }
+          })
+        );
+      }
+      actions.push(copyBtn);
+      const headChildren = [
+        element("span", { className: "scout-ai-review-tag", text: tag })
+      ];
+      if (note) {
+        headChildren.push(
+          element("span", { className: "scout-ai-review-note", text: note })
+        );
+      }
+      return element("div", { className: "scout-ai-review-card" }, [
+        element("div", { className: "scout-ai-review-card-head" }, headChildren),
+        element("p", { className: "scout-ai-review-text", text }),
+        element("div", { className: "scout-ai-review-card-actions" }, actions)
+      ]);
+    }
+    renderReviewAi() {
+      this.renderReviewAiToggleState();
+      if (!this.reviewAiPanel) {
+        return;
+      }
+      const settings = this.settingsStore.get();
+      const config = this.getAiReviewConfig(settings);
+      const isOpen = config.enabled && this.reviewAiOpen && Boolean(this.recordItem);
+      this.reviewAiPanel.hidden = !isOpen;
+      if (!isOpen) {
+        return;
+      }
+      const isSuggest = this.reviewAiMode === REVIEW_AI_MODES.SUGGEST;
+      for (const [modeId, tabButton] of this.reviewAiTabButtons.entries()) {
+        const selected = modeId === this.reviewAiMode;
+        tabButton.classList.toggle("is-active", selected);
+        tabButton.setAttribute("aria-selected", String(selected));
+      }
+      const hasKey = hasAiReviewApiKey(settings);
+      const hasDraft = Boolean(this.reviewInput.value.trim());
+      this.reviewAiRefreshButton.hidden = !isSuggest;
+      this.reviewAiRefreshButton.disabled = this.reviewAiSuggestLoading || !hasKey;
+      this.reviewAiRefreshButton.classList.toggle("is-loading", this.reviewAiSuggestLoading);
+      this.reviewAiUndoBar.hidden = this.reviewAiUndoValue === null;
+      this.reviewAiPolishControls.hidden = isSuggest || !hasKey;
+      if (!isSuggest) {
+        this.reviewAiPolishRunButton.disabled = this.reviewAiPolishLoading || !hasDraft || !hasKey || this.reviewInput.disabled;
+        this.reviewAiPolishRunButton.classList.toggle("is-loading", this.reviewAiPolishLoading);
+        const runLabel = this.reviewAiPolishRunButton.querySelector("span");
+        if (runLabel) {
+          runLabel.textContent = this.reviewAiPolishLoading ? "润色中…" : "润色";
+        }
+        this.syncReviewAiTweakChips();
+      }
+      this.reviewAiBody.replaceChildren();
+      if (!hasKey) {
+        this.reviewAiBody.append(
+          element("div", { className: "scout-ai-review-empty" }, [
+            element("p", {
+              text: "尚未填写 DeepSeek API Key。配置仅保存在本机浏览器/扩展存储中，不会上传到 GitHub。"
+            }),
+            element(
+              "button",
+              {
+                className: "scout-ai-review-btn scout-ai-review-btn-primary",
+                attrs: { type: "button" },
+                on: { click: () => this.openSettings({ focus: "apiKey" }) }
+              },
+              [icon(KeyRound), element("span", { text: "去填写 API Key" })]
+            )
+          ])
+        );
+        return;
+      }
+      if (isSuggest) {
+        if (this.reviewAiSuggestLoading) {
+          this.reviewAiBody.append(
+            element("div", {
+              className: "scout-ai-review-status",
+              text: "正在结合作品信息生成简短参考评价…"
+            })
+          );
+          return;
+        }
+        if (this.reviewAiSuggestError) {
+          this.reviewAiBody.append(
+            element("div", { className: "scout-ai-review-empty is-error" }, [
+              element("p", { text: this.reviewAiSuggestError }),
+              element("button", {
+                className: "scout-ai-review-btn",
+                text: "重试",
+                attrs: { type: "button" },
+                on: { click: () => this.loadReviewAiSuggestions({ force: true }) }
+              })
+            ])
+          );
+          return;
+        }
+        const data = this.reviewAiItemId === this.recordItem?.id ? this.reviewAiSuggestData : null;
+        if (!data?.suggestions?.length) {
+          this.reviewAiBody.append(
+            element("div", { className: "scout-ai-review-empty" }, [
+              element("p", {
+                text: "根据作品进度、评分与词盘信息，快速生成几条简短参考评价。"
+              }),
+              element(
+                "button",
+                {
+                  className: "scout-ai-review-btn scout-ai-review-btn-primary",
+                  attrs: { type: "button" },
+                  on: { click: () => this.loadReviewAiSuggestions({ force: false }) }
+                },
+                [icon(Sparkles), element("span", { text: "生成参考评价" })]
+              )
+            ])
+          );
+          return;
+        }
+        if (config.showSummary && data.summary) {
+          const copySummaryBtn = element(
+            "button",
+            {
+              className: "scout-ai-review-btn scout-ai-review-btn-ghost",
+              attrs: { type: "button" },
+              on: {
+                click: () => this.copyAiReviewText(data.summary, copySummaryBtn, "已复制一句话看点")
+              }
+            },
+            [icon(Copy), element("span", { text: "复制" })]
+          );
+          this.reviewAiBody.append(
+            element("div", { className: "scout-ai-review-summary" }, [
+              element("div", { className: "scout-ai-review-summary-copy" }, [
+                element("span", { className: "scout-ai-review-summary-label", text: "看点" }),
+                element("span", { text: data.summary })
+              ]),
+              copySummaryBtn
+            ])
+          );
+        }
+        const list = element(
+          "div",
+          { className: "scout-ai-review-list" },
+          data.suggestions.map(
+            (entry) => this.buildReviewAiCard({
+              tag: entry.angle,
+              text: entry.text,
+              allowAppend: hasDraft,
+              primaryLabel: hasDraft ? "替换" : "填入"
+            })
+          )
+        );
+        this.reviewAiBody.append(list);
+        const lengthLabel = REVIEW_AI_LENGTH_OPTIONS.find((item) => item.id === config.length)?.label ?? "";
+        this.reviewAiBody.append(
+          element("div", {
+            className: "scout-ai-review-meta",
+            text: `${this.reviewAiSuggestFromCache ? "来自本机 7 天缓存" : "刚刚生成"}${lengthLabel ? ` · ${lengthLabel}` : ""}`
+          })
+        );
+        return;
+      }
+      if (this.reviewAiPolishLoading) {
+        this.reviewAiBody.append(
+          element("div", {
+            className: "scout-ai-review-status",
+            text: "正在忠实原意润色短评…"
+          })
+        );
+        return;
+      }
+      if (this.reviewAiPolishError) {
+        this.reviewAiBody.append(
+          element("div", { className: "scout-ai-review-empty is-error" }, [
+            element("p", { text: this.reviewAiPolishError }),
+            element("button", {
+              className: "scout-ai-review-btn",
+              text: "重试",
+              attrs: { type: "button" },
+              on: { click: () => this.runReviewAiPolish() }
+            })
+          ])
+        );
+        return;
+      }
+      const polishData = this.reviewAiItemId === this.recordItem?.id ? this.reviewAiPolishData : null;
+      if (!polishData?.revisions?.length) {
+        this.reviewAiBody.append(
+          element("div", {
+            className: "scout-ai-review-status",
+            text: hasDraft ? "点击「润色」优化当前短评，可选填微调方向。" : "先在上方短评框写几句想法，或切到「参考评价」挑一条起步。"
+          })
+        );
+        return;
+      }
+      this.reviewAiBody.append(
+        element(
+          "div",
+          { className: "scout-ai-review-list" },
+          polishData.revisions.map(
+            (revision) => this.buildReviewAiCard({
+              tag: revision.label,
+              note: revision.note,
+              text: revision.text,
+              allowAppend: false,
+              primaryLabel: "替换"
+            })
+          )
+        )
+      );
+    }
     openCoverViewer() {
       if (!this.currentCoverUrl) {
         return;
@@ -14876,6 +16702,7 @@ Source: Bilibili follow page in Tampermonkey`,
         this.recordDirty = false;
         this.reviewInput.value = record?.review ?? "";
         this.resetReviewLexicon({ close: !item });
+        this.resetReviewAi({ close: !item });
         this.renderRecordReview();
         if (this.reviewLexiconOpen && item) {
           this.loadReviewLexicon();
@@ -14917,8 +16744,19 @@ Source: Bilibili follow page in Tampermonkey`,
       this.syncRecordRating();
       this.syncRecordWatchState();
       this.syncRecordGithubState();
-      if (itemChanged && enabled && this.githubRecordConfig(this.settingsStore.get())) {
-        this.loadRemoteRecordForCurrentItem();
+      if (itemChanged && enabled) {
+        if (this.githubRecordConfig(this.settingsStore.get())) {
+          this.loadRemoteRecordForCurrentItem();
+        } else {
+          this.syncReviewAiCachePreview();
+          const settings = this.settingsStore.get();
+          const aiConfig = this.getAiReviewConfig(settings);
+          if (this.reviewAiOpen && this.reviewAiMode === REVIEW_AI_MODES.SUGGEST && aiConfig.autoGenerateOnOpen && !this.reviewAiSuggestData && isAiReviewReady(settings)) {
+            this.loadReviewAiSuggestions({ force: false });
+          } else {
+            this.scheduleAutoSummarizeReview();
+          }
+        }
       }
     }
     setRecordRemoteLink(remoteRecord) {
@@ -14979,6 +16817,10 @@ Source: Bilibili follow page in Tampermonkey`,
       this.reviewInput.disabled = !enabled || this.recordSaving;
       if (this.reviewLexiconToggle) {
         this.reviewLexiconToggle.disabled = !enabled || this.recordSaving || !this.recordItem;
+      }
+      if (this.reviewAiToggle) {
+        this.reviewAiToggle.disabled = !enabled || this.recordSaving || !this.recordItem;
+        this.renderReviewAiToggleState();
       }
       this.saveRecordButton.disabled = !enabled || this.recordSaving;
       if (this.clearRecordButton) {
@@ -15048,7 +16890,9 @@ Source: Bilibili follow page in Tampermonkey`,
       this.recordModeSource = "remote";
       this.recordWatchedEpisode = normalizedSource === WATCH_MODES.WATCHING ? sanitizeWatchedEpisode(record?.watchedEpisode, null) : null;
       this.reviewInput.value = String(record?.review ?? "");
+      this.reviewAiUndoValue = null;
       this.renderRecordReview();
+      this.syncReviewAiCachePreview();
       this.recordDirty = false;
       clearTimeout(this.draftSaveTimer);
       this.draftSaveTimer = null;
@@ -15088,6 +16932,7 @@ Source: Bilibili follow page in Tampermonkey`,
         return;
       }
       const requestId = ++this.recordLoadRequestId;
+      this.recordRemoteLoadInFlight = true;
       const selectedResult = this.selectedResult?.item?.id === item.id ? this.selectedResult : null;
       this.setRecordStatus("本地草稿已载入 · 正在读取 GitHub", "progress");
       try {
@@ -15201,8 +17046,21 @@ ${toErrorMessage(error)}`,
           }
         );
       } finally {
+        if (requestId === this.recordLoadRequestId) {
+          this.recordRemoteLoadInFlight = false;
+        }
         this.syncRecordWatchState();
         this.syncRecordGithubState();
+        if (requestId === this.recordLoadRequestId && this.recordItem?.id === item.id) {
+          this.syncReviewAiCachePreview();
+          const latestSettings = this.settingsStore.get();
+          const aiConfig = this.getAiReviewConfig(latestSettings);
+          if (this.reviewAiOpen && this.reviewAiMode === REVIEW_AI_MODES.SUGGEST && aiConfig.autoGenerateOnOpen && !this.reviewAiSuggestData && !this.reviewAiSuggestLoading && isAiReviewReady(latestSettings)) {
+            this.loadReviewAiSuggestions({ force: false });
+          } else {
+            this.scheduleAutoSummarizeReview();
+          }
+        }
       }
     }
     async savePersonalRecord(options = {}) {
@@ -16486,14 +18344,30 @@ ${detail}${lastProgress ? `
       this.launcher.hidden = false;
       this.launcher.setAttribute("aria-expanded", "false");
     }
-    openSettings() {
+    focusSettingsTarget(target) {
+      if (target === "apiKey" && this.apiKey) {
+        this.apiKey.scrollIntoView?.({ block: "center", behavior: "instant" });
+        if (!this.apiKey.disabled) {
+          this.apiKey.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (target === "aiReview" && this.aiReviewSection) {
+        this.aiReviewSection.scrollIntoView?.({ block: "start", behavior: "instant" });
+        this.aiReviewEnabled?.focus({ preventScroll: true });
+        return;
+      }
+      this.indexEnabled?.focus({ preventScroll: true });
+    }
+    openSettings(options = {}) {
+      const focusTarget = options?.focus ?? null;
       this.updatePagePresentation();
       this.close();
       this.settingsBackdrop.hidden = false;
       this.settingsWindow.hidden = false;
       this.launcher.setAttribute("aria-expanded", "true");
       if (this.settingsView) {
-        this.indexEnabled.focus({ preventScroll: true });
+        this.focusSettingsTarget(focusTarget);
         return;
       }
       this.settingsWindowStatus.textContent = "正在打开设置";
@@ -16501,7 +18375,7 @@ ${detail}${lastProgress ? `
         this.settingsView = this.buildSettingsView();
         this.settingsBody.append(this.settingsView);
         this.settingsWindowStatus.textContent = this.indexState.message;
-        this.indexEnabled.focus({ preventScroll: true });
+        this.focusSettingsTarget(focusTarget);
       });
     }
     closeSettings() {
@@ -16812,6 +18686,7 @@ ${detail}${lastProgress ? `
     const episodeCountResolver = createEpisodeCountResolver();
     const mangaSourceResolver = createMangaSourceResolver();
     const reviewLexiconResolver = createReviewLexiconResolver();
+    const reviewAiService = createReviewAiService();
     const githubRecords = createGithubRecordsService({ settingsStore });
     const initialSettings = settingsStore.get();
     const indexService = new AnimeIndexService({
@@ -16842,6 +18717,7 @@ ${detail}${lastProgress ? `
       episodeCountResolver,
       mangaSourceResolver,
       reviewLexiconResolver,
+      reviewAiService,
       githubRecords,
       siteMode: siteMode2,
       onOpen: () => {
