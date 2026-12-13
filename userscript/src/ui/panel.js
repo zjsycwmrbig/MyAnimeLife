@@ -54,6 +54,16 @@ import {
   safeHttpUrl,
 } from "../../../scripts/manga-source-data.mjs";
 import {
+  ALL_TAB_LIMITS,
+  CATEGORY_INITIAL_LIMIT,
+  DEFAULT_REVIEW_DIMENSIONS,
+  LEXICON_CATEGORIES,
+  cleanLexiconSummary,
+  formatLexiconEntryTooltip,
+  insertLexiconTerm,
+  matchesLexiconFilter,
+} from "../../../scripts/review-lexicon-data.mjs";
+import {
   AlreadyArchivedError,
   DuplicateRecordError,
   FINE_GRAINED_TOKEN_URL,
@@ -397,6 +407,7 @@ export class ScoutPanel {
     this.coverResolver = options.coverResolver;
     this.episodeCountResolver = options.episodeCountResolver;
     this.mangaSourceResolver = options.mangaSourceResolver;
+    this.reviewLexiconResolver = options.reviewLexiconResolver;
     this.githubRecords = options.githubRecords;
     this.siteMode =
       options.siteMode === SITE_MODES.PASSIVE
@@ -419,6 +430,18 @@ export class ScoutPanel {
     this.watchingOverviewLoading = false;
     this.watchingOverviewRequestId = 0;
     this.watchingCopyTimers = new WeakMap();
+    this.reviewSelectionRange = null;
+    this.reviewLexiconOpen = false;
+    this.reviewLexiconTab = "all";
+    this.reviewLexiconFilter = "";
+    this.reviewLexiconExpanded = new Set();
+    this.reviewLexiconLoading = false;
+    this.reviewLexiconError = false;
+    this.reviewLexiconPartial = false;
+    this.reviewLexiconItemId = null;
+    this.reviewLexiconData = null;
+    this.reviewLexiconRequestId = 0;
+    this.reviewLexiconFlashTimers = new WeakMap();
     this.recordRating = null;
     this.recordMode = WATCH_MODES.ARCHIVED;
     this.recordModeSource = "auto";
@@ -1473,6 +1496,33 @@ export class ScoutPanel {
         return ratingButton;
       }),
     );
+    this.reviewLexiconToggle = element(
+      "button",
+      {
+        className: "scout-lexicon-toggle",
+        attrs: {
+          type: "button",
+          "aria-expanded": "false",
+          title: "展开或收起评价词盘",
+        },
+        on: {
+          mousedown: (event) => {
+            this.captureReviewSelection();
+            event.preventDefault();
+          },
+          click: () => this.toggleReviewLexicon(),
+        },
+      },
+      [
+        icon(BookOpen),
+        element("span", { text: "词盘" }),
+        icon(ChevronDown, "scout-lexicon-toggle-caret"),
+      ],
+    );
+    this.reviewHead = element("div", { className: "scout-review-head" }, [
+      element("span", { className: "scout-range-label", text: "短评" }),
+      this.reviewLexiconToggle,
+    ]);
     this.reviewInput = element("textarea", {
       className: "scout-review",
       name: "personal.review",
@@ -1481,9 +1531,20 @@ export class ScoutPanel {
       placeholder: "写下你的评价或备注",
       attrs: { "aria-label": "个人评价" },
       on: {
-        focus: () => this.enterRecordReviewEdit(),
-        blur: () => setTimeout(() => this.renderRecordReview(), 80),
+        focus: () => this.enterRecordReviewEdit({ preserveSelection: true }),
+        keyup: () => this.captureReviewSelection(),
+        mouseup: () => this.captureReviewSelection(),
+        select: () => this.captureReviewSelection(),
+        blur: () => {
+          this.captureReviewSelection();
+          setTimeout(() => {
+            if (!this.reviewLexiconOpen) {
+              this.renderRecordReview();
+            }
+          }, 80);
+        },
         input: () => {
+          this.captureReviewSelection();
           this.enterRecordFocusMode();
           this.recordDirty = true;
           this.setRecordStatus("正在缓存本机草稿", "progress");
@@ -1493,6 +1554,111 @@ export class ScoutPanel {
         },
       },
     });
+    this.reviewLexiconTabButtons = new Map();
+    this.reviewLexiconTabs = element(
+      "div",
+      {
+        className: "scout-lexicon-tabs",
+        attrs: { role: "tablist", "aria-label": "词盘分类" },
+      },
+      LEXICON_CATEGORIES.map((category) => {
+        const countNode = element("span", {
+          className: "scout-lexicon-tab-count",
+          attrs: { hidden: "" },
+        });
+        const tabButton = element(
+          "button",
+          {
+            className: "scout-lexicon-tab",
+            dataset: { tab: category.id },
+            attrs: {
+              type: "button",
+              role: "tab",
+              "aria-selected": category.id === "all" ? "true" : "false",
+            },
+            on: {
+              click: () => {
+                this.reviewLexiconTab = category.id;
+                this.renderReviewLexicon();
+              },
+            },
+          },
+          [category.label, countNode],
+        );
+        this.reviewLexiconTabButtons.set(category.id, {
+          button: tabButton,
+          countNode,
+        });
+        return tabButton;
+      }),
+    );
+    this.reviewLexiconFilterInput = element("input", {
+      type: "search",
+      className: "scout-lexicon-filter",
+      placeholder: "筛选词条…",
+      autocomplete: "off",
+      attrs: { "aria-label": "筛选词条" },
+      on: {
+        input: () => {
+          this.reviewLexiconFilter = this.reviewLexiconFilterInput.value;
+          this.renderReviewLexicon();
+        },
+        keydown: (event) => {
+          if (event.key === "Escape" && this.reviewLexiconFilterInput.value) {
+            event.stopPropagation();
+            this.reviewLexiconFilter = "";
+            this.reviewLexiconFilterInput.value = "";
+            this.renderReviewLexicon();
+          }
+        },
+      },
+    });
+    this.reviewLexiconRefreshButton = iconButton(
+      "刷新词盘数据",
+      RefreshCw,
+      () => this.loadReviewLexicon({ force: true }),
+      "scout-lexicon-refresh",
+    );
+    this.reviewLexiconToolbar = element(
+      "div",
+      { className: "scout-lexicon-toolbar" },
+      [
+        element("label", { className: "scout-lexicon-search" }, [
+          icon(Search),
+          this.reviewLexiconFilterInput,
+        ]),
+        this.reviewLexiconRefreshButton,
+      ],
+    );
+    this.reviewLexiconStatus = element("div", {
+      className: "scout-lexicon-status",
+      attrs: { hidden: "" },
+    });
+    this.reviewLexiconBody = element("div", {
+      className: "scout-lexicon-body",
+    });
+    this.reviewLexiconHint = element("div", {
+      className: "scout-lexicon-hint",
+      text: "点击插入光标处 · Alt/Option+点击复制",
+    });
+    this.reviewLexiconPanel = element(
+      "div",
+      {
+        className: "scout-lexicon",
+        attrs: {
+          hidden: "",
+          role: "region",
+          "aria-label": "评价词盘",
+        },
+      },
+      [
+        this.reviewLexiconTabs,
+        this.reviewLexiconToolbar,
+        this.reviewLexiconStatus,
+        this.reviewLexiconBody,
+        this.reviewLexiconHint,
+      ],
+    );
     this.reviewDisplayText = element("span", {
       className: "scout-review-display-text",
     });
@@ -1692,8 +1858,10 @@ export class ScoutPanel {
           this.recordRatingValue,
         ]),
         ratingOptions,
+        this.reviewHead,
         this.reviewInput,
         this.reviewDisplay,
+        this.reviewLexiconPanel,
         this.duplicateWarning,
         this.deleteConfirm,
         element("div", { className: "scout-record-footer" }, [
@@ -3109,6 +3277,7 @@ export class ScoutPanel {
     this.recognitionDraftCrossPage = false;
     this.autoRestoredDraft = false;
     this.episodePickerOpen = false;
+    this.resetReviewLexicon({ close: true });
     this.setSelectedCover(null);
     this.resultBadge.textContent = "等待识别";
     this.resultBadge.dataset.tone = "none";
@@ -3319,6 +3488,7 @@ export class ScoutPanel {
     this.autoRestoredDraft = false;
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
+    this.resetReviewLexicon({ close: true });
     this.setSelectedCover(null);
     this.resultBadge.textContent = loading ? "正在同步" : "正在追番";
     this.resultBadge.dataset.tone = loading ? "none" : "watching";
@@ -4837,18 +5007,45 @@ export class ScoutPanel {
     this.recordSection.hidden = false;
   }
 
-  enterRecordReviewEdit() {
+  captureReviewSelection() {
+    if (!this.reviewInput || this.reviewInput.hidden) {
+      return;
+    }
+    const start = this.reviewInput.selectionStart;
+    const end = this.reviewInput.selectionEnd;
+    if (Number.isInteger(start) && Number.isInteger(end)) {
+      this.reviewSelectionRange = { start, end };
+    }
+  }
+
+  enterRecordReviewEdit({ preserveSelection = false, range = null } = {}) {
     if (this.reviewInput.disabled || !this.recordItem) {
       return;
     }
+    const wasHidden = this.reviewInput.hidden;
     this.reviewDisplay.hidden = true;
     this.reviewInput.hidden = false;
-    this.reviewInput.focus();
-    const end = this.reviewInput.value.length;
-    this.reviewInput.setSelectionRange?.(end, end);
+    if (this.shadow?.activeElement !== this.reviewInput) {
+      this.reviewInput.focus({ preventScroll: true });
+    }
+    if (range && Number.isInteger(range.start)) {
+      this.reviewInput.setSelectionRange?.(
+        range.start,
+        Number.isInteger(range.end) ? range.end : range.start,
+      );
+    } else if (wasHidden || !preserveSelection) {
+      const end = this.reviewInput.value.length;
+      this.reviewInput.setSelectionRange?.(end, end);
+    }
+    this.captureReviewSelection();
   }
 
   renderRecordReview() {
+    if (this.reviewLexiconOpen && this.recordItem && !this.reviewInput.disabled) {
+      this.reviewDisplay.hidden = true;
+      this.reviewInput.hidden = false;
+      return;
+    }
     const text = this.reviewInput.value.trim();
     if (!text) {
       this.reviewDisplay.hidden = true;
@@ -4858,6 +5055,442 @@ export class ScoutPanel {
     this.reviewDisplayText.textContent = text;
     this.reviewInput.hidden = true;
     this.reviewDisplay.hidden = false;
+  }
+
+  getReviewLexiconContext(item) {
+    if (!item?.id) {
+      return {
+        fallbackSummary: "",
+        bilibiliActorsText: "",
+        bilibiliStaffText: "",
+        extraTitles: [],
+      };
+    }
+    const matchesSelected = this.selectedResult?.item?.id === item.id;
+    const matchesCurrent = this.currentResult?.best?.item?.id === item.id;
+    const bilibiliMeta =
+      (matchesSelected ? this.selectedResult?.bilibiliMetadata : null) ??
+      (matchesCurrent ? this.currentResult?.bilibiliMetadata : null);
+    const fallbackSummary =
+      bilibiliMeta?.summary ||
+      (matchesCurrent ? this.currentResult?.context?.summary : "") ||
+      "";
+    return {
+      fallbackSummary,
+      bilibiliActorsText: bilibiliMeta?.actors ?? "",
+      bilibiliStaffText: bilibiliMeta?.staff ?? "",
+      extraTitles: Array.isArray(bilibiliMeta?.names) ? bilibiliMeta.names : [],
+    };
+  }
+
+  getReviewLexiconSummary() {
+    const fromData = cleanLexiconSummary(this.reviewLexiconData?.summary);
+    if (fromData) {
+      return fromData;
+    }
+    return cleanLexiconSummary(
+      this.getReviewLexiconContext(this.recordItem).fallbackSummary,
+    );
+  }
+
+  getReviewLexiconCategoryEntries(category) {
+    if (category === "dimensions") {
+      return DEFAULT_REVIEW_DIMENSIONS.map((text) => ({ text }));
+    }
+    const list = this.reviewLexiconData?.[category];
+    return Array.isArray(list) ? list : [];
+  }
+
+  resetReviewLexicon({ close = false } = {}) {
+    this.reviewLexiconRequestId += 1;
+    this.reviewLexiconLoading = false;
+    this.reviewLexiconError = false;
+    this.reviewLexiconPartial = false;
+    this.reviewLexiconItemId = null;
+    this.reviewLexiconData = null;
+    this.reviewLexiconFilter = "";
+    this.reviewLexiconExpanded.clear();
+    this.reviewSelectionRange = null;
+    if (this.reviewLexiconFilterInput) {
+      this.reviewLexiconFilterInput.value = "";
+    }
+    if (close) {
+      this.reviewLexiconOpen = false;
+    }
+    this.renderReviewLexicon();
+  }
+
+  toggleReviewLexicon(forceOpen) {
+    if (!this.recordItem && forceOpen !== false) {
+      return;
+    }
+    const nextOpen =
+      typeof forceOpen === "boolean" ? forceOpen : !this.reviewLexiconOpen;
+    this.reviewLexiconOpen = nextOpen;
+    if (nextOpen) {
+      if (this.recordItem && !this.reviewInput.disabled) {
+        this.reviewDisplay.hidden = true;
+        this.reviewInput.hidden = false;
+      }
+      const needsLoad =
+        this.recordItem?.id !== this.reviewLexiconItemId ||
+        (!this.reviewLexiconData && !this.reviewLexiconLoading && this.reviewLexiconError);
+      if (needsLoad) {
+        this.loadReviewLexicon();
+      } else {
+        this.renderReviewLexicon();
+      }
+      return;
+    }
+    this.renderReviewLexicon();
+    if (this.shadow?.activeElement !== this.reviewInput) {
+      this.renderRecordReview();
+    }
+  }
+
+  async loadReviewLexicon({ force = false } = {}) {
+    const item = this.recordItem;
+    if (!item?.id || !this.reviewLexiconResolver) {
+      this.reviewLexiconLoading = false;
+      this.reviewLexiconItemId = item?.id ?? null;
+      this.reviewLexiconData = null;
+      this.renderReviewLexicon();
+      return;
+    }
+    const requestId = ++this.reviewLexiconRequestId;
+    this.reviewLexiconItemId = item.id;
+    this.reviewLexiconLoading = true;
+    this.reviewLexiconError = false;
+    if (force) {
+      this.reviewLexiconPartial = false;
+    }
+    this.renderReviewLexicon();
+    const context = this.getReviewLexiconContext(item);
+    try {
+      const result = await this.reviewLexiconResolver(item, {
+        ...context,
+        force,
+      });
+      if (
+        requestId !== this.reviewLexiconRequestId ||
+        this.recordItem?.id !== item.id
+      ) {
+        return;
+      }
+      this.reviewLexiconLoading = false;
+      this.reviewLexiconData = result?.info ?? null;
+      this.reviewLexiconPartial = Boolean(result?.partial);
+      this.reviewLexiconError = Boolean(result?.failed);
+      this.renderReviewLexicon();
+    } catch {
+      if (
+        requestId !== this.reviewLexiconRequestId ||
+        this.recordItem?.id !== item.id
+      ) {
+        return;
+      }
+      this.reviewLexiconLoading = false;
+      this.reviewLexiconPartial = false;
+      this.reviewLexiconError = true;
+      this.renderReviewLexicon();
+    }
+  }
+
+  flashReviewLexiconChip(chip, className) {
+    const previous = this.reviewLexiconFlashTimers.get(chip);
+    if (previous) {
+      clearTimeout(previous);
+    }
+    chip.classList.remove("is-inserted", "is-copied");
+    chip.classList.add(className);
+    const timer = setTimeout(() => {
+      chip.classList.remove(className);
+      this.reviewLexiconFlashTimers.delete(chip);
+    }, 520);
+    this.reviewLexiconFlashTimers.set(chip, timer);
+  }
+
+  async handleReviewLexiconChipClick(event, word, chip) {
+    if (event.altKey) {
+      const copied = await this.copyTextToClipboard(word);
+      if (copied) {
+        this.flashReviewLexiconChip(chip, "is-copied");
+        this.showToast(`已复制「${word}」`);
+      } else {
+        this.showToast("复制失败，请稍后重试", { tone: "error" });
+      }
+      return;
+    }
+    if (!this.recordItem || this.reviewInput.disabled) {
+      return;
+    }
+    const isFocused = this.shadow?.activeElement === this.reviewInput;
+    const range = isFocused
+      ? {
+          start: this.reviewInput.selectionStart,
+          end: this.reviewInput.selectionEnd,
+        }
+      : this.reviewSelectionRange;
+    const next = insertLexiconTerm(this.reviewInput.value, word, range);
+    this.reviewInput.value = next.value;
+    this.reviewSelectionRange = { start: next.cursor, end: next.cursor };
+    this.enterRecordReviewEdit({ range: this.reviewSelectionRange });
+    this.enterRecordFocusMode();
+    this.recordDirty = true;
+    this.clearDuplicateWarning();
+    this.clearDeleteArchivedConfirm();
+    this.setRecordStatus("正在缓存本机草稿", "progress");
+    this.scheduleRecognitionDraftSave();
+    this.flashReviewLexiconChip(chip, "is-inserted");
+  }
+
+  async handleCopyReviewSummary(copyButton) {
+    const summary = this.getReviewLexiconSummary();
+    if (!summary) {
+      return;
+    }
+    const copied = await this.copyTextToClipboard(summary);
+    if (!copied) {
+      this.showToast("复制简介失败，请稍后重试", { tone: "error" });
+      return;
+    }
+    this.showToast("已复制作品简介");
+    const previous = this.reviewLexiconFlashTimers.get(copyButton);
+    if (previous) {
+      clearTimeout(previous);
+    }
+    copyButton.classList.add("is-copied");
+    const labelNode = copyButton.querySelector("span");
+    if (labelNode) {
+      labelNode.textContent = "已复制";
+    }
+    const timer = setTimeout(() => {
+      copyButton.classList.remove("is-copied");
+      if (labelNode) {
+        labelNode.textContent = "复制简介";
+      }
+      this.reviewLexiconFlashTimers.delete(copyButton);
+    }, 1200);
+    this.reviewLexiconFlashTimers.set(copyButton, timer);
+  }
+
+  buildReviewLexiconChip(entry, category) {
+    const chip = element("button", {
+      className: "scout-lexicon-chip",
+      text: entry.text,
+      dataset: { category },
+      attrs: {
+        type: "button",
+        title: formatLexiconEntryTooltip(entry, category),
+      },
+      on: {
+        mousedown: (event) => {
+          this.captureReviewSelection();
+          event.preventDefault();
+        },
+        click: (event) => {
+          this.handleReviewLexiconChipClick(event, entry.text, chip);
+        },
+      },
+    });
+    return chip;
+  }
+
+  renderReviewLexicon() {
+    if (!this.reviewLexiconPanel || !this.reviewLexiconToggle) {
+      return;
+    }
+    const isOpen = Boolean(this.reviewLexiconOpen && this.recordItem);
+    this.reviewLexiconToggle.classList.toggle("is-open", isOpen);
+    this.reviewLexiconToggle.setAttribute(
+      "aria-expanded",
+      isOpen ? "true" : "false",
+    );
+    this.reviewLexiconPanel.hidden = !isOpen;
+    if (!isOpen) {
+      return;
+    }
+
+    for (const category of LEXICON_CATEGORIES) {
+      const ref = this.reviewLexiconTabButtons.get(category.id);
+      if (!ref) {
+        continue;
+      }
+      const active = this.reviewLexiconTab === category.id;
+      ref.button.classList.toggle("is-active", active);
+      ref.button.setAttribute("aria-selected", active ? "true" : "false");
+      if (
+        category.id === "characters" ||
+        category.id === "actors" ||
+        category.id === "staff" ||
+        category.id === "tags"
+      ) {
+        const count = this.getReviewLexiconCategoryEntries(category.id).length;
+        ref.countNode.textContent = count > 0 ? String(count) : "";
+        ref.countNode.hidden = count === 0;
+      } else {
+        ref.countNode.hidden = true;
+      }
+    }
+
+    const isSummaryTab = this.reviewLexiconTab === "summary";
+    this.reviewLexiconToolbar.hidden = isSummaryTab;
+    this.reviewLexiconHint.hidden = isSummaryTab;
+    this.reviewLexiconRefreshButton.disabled = this.reviewLexiconLoading;
+    this.reviewLexiconRefreshButton.classList.toggle(
+      "is-spinning",
+      this.reviewLexiconLoading,
+    );
+
+    const hasBangumiId = Boolean(this.recordItem?.sites?.bangumi);
+    let statusText = "";
+    let statusTone = "";
+    if (this.reviewLexiconLoading) {
+      statusText = "正在加载角色、声优与制作词条…";
+    } else if (this.reviewLexiconError) {
+      statusText = "Bangumi 词条加载失败，可点右侧刷新重试，常用维度仍可直接使用。";
+      statusTone = "error";
+    } else if (this.reviewLexiconPartial) {
+      statusText = "部分 Bangumi 分类拉取超时，已先展示可用词条，稍后可刷新补全。";
+      statusTone = "warn";
+    } else if (!hasBangumiId) {
+      statusText = "当前条目暂无 Bangumi 映射，仅展示页面简介/演职员与常用维度。";
+    }
+    this.reviewLexiconStatus.textContent = statusText;
+    this.reviewLexiconStatus.dataset.tone = statusTone;
+    this.reviewLexiconStatus.hidden = !statusText;
+
+    this.reviewLexiconBody.textContent = "";
+
+    if (isSummaryTab) {
+      const summary = this.getReviewLexiconSummary();
+      if (summary) {
+        this.reviewLexiconBody.append(
+          element("div", {
+            className: "scout-lexicon-summary",
+            text: summary,
+          }),
+        );
+      } else {
+        this.reviewLexiconBody.append(
+          element("div", {
+            className: "scout-lexicon-empty",
+            text: this.reviewLexiconLoading
+              ? "正在加载作品简介…"
+              : "暂未获取到这部作品的简介。",
+          }),
+        );
+      }
+      const copySummaryButton = element(
+        "button",
+        {
+          className: "scout-lexicon-copy-btn",
+          disabled: !summary,
+          attrs: { type: "button" },
+          on: {
+            click: () => this.handleCopyReviewSummary(copySummaryButton),
+          },
+        },
+        [icon(Copy), element("span", { text: "复制简介" })],
+      );
+      const summaryRefresh = iconButton(
+        "刷新词盘数据",
+        RefreshCw,
+        () => this.loadReviewLexicon({ force: true }),
+        "scout-lexicon-refresh",
+      );
+      summaryRefresh.disabled = this.reviewLexiconLoading;
+      summaryRefresh.classList.toggle("is-spinning", this.reviewLexiconLoading);
+      this.reviewLexiconBody.append(
+        element("div", { className: "scout-lexicon-summary-footer" }, [
+          summaryRefresh,
+          copySummaryButton,
+        ]),
+      );
+      return;
+    }
+
+    const query = this.reviewLexiconFilter.trim();
+    const chipWrap = element("div", { className: "scout-lexicon-chips" });
+
+    if (this.reviewLexiconTab === "all") {
+      const orderedCategories = [
+        "characters",
+        "actors",
+        "staff",
+        "tags",
+        "dimensions",
+      ];
+      let totalRendered = 0;
+      for (const category of orderedCategories) {
+        const sourceEntries = this.getReviewLexiconCategoryEntries(category);
+        const filtered = query
+          ? sourceEntries.filter((entry) => matchesLexiconFilter(entry, query))
+          : sourceEntries.slice(0, ALL_TAB_LIMITS[category]);
+        for (const entry of filtered) {
+          chipWrap.append(this.buildReviewLexiconChip(entry, category));
+          totalRendered += 1;
+        }
+      }
+      if (totalRendered === 0) {
+        this.reviewLexiconBody.append(
+          element("div", {
+            className: "scout-lexicon-empty",
+            text: query ? "没有匹配的词条。" : "暂无可展示词条。",
+          }),
+        );
+        return;
+      }
+      this.reviewLexiconBody.append(chipWrap);
+      return;
+    }
+
+    const category = this.reviewLexiconTab;
+    const entries = this.getReviewLexiconCategoryEntries(category).filter(
+      (entry) => matchesLexiconFilter(entry, query),
+    );
+    if (entries.length === 0) {
+      this.reviewLexiconBody.append(
+        element("div", {
+          className: "scout-lexicon-empty",
+          text:
+            this.reviewLexiconLoading && category !== "dimensions"
+              ? "正在加载词条…"
+              : query
+                ? "没有匹配的词条。"
+                : "暂无可展示词条。",
+        }),
+      );
+      return;
+    }
+
+    const isExpanded = Boolean(query) || this.reviewLexiconExpanded.has(category);
+    const visibleEntries = isExpanded
+      ? entries
+      : entries.slice(0, CATEGORY_INITIAL_LIMIT);
+    for (const entry of visibleEntries) {
+      chipWrap.append(this.buildReviewLexiconChip(entry, category));
+    }
+    this.reviewLexiconBody.append(chipWrap);
+
+    if (!query && entries.length > CATEGORY_INITIAL_LIMIT) {
+      const toggleMore = element("button", {
+        className: "scout-lexicon-more",
+        text: isExpanded ? "收起部分词条" : `展开全部 (${entries.length})`,
+        attrs: { type: "button" },
+        on: {
+          click: () => {
+            if (isExpanded) {
+              this.reviewLexiconExpanded.delete(category);
+            } else {
+              this.reviewLexiconExpanded.add(category);
+            }
+            this.renderReviewLexicon();
+          },
+        },
+      });
+      this.reviewLexiconBody.append(toggleMore);
+    }
   }
 
   openCoverViewer() {
@@ -4939,7 +5572,11 @@ export class ScoutPanel {
       this.recordRating = record?.rating ?? null;
       this.recordDirty = false;
       this.reviewInput.value = record?.review ?? "";
+      this.resetReviewLexicon({ close: !item });
       this.renderRecordReview();
+      if (this.reviewLexiconOpen && item) {
+        this.loadReviewLexicon();
+      }
       this.setRecordStatus(
         matchingDraft
           ? this.recognitionDraftCrossPage
@@ -5075,6 +5712,9 @@ export class ScoutPanel {
       this.saveRecordButtonTextNode.textContent = "同步到 GitHub";
     }
     this.reviewInput.disabled = !enabled || this.recordSaving;
+    if (this.reviewLexiconToggle) {
+      this.reviewLexiconToggle.disabled = !enabled || this.recordSaving || !this.recordItem;
+    }
     this.saveRecordButton.disabled = !enabled || this.recordSaving;
     if (this.clearRecordButton) {
       this.clearRecordButton.disabled = !enabled || this.recordSaving;

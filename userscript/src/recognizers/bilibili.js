@@ -50,6 +50,8 @@ export async function fetchBilibiliSeasonMetadata(ids) {
     names: [...new Set(names)],
     titleVariants: names.flatMap((title) => extractTitleVariants(title)),
     summary: String(result.evaluate ?? ""),
+    actors: String(result.actors ?? ""),
+    staff: String(result.staff ?? ""),
     coverUrl: normalizeCoverUrl(result.cover),
     rating: Number.isFinite(Number(result.rating?.score))
       ? Number(result.rating.score)
