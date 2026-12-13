@@ -147,17 +147,24 @@ export function createRecognitionCacheStore() {
       const excludedPage = options.excludePageUrl
         ? pageKey(options.excludePageUrl)
         : null;
-      const latest = Object.entries(drafts)
-        .filter(([key, entry]) => key !== excludedPage && sanitizeDraft(entry))
+      const predicate =
+        typeof options.predicate === "function" ? options.predicate : null;
+      const ordered = Object.entries(drafts)
+        .filter(([key]) => key !== excludedPage)
         .sort(([, left], [, right]) =>
           draftTimestamp(right) - draftTimestamp(left),
-        )[0];
-      if (!latest) {
-        return null;
+        );
+      for (const [pageUrl, entry] of ordered) {
+        const draft = sanitizeDraft(entry);
+        if (!draft) {
+          continue;
+        }
+        if (predicate && !predicate(draft, pageUrl)) {
+          continue;
+        }
+        return { pageUrl, draft };
       }
-      const [pageUrl, entry] = latest;
-      const draft = sanitizeDraft(entry);
-      return draft ? { pageUrl, draft } : null;
+      return null;
     },
     save(pageUrl, draft) {
       const key = pageKey(pageUrl);

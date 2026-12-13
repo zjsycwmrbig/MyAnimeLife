@@ -136,3 +136,28 @@ test("persists optional watching draft metadata and sanitizes legacy drafts", ()
   assert.equal(restored.watchedEpisode, 7);
   assert.equal(restored.remoteSource, "watching");
 });
+
+test("getLatest skips entries rejected by predicate and returns newest matching draft", () => {
+  const storage = new Map();
+  globalThis.GM_getValue = (key, fallback) =>
+    storage.has(key) ? storage.get(key) : fallback;
+  globalThis.GM_setValue = (key, value) => storage.set(key, value);
+
+  const store = createRecognitionCacheStore();
+  store.save("https://example.com/a", {
+    item: { id: "bangumi:1", title: "未归档新番" },
+    remoteSource: null,
+    updatedAt: "2026-12-12T10:00:00Z",
+  });
+  store.save("https://example.com/b", {
+    item: { id: "bangumi:2", title: "已归档番剧" },
+    remoteSource: "archived",
+    updatedAt: "2026-12-12T12:00:00Z",
+  });
+
+  const picked = store.getLatest({
+    predicate: (draft) => draft.remoteSource !== "archived",
+  });
+  assert.equal(picked?.pageUrl, "https://example.com/a");
+  assert.equal(picked?.draft.item.id, "bangumi:1");
+});

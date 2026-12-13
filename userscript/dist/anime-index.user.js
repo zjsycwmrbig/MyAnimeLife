@@ -2,7 +2,7 @@
 // @name         Bangumi Scout - 番剧识别助手
 // @name:zh-CN   Bangumi Scout - 番剧识别助手
 // @namespace    local.anime-index-userscript
-// @version      0.6.1
+// @version      0.6.2
 // @description  使用本地番剧索引、正则候选、模糊搜索与 DeepSeek 辅助识别当前番剧
 // @author       local
 // @match        *://*/*
@@ -1500,6 +1500,68 @@ query ($id: Int, $idMal: Int) {
       reason: "缺少开播日期，默认归档"
     };
   }
+  function isDraftAlreadyArchived(draft, storedRecord = null) {
+    if (!draft || typeof draft !== "object") {
+      return false;
+    }
+    if (normalizeWatchMode(draft.remoteSource, null) === WATCH_MODES.ARCHIVED) {
+      return true;
+    }
+    if (storedRecord && typeof storedRecord === "object" && storedRecord.syncedFromRemote === true && normalizeWatchMode(storedRecord.remoteSource, null) === WATCH_MODES.ARCHIVED) {
+      return true;
+    }
+    return false;
+  }
+  function normalizeWatchingShelfRecords(records) {
+    if (!Array.isArray(records)) {
+      return [];
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const normalized = [];
+    for (const record of records) {
+      if (!isActiveRecord(record)) {
+        continue;
+      }
+      const id = cleanString(record.id);
+      const matchedTitle = cleanString(record?.match?.matchedTitle);
+      const title = cleanString(record.title) || matchedTitle;
+      if (!id || !title || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const ext = record.externalIds && typeof record.externalIds === "object" ? record.externalIds : {};
+      const externalIds = {};
+      for (const key of ["bangumi", "bilibiliSeason", "bilibiliMedia", "anilist", "mal"]) {
+        const value = cleanString(ext[key]);
+        if (value) {
+          externalIds[key] = value;
+        }
+      }
+      const rating = hasNumericRating(record) ? Math.round(Number(record.rating) * 10) / 10 : null;
+      const season = record.season && typeof record.season === "object" ? {
+        ...cleanString(record.season.key) ? { key: cleanString(record.season.key) } : {},
+        ...cleanString(record.season.label) ? { label: cleanString(record.season.label) } : {},
+        ...cleanString(record.season.begin) ? { begin: cleanString(record.season.begin) } : {},
+        ...cleanString(record.season.end) ? { end: cleanString(record.season.end) } : {},
+        ...Number.isInteger(Number(record.season.year)) ? { year: Number(record.season.year) } : {}
+      } : null;
+      normalized.push({
+        id,
+        title,
+        matchedTitle: matchedTitle || null,
+        watchedEpisode: sanitizeWatchedEpisode(record.watchedEpisode, null),
+        rating,
+        coverUrl: cleanString(record.coverUrl) || null,
+        externalIds,
+        season: season && Object.keys(season).length ? season : null,
+        updatedAt: cleanString(record.updatedAt || record.createdAt)
+      });
+    }
+    normalized.sort(
+      (left, right) => (parseDateMs(right.updatedAt) ?? 0) - (parseDateMs(left.updatedAt) ?? 0)
+    );
+    return normalized;
+  }
 
   // src/core/personal-records.js
   var RECORDS_KEY = "bangumi-scout.personal-records.v1";
@@ -1703,15 +1765,21 @@ query ($id: Int, $idMal: Int) {
       },
       getLatest(options = {}) {
         const excludedPage = options.excludePageUrl ? pageKey(options.excludePageUrl) : null;
-        const latest = Object.entries(drafts).filter(([key, entry2]) => key !== excludedPage && sanitizeDraft(entry2)).sort(
+        const predicate = typeof options.predicate === "function" ? options.predicate : null;
+        const ordered = Object.entries(drafts).filter(([key]) => key !== excludedPage).sort(
           ([, left], [, right]) => draftTimestamp(right) - draftTimestamp(left)
-        )[0];
-        if (!latest) {
-          return null;
+        );
+        for (const [pageUrl, entry] of ordered) {
+          const draft = sanitizeDraft(entry);
+          if (!draft) {
+            continue;
+          }
+          if (predicate && !predicate(draft, pageUrl)) {
+            continue;
+          }
+          return { pageUrl, draft };
         }
-        const [pageUrl, entry] = latest;
-        const draft = sanitizeDraft(entry);
-        return draft ? { pageUrl, draft } : null;
+        return null;
       },
       save(pageUrl, draft) {
         const key = pageKey(pageUrl);
@@ -1977,7 +2045,7 @@ query ($id: Int, $idMal: Int) {
   }
 
   // src/recognizers/bangumi.js
-  var BANGUMI_USER_AGENT = "anime-index-userscript/0.6.1";
+  var BANGUMI_USER_AGENT = "anime-index-userscript/0.6.2";
   var BANGUMI_REQUEST_TIMEOUT_MS = 12e3;
   var EPISODE_PAGE_LIMIT = 100;
   var MAX_EPISODE_PAGES = 20;
@@ -8898,9 +8966,85 @@ Source: Bilibili follow page in Tampermonkey`,
   ];
 
   // src/ui/panel.css
-  var panel_default = ':host {\n  all: initial;\n  --scout-bg: #f7f7f4;\n  --scout-panel: #ffffff;\n  --scout-ink: #161917;\n  --scout-muted: #66706a;\n  --scout-line: #dfe3df;\n  --scout-accent: #2563eb;\n  --scout-accent-soft: #e8efff;\n  --scout-good: #16845b;\n  --scout-warn: #b66a16;\n  --scout-bad: #c13c3c;\n  --scout-shadow: 0 18px 48px rgb(18 25 21 / 18%);\n  color: var(--scout-ink);\n  font-family:\n    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui,\n    sans-serif;\n  font-size: 14px;\n  line-height: 1.5;\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"],\n.scout-panel[data-page-kind="bilibili-follow"] {\n  --scout-accent: #e45886;\n  --scout-accent-soft: #fff0f5;\n  --scout-good: #be3e6a;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nbutton,\ninput,\nselect,\ntextarea {\n  font: inherit;\n}\n\nbutton {\n  color: inherit;\n  -webkit-tap-highlight-color: transparent;\n}\n\n.scout-root {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 2147483646;\n}\n\n.scout-launcher {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  display: grid;\n  width: 44px;\n  height: 44px;\n  padding: 0;\n  border: 1px solid rgb(255 255 255 / 22%);\n  border-radius: 9px;\n  background: #17201b;\n  color: #fff;\n  box-shadow: 0 8px 26px rgb(10 15 12 / 28%);\n  cursor: grab;\n  place-items: center;\n  touch-action: none;\n  user-select: none;\n  transition:\n    transform 140ms ease,\n    background 140ms ease,\n    width 140ms ease,\n    height 140ms ease,\n    border-radius 140ms ease;\n}\n\n.scout-launcher:hover {\n  background: #25312a;\n  transform: translateY(-1px);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"] {\n  border-color: rgb(255 255 255 / 42%);\n  background: #9f2f58;\n  box-shadow: 0 9px 28px rgb(133 31 70 / 34%);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"]:hover {\n  background: #b43a67;\n}\n\n.scout-launcher:active {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-launcher.is-dragging {\n  cursor: grabbing;\n  transform: none;\n  transition: none;\n}\n\n.scout-launcher-label {\n  display: none;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1;\n  writing-mode: vertical-rl;\n}\n\n.scout-launcher.is-side-docked {\n  display: flex;\n  width: 24px;\n  height: 64px;\n  flex-direction: column;\n  gap: 4px;\n  padding: 5px 2px;\n}\n\n.scout-launcher[data-site-mode="passive"] {\n  width: 21px;\n  height: 56px;\n  border-color: rgb(255 255 255 / 16%);\n  border-radius: 7px 0 0 7px;\n  opacity: 0.62;\n  transform: translateX(3px);\n}\n\n.scout-launcher[data-site-mode="passive"]:hover,\n.scout-launcher[data-site-mode="passive"]:focus-visible {\n  opacity: 1;\n  transform: translateX(0);\n}\n\n.scout-launcher.is-side-docked .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-label {\n  display: block;\n  font-size: 9px;\n}\n\n.scout-launcher.is-docked-left {\n  border-radius: 0 8px 8px 0;\n}\n\n.scout-launcher.is-docked-right {\n  border-radius: 8px 0 0 8px;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-dot {\n  top: 3px;\n  right: 2px;\n  width: 8px;\n  height: 8px;\n}\n\n.scout-root button:focus-visible,\n.scout-root input:focus-visible,\n.scout-root select:focus-visible,\n.scout-root textarea:focus-visible {\n  outline: 2px solid var(--scout-accent);\n  outline-offset: 2px;\n}\n\n.scout-launcher .lucide {\n  width: 21px;\n  height: 21px;\n}\n\n.scout-launcher-dot {\n  position: absolute;\n  top: -3px;\n  right: -3px;\n  width: 10px;\n  height: 10px;\n  border: 2px solid #fff;\n  border-radius: 999px;\n  background: var(--scout-muted);\n}\n\n.scout-launcher-dot[data-tone="good"] {\n  background: var(--scout-good);\n}\n\n.scout-launcher-dot[data-tone="warn"] {\n  background: var(--scout-warn);\n}\n\n.scout-launcher-dot[data-tone="bad"] {\n  background: var(--scout-bad);\n}\n\n.scout-panel {\n  position: fixed;\n  right: 20px;\n  bottom: 64px;\n  display: flex;\n  overflow: hidden;\n  width: min(420px, calc(100vw - 24px));\n  height: min(680px, calc(100vh - 96px));\n  min-width: 340px;\n  min-height: 420px;\n  max-width: calc(100vw - 24px);\n  max-height: calc(100vh - 24px);\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  container-name: scout-panel;\n  container-type: inline-size;\n}\n\n.scout-panel-header {\n  cursor: grab;\n  touch-action: none;\n}\n\n.scout-panel.is-dragging,\n.scout-panel.is-dragging .scout-panel-header {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.scout-panel.is-dragging .scout-panel-header {\n  background: var(--scout-bg);\n}\n\n.scout-panel.is-resizing,\n.scout-panel.is-resizing * {\n  cursor: nwse-resize !important;\n  user-select: none;\n}\n\n.scout-resize-handle {\n  position: absolute;\n  right: 2px;\n  bottom: 2px;\n  z-index: 5;\n  width: 25px;\n  height: 25px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  cursor: nwse-resize;\n  touch-action: none;\n}\n\n.scout-resize-handle::before,\n.scout-resize-handle::after {\n  position: absolute;\n  right: 5px;\n  bottom: 5px;\n  width: 10px;\n  height: 10px;\n  border-right: 2px solid #9aa39d;\n  border-bottom: 2px solid #9aa39d;\n  content: "";\n}\n\n.scout-resize-handle::after {\n  right: 9px;\n  bottom: 9px;\n  width: 5px;\n  height: 5px;\n  opacity: 0.55;\n}\n\n.scout-drag-indicator {\n  display: inline-grid;\n  width: 24px;\n  height: 30px;\n  flex: 0 0 auto;\n  color: #98a09b;\n  place-items: center;\n}\n\n.scout-drag-indicator .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-dock-button:hover {\n  color: var(--scout-accent);\n}\n\n.scout-settings-backdrop {\n  position: fixed;\n  z-index: 2147483645;\n  inset: 0;\n  background: rgb(12 18 14 / 24%);\n}\n\n.scout-cover-viewer {\n  position: fixed;\n  z-index: 2147483647;\n  display: grid;\n  padding: 28px;\n  background: rgb(7 11 9 / 88%);\n  cursor: zoom-out;\n  inset: 0;\n  place-items: center;\n}\n\n.scout-cover-viewer-image {\n  display: block;\n  width: auto;\n  max-width: min(92vw, 900px);\n  height: auto;\n  max-height: min(84vh, 1100px);\n  border: 1px solid rgb(255 255 255 / 24%);\n  border-radius: 10px;\n  object-fit: contain;\n  box-shadow: 0 30px 90px rgb(0 0 0 / 50%);\n  cursor: default;\n}\n\n.scout-cover-viewer-title {\n  position: absolute;\n  right: 28px;\n  bottom: 18px;\n  left: 28px;\n  margin: 0;\n  color: rgb(255 255 255 / 72%);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-cover-viewer-close {\n  position: absolute;\n  top: 18px;\n  right: 18px;\n  border-color: rgb(255 255 255 / 28%);\n  background: rgb(15 22 18 / 76%);\n  color: #fff;\n  cursor: pointer;\n}\n\n.scout-settings-window {\n  position: fixed;\n  top: 50%;\n  left: 50%;\n  z-index: 2147483647;\n  display: flex;\n  overflow: hidden;\n  width: min(430px, calc(100vw - 24px));\n  max-height: min(780px, calc(100vh - 48px));\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  transform: translate(-50%, -50%);\n}\n\n.scout-panel[hidden],\n.scout-settings-window[hidden],\n.scout-settings-backdrop[hidden],\n.scout-view[hidden],\n[hidden] {\n  display: none !important;\n}\n\n.scout-header {\n  display: flex;\n  min-height: 54px;\n  align-items: center;\n  gap: 10px;\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-brand-mark {\n  display: grid;\n  width: 30px;\n  height: 30px;\n  flex: 0 0 auto;\n  border-radius: 7px;\n  background: #17201b;\n  color: #fff;\n  place-items: center;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-brand-mark {\n  background: #9f2f58;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-section-title .lucide {\n  color: #c74574;\n}\n\n.scout-brand-mark .lucide {\n  width: 17px;\n  height: 17px;\n}\n\n.scout-brand {\n  min-width: 0;\n  flex: 1;\n}\n\n.scout-brand-title {\n  overflow: hidden;\n  margin: 0;\n  font-size: 14px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1.25;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-brand-state {\n  overflow: hidden;\n  margin: 2px 0 0;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-icon-button {\n  display: inline-grid;\n  width: 30px;\n  height: 30px;\n  padding: 0;\n  flex: 0 0 auto;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-icon-button:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-icon-button .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-body {\n  overflow: auto;\n  min-height: 0;\n  flex: 1;\n  overscroll-behavior: contain;\n}\n\n.scout-view {\n  padding: 14px;\n}\n\n.scout-result-head {\n  padding: 4px 2px 13px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-result-head.has-cover {\n  display: grid;\n  grid-template-columns: clamp(96px, 29%, 148px) minmax(0, 1fr);\n  gap: 14px;\n  align-items: start;\n}\n\n.scout-result-copy {\n  min-width: 0;\n}\n\n.scout-cover {\n  display: block;\n  overflow: hidden;\n  width: 100%;\n  padding: 0;\n  aspect-ratio: 3 / 4;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n  cursor: zoom-in;\n  box-shadow: 0 8px 20px rgb(19 28 23 / 12%);\n  transition:\n    transform 140ms ease,\n    box-shadow 140ms ease;\n}\n\n.scout-cover:hover:not(:disabled) {\n  transform: translateY(-1px);\n  box-shadow: 0 12px 26px rgb(19 28 23 / 18%);\n}\n\n.scout-cover-image {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-eyebrow {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 7px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n}\n\n.scout-confidence {\n  display: inline-flex;\n  align-items: center;\n  min-height: 19px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n}\n\n.scout-confidence[data-tone="good"] {\n  background: #e5f5ed;\n  color: #116b49;\n}\n\n.scout-confidence[data-tone="warn"] {\n  background: #fff1df;\n  color: #8a4c0a;\n}\n\n.scout-title {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 760;\n  letter-spacing: 0;\n  line-height: 1.2;\n  overflow-wrap: anywhere;\n}\n\n.scout-subtitle {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 12px;\n  overflow-wrap: anywhere;\n}\n\n.scout-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 12px;\n}\n\n.scout-button {\n  display: inline-flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 650;\n  text-decoration: none;\n  cursor: pointer;\n  transition:\n    transform 110ms ease,\n    border-color 110ms ease,\n    background 110ms ease,\n    box-shadow 110ms ease;\n}\n\n.scout-button:hover {\n  background: var(--scout-bg);\n}\n\n.scout-button:active:not(:disabled) {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-button.is-confirmed {\n  animation: scout-confirm 420ms ease;\n}\n\n.scout-button[data-variant="primary"] {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-button[data-variant="primary"]:hover {\n  background: #1d4fd0;\n}\n\n.scout-button[data-variant="danger"] {\n  border-color: var(--scout-bad);\n  background: var(--scout-bad);\n  color: #fff;\n}\n\n.scout-button[data-variant="danger"]:hover:not(:disabled) {\n  border-color: #a62f2f;\n  background: #a62f2f;\n}\n\n.scout-button:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-button .lucide {\n  width: 14px;\n  height: 14px;\n}\n\n.scout-spin {\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-button.is-loading .lucide {\n  animation: scout-spin 900ms linear infinite;\n}\n\n@keyframes scout-confirm {\n  0% {\n    box-shadow: 0 0 0 0 rgb(37 99 235 / 32%);\n  }\n\n  100% {\n    box-shadow: 0 0 0 8px rgb(37 99 235 / 0%);\n  }\n}\n\n@keyframes scout-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-search {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 12px;\n}\n\n.scout-search-field {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-search-field > .lucide {\n  position: absolute;\n  top: 50%;\n  left: 10px;\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.scout-search .scout-button {\n  flex-shrink: 0;\n  min-height: 34px;\n}\n\n.scout-search input,\n.scout-field input,\n.scout-field select,\n.scout-review {\n  width: 100%;\n  min-height: 34px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fff;\n  color: var(--scout-ink);\n}\n\n.scout-search input {\n  padding: 6px 9px 6px 32px;\n}\n\n.scout-field input,\n.scout-field select {\n  padding: 6px 9px;\n}\n\n.scout-field input::placeholder {\n  color: #929a95;\n}\n\n.scout-review {\n  min-height: 82px;\n  margin-top: 10px;\n  padding: 8px 9px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-review:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-evidence {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 9px;\n}\n\n.scout-evidence-item {\n  display: inline-flex;\n  min-height: 22px;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: var(--scout-bg);\n  color: #4e5752;\n  font-size: 10px;\n  font-weight: 650;\n}\n\n.scout-evidence-item .lucide {\n  width: 12px;\n  height: 12px;\n  color: var(--scout-muted);\n}\n\n.scout-section {\n  padding: 14px 0;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-section:first-child {\n  padding-top: 0;\n  border-top: 0;\n}\n\n.scout-section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0 0 10px;\n  font-size: 12px;\n  font-weight: 750;\n  letter-spacing: 0;\n}\n\n.scout-section-title .lucide {\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n}\n\n.scout-list {\n  display: grid;\n  gap: 0;\n  margin: 7px 0 0;\n}\n\n.scout-list-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 10px;\n  align-items: center;\n  padding: 8px 7px;\n  border: 0;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  background: transparent;\n  color: var(--scout-ink);\n  font: inherit;\n  text-align: left;\n  transition:\n    transform 100ms ease,\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-list-row:first-child {\n  border-top: 0;\n}\n\nbutton.scout-list-row {\n  cursor: pointer;\n}\n\nbutton.scout-list-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\nbutton.scout-list-row:active {\n  transform: scale(0.988);\n  background: var(--scout-accent-soft);\n}\n\n.scout-list-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #b9caf6;\n}\n\n.scout-list-copy {\n  min-width: 0;\n}\n\n.scout-list-title {\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-list-meta {\n  overflow: hidden;\n  margin-top: 2px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-score {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-row-tail {\n  display: inline-flex;\n  min-width: 48px;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 4px;\n}\n\n.scout-row-check {\n  display: inline-grid;\n  width: 17px;\n  height: 17px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  color: #fff;\n  opacity: 0;\n  place-items: center;\n  transform: scale(0.7);\n  transition:\n    opacity 120ms ease,\n    transform 120ms ease;\n}\n\n.scout-row-check .lucide {\n  width: 11px;\n  height: 11px;\n  stroke-width: 3;\n}\n\n.scout-list-row.is-selected .scout-row-check {\n  opacity: 1;\n  transform: scale(1);\n}\n\n.scout-batch-heading {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-batch-heading .scout-section-title {\n  min-width: 0;\n  margin-bottom: 0;\n}\n\n.scout-batch-heading .scout-section-title span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-summary {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress {\n  margin-top: 9px;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fafbfa;\n}\n\n.scout-batch-progress-copy {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  color: var(--scout-muted);\n  font-size: 10px;\n}\n\n.scout-batch-progress-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-progress-value {\n  flex: 0 0 auto;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress-bar {\n  position: relative;\n  overflow: hidden;\n  height: 4px;\n  margin-top: 7px;\n  border-radius: 999px;\n  background: #e7ebe8;\n}\n\n.scout-batch-progress-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--scout-accent);\n  transition: width 160ms ease;\n}\n\n.scout-batch-progress-bar[data-mode="indeterminate"]\n  .scout-batch-progress-fill {\n  width: 38%;\n  animation: scout-progress-indeterminate 1.15s ease-in-out infinite;\n}\n\n.scout-batch-list {\n  margin-top: 8px;\n}\n\n.scout-batch-skeleton {\n  display: grid;\n}\n\n.scout-batch-skeleton-row {\n  display: grid;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) 42px;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-batch-skeleton-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-skeleton-check,\n.scout-batch-skeleton-title,\n.scout-batch-skeleton-meta,\n.scout-batch-skeleton-tail {\n  display: block;\n  border-radius: 4px;\n  background: #e7ebe8;\n  animation: scout-skeleton-pulse 1.1s ease-in-out infinite alternate;\n}\n\n.scout-batch-skeleton-check {\n  width: 15px;\n  height: 15px;\n  border-radius: 4px;\n}\n\n.scout-batch-skeleton-copy {\n  display: grid;\n  gap: 5px;\n}\n\n.scout-batch-skeleton-title {\n  width: min(76%, 180px);\n  height: 9px;\n}\n\n.scout-batch-skeleton-meta {\n  width: min(48%, 120px);\n  height: 7px;\n}\n\n.scout-batch-skeleton-tail {\n  width: 40px;\n  height: 7px;\n}\n\n@keyframes scout-progress-indeterminate {\n  from {\n    transform: translateX(-105%);\n  }\n\n  to {\n    transform: translateX(270%);\n  }\n}\n\n@keyframes scout-skeleton-pulse {\n  from {\n    opacity: 0.5;\n  }\n\n  to {\n    opacity: 0.95;\n  }\n}\n\n.scout-batch-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) auto;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-batch-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\n.scout-batch-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #e1a7ba;\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-accent) 35%, white);\n}\n\n.scout-batch-row.is-unmatched {\n  cursor: default;\n  opacity: 0.62;\n}\n\n.scout-batch-checkbox {\n  width: 16px;\n  height: 16px;\n  margin: 0;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-batch-checkbox:disabled {\n  cursor: not-allowed;\n}\n\n.scout-batch-message {\n  margin: 0;\n  padding: 15px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-batch-status {\n  position: relative;\n  margin: 9px 0 0;\n  padding: 8px 9px 8px 26px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f6f8f6;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n\n.scout-batch-status::before {\n  position: absolute;\n  top: 9px;\n  left: 9px;\n  width: 9px;\n  height: 9px;\n  border: 2px solid currentColor;\n  border-radius: 999px;\n  content: "";\n}\n\n.scout-batch-status[data-tone="success"] {\n  border-color: #9ed4bf;\n  background: #eff9f4;\n  color: #126b4c;\n}\n\n.scout-batch-status[data-tone="progress"] {\n  border-color: #a9bee9;\n  background: #f0f5ff;\n  color: #2452a8;\n}\n\n.scout-batch-status[data-tone="progress"]::before {\n  border-color: #2452a8;\n  border-right-color: transparent;\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-batch-status[data-tone="warning"] {\n  border-color: #e4c477;\n  background: #fff9eb;\n  color: #7d5516;\n}\n\n.scout-batch-status[data-tone="error"] {\n  border-color: #e4a1a8;\n  background: #fff3f4;\n  color: #a32f3d;\n}\n\n.scout-batch-status[hidden] {\n  display: none;\n}\n\n.scout-batch-note {\n  margin: 6px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-batch-note[data-tone="warn"] {\n  color: #92631d;\n}\n\n.scout-batch-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-batch-toolbar .scout-button {\n  min-height: 30px;\n  padding: 5px 9px;\n  font-size: 11px;\n}\n\n.scout-batch-load-more {\n  width: 100%;\n  min-height: 34px;\n  margin-top: 6px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font: inherit;\n  font-size: 10px;\n}\n\n.scout-batch-load-more:hover {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-suggestions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-suggestion {\n  display: inline-flex;\n  min-height: 28px;\n  max-width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease;\n}\n\n.scout-suggestion:hover {\n  border-color: #bdc7c0;\n  background: var(--scout-bg);\n}\n\n.scout-suggestion:active {\n  transform: translateY(1px) scale(0.985);\n  background: var(--scout-accent-soft);\n}\n\n.scout-suggestion-title {\n  overflow: hidden;\n  max-width: 215px;\n  font-size: 11px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-suggestion-source {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 9px;\n}\n\n.scout-record-head {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-record-head .scout-section-title {\n  flex: 0 0 auto;\n  margin-bottom: 0;\n}\n\n.scout-record-context {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n}\n\n.scout-record-item {\n  min-width: 0;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-reselect {\n  display: inline-flex;\n  min-height: 24px;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-weight: 650;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-reselect:hover {\n  border-color: #b9caf6;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-reselect:active {\n  transform: scale(0.96);\n}\n\n.scout-reselect .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record:focus {\n  outline: none;\n}\n\n.scout-record-rating-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 0;\n}\n\n.scout-record-value {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-rating-options {\n  display: grid;\n  grid-template-columns: repeat(10, minmax(0, 1fr));\n  gap: 3px;\n  margin-top: 6px;\n}\n\n.scout-rating-option {\n  display: grid;\n  min-width: 0;\n  height: 29px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n  place-items: center;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-review {\n  flex: 1;\n  min-height: 112px;\n  margin-top: 10px;\n  padding: 10px 11px;\n  line-height: 1.65;\n  resize: vertical;\n}\n\n.scout-review-display {\n  position: relative;\n  display: block;\n  flex: 1;\n  min-height: 112px;\n  margin: 10px 0 0;\n  padding: 17px 16px 14px 28px;\n  border: 1px solid #d9e2dc;\n  border-left: 3px solid var(--scout-accent);\n  border-radius: 7px;\n  outline: 0;\n  background: linear-gradient(135deg, #f8faf8, #f2f5f2);\n  color: #26312c;\n  cursor: text;\n}\n\n.scout-review-display:hover,\n.scout-review-display:focus-visible {\n  border-color: #b9c9bf;\n  box-shadow: inset 0 0 0 1px rgb(37 99 235 / 8%);\n}\n\n.scout-review-display-mark {\n  position: absolute;\n  top: 1px;\n  left: 9px;\n  color: color-mix(in srgb, var(--scout-accent) 54%, white);\n  font-family: Georgia, "Songti SC", serif;\n  font-size: 32px;\n  line-height: 1;\n}\n\n.scout-review-display-text {\n  display: block;\n  overflow-wrap: anywhere;\n  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;\n  font-size: 15px;\n  font-weight: 500;\n  line-height: 1.72;\n  white-space: pre-wrap;\n}\n\n.scout-rating-option:hover:not(:disabled) {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-rating-option:active:not(:disabled) {\n  transform: scale(0.94);\n}\n\n.scout-rating-option.is-selected {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-rating-option:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-footer {\n  display: grid;\n  min-width: 0;\n  gap: 7px;\n  margin-top: 9px;\n}\n\n.scout-record-footer .scout-footer-status {\n  min-width: 0;\n  overflow: hidden;\n  padding: 4px 6px;\n  border-radius: 5px;\n  color: var(--scout-muted);\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="progress"] {\n  background: #edf3ff;\n  color: #2452a8;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="success"] {\n  background: #eaf7f1;\n  color: #126b4c;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="warning"] {\n  background: #fff7e7;\n  color: #805713;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="error"] {\n  background: #fff0f2;\n  color: #a32f3d;\n}\n\n.scout-record-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n}\n\n.scout-record-actions .scout-button {\n  min-height: 30px;\n  padding: 4px 8px;\n  font-size: 10px;\n}\n\n@media (max-width: 520px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n.scout-record-remote-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  margin-top: 9px;\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 650;\n  text-decoration: none;\n}\n\n.scout-record-remote-link:hover {\n  text-decoration: underline;\n}\n\n.scout-record-remote-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record-remote-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 10px;\n  margin-top: 9px;\n}\n\n.scout-record-remote-bar .scout-record-remote-link {\n  margin-top: 0;\n}\n\n.scout-record-delete-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  margin-left: auto;\n  padding: 2px 6px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: #a32f3d;\n  font-size: 10px;\n  font-weight: 650;\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    border-color 120ms ease,\n    color 120ms ease;\n}\n\n.scout-record-delete-link:hover:not(:disabled) {\n  border-color: #f0c2c7;\n  background: #fff0f2;\n  color: #87212d;\n}\n\n.scout-record-delete-link:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-delete-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-delete-confirm {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e8b4ba;\n  border-radius: 7px;\n  background: #fff5f6;\n  color: #6e1f29;\n  box-shadow: 0 0 0 3px rgb(193 60 60 / 9%);\n}\n\n.scout-delete-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-delete-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n  color: var(--scout-bad);\n}\n\n.scout-delete-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-delete-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #f0cfd3;\n}\n\n.scout-delete-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-delete-copy strong,\n.scout-delete-copy span,\n.scout-delete-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-delete-copy strong {\n  font-size: 10px;\n}\n\n.scout-delete-copy span,\n.scout-delete-row code {\n  color: #8f3a45;\n  font-size: 9px;\n}\n\n.scout-delete-row code {\n  max-width: 128px;\n}\n\n.scout-delete-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-duplicate-warning {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e6c77a;\n  border-radius: 7px;\n  background: #fffaf0;\n  color: #5f4917;\n}\n\n.scout-duplicate-warning[data-kind="existing"] {\n  border-color: #e49b5a;\n  background: #fff5e9;\n  box-shadow: 0 0 0 3px rgb(228 155 90 / 12%);\n}\n\n.scout-duplicate-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-duplicate-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-duplicate-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-duplicate-list {\n  display: grid;\n  gap: 6px;\n}\n\n.scout-duplicate-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #ead9ad;\n}\n\n.scout-duplicate-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-duplicate-copy strong,\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-duplicate-copy strong {\n  font-size: 10px;\n}\n\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  color: #80672e;\n  font-size: 9px;\n}\n\n.scout-duplicate-row code {\n  max-width: 110px;\n}\n\n.scout-duplicate-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-empty {\n  padding: 18px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-diagnostics {\n  margin-top: 12px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-diagnostics summary {\n  cursor: pointer;\n}\n\n.scout-diagnostics ul {\n  margin: 7px 0 0;\n  padding-left: 18px;\n}\n\n.scout-field {\n  display: grid;\n  gap: 5px;\n  margin-top: 10px;\n}\n\n.scout-field:first-child {\n  margin-top: 0;\n}\n\n.scout-field > span,\n.scout-range-label {\n  color: #3d4641;\n  font-size: 11px;\n  font-weight: 650;\n}\n\n.scout-field-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n\n.scout-switch {\n  display: flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 3px 0;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.scout-switch input {\n  position: relative;\n  width: 34px;\n  height: 19px;\n  flex: 0 0 auto;\n  appearance: none;\n  border: 1px solid #c6ccc8;\n  border-radius: 999px;\n  background: #dfe3df;\n  cursor: pointer;\n  transition: background 120ms ease;\n}\n\n.scout-switch input::after {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 13px;\n  height: 13px;\n  border-radius: 999px;\n  background: #fff;\n  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);\n  content: "";\n  transition: transform 120ms ease;\n}\n\n.scout-switch input:checked {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n}\n\n.scout-switch input:checked::after {\n  transform: translateX(15px);\n}\n\n.scout-range-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.scout-range-head output {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-range {\n  width: 100%;\n  margin: 5px 0 0;\n  accent-color: var(--scout-accent);\n}\n\n.scout-note {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-note[data-tone="good"] {\n  color: #116b49;\n}\n\n.scout-note[data-tone="bad"] {\n  color: #a13c1d;\n}\n\n.scout-onboarding {\n  margin: 10px 0 12px;\n  padding: 10px 11px;\n  border: 1px solid #cdd9f2;\n  border-radius: 7px;\n  background: #f4f7fd;\n}\n\n.scout-onboarding h4 {\n  margin: 0;\n  color: #26334c;\n  font-size: 11px;\n  font-weight: 750;\n}\n\n.scout-onboarding h4 + * {\n  margin-top: 7px;\n}\n\n.scout-onboarding h4:not(:first-child) {\n  margin-top: 11px;\n  padding-top: 10px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-repo-roles {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n\n.scout-repo-role {\n  display: grid;\n  min-width: 0;\n  gap: 3px;\n  padding: 8px;\n  border: 1px solid #d7e1f3;\n  border-radius: 6px;\n  background: #fff;\n}\n\n.scout-repo-role-own {\n  border-color: #bccef0;\n  background: #edf3ff;\n}\n\n.scout-repo-role-label {\n  color: #62708a;\n  font-size: 9px;\n  font-weight: 750;\n}\n\n.scout-repo-role strong {\n  overflow: hidden;\n  color: #25334d;\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-repo-role small {\n  color: #657187;\n  font-size: 9px;\n  line-height: 1.4;\n}\n\n.scout-onboarding ol {\n  margin: 7px 0 9px;\n  padding-left: 18px;\n  color: #4e5c72;\n  font-size: 10px;\n  line-height: 1.55;\n}\n\n.scout-onboarding-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-setup-checklist {\n  display: grid;\n  gap: 4px;\n  margin-top: 9px;\n  padding-top: 9px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-setup-step {\n  display: grid;\n  min-height: 25px;\n  grid-template-columns: 14px minmax(0, 1fr) auto;\n  gap: 6px;\n  align-items: center;\n  color: #4e5c72;\n  font-size: 10px;\n}\n\n.scout-setup-step .lucide {\n  width: 13px;\n  height: 13px;\n  color: #9aa5b8;\n}\n\n.scout-setup-state {\n  overflow: hidden;\n  max-width: 150px;\n  color: #7d879a;\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-setup-step[data-state="ready"] .lucide,\n.scout-setup-step[data-state="ready"] .scout-setup-state {\n  color: #16845b;\n}\n\n.scout-setup-step[data-state="bad"] .lucide,\n.scout-setup-step[data-state="bad"] .scout-setup-state {\n  color: #b33245;\n}\n\n.scout-setup-step[data-state="bad"] {\n  color: #913044;\n}\n\n.scout-setup-summary {\n  margin: 2px 0 0;\n  color: #52627d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n.scout-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-footer-status {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-footer-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: 6px;\n}\n\n.scout-toast {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  left: 10px;\n  display: grid;\n  max-height: min(190px, calc(100% - 20px));\n  grid-template-columns: 22px minmax(0, 1fr) 22px;\n  gap: 9px;\n  align-items: start;\n  overflow: auto;\n  padding: 10px;\n  border: 1px solid rgb(255 255 255 / 18%);\n  border-radius: 8px;\n  background: #17201b;\n  color: #fff;\n  font-size: 11px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);\n  animation: scout-toast-in 160ms ease-out;\n  z-index: 8;\n}\n\n.scout-toast::after {\n  position: absolute;\n  right: 0;\n  bottom: 0;\n  left: 0;\n  height: 2px;\n  background: currentColor;\n  content: "";\n  opacity: 0.42;\n  transform-origin: left;\n}\n\n.scout-toast[data-auto-dismiss="true"]::after {\n  animation: scout-toast-progress var(--scout-toast-duration) linear forwards;\n}\n\n.scout-toast[data-tone="success"] {\n  border-color: #2d9d76;\n  background: #0f3d2e;\n}\n\n.scout-toast[data-tone="warning"] {\n  border-color: #d8a441;\n  background: #49330f;\n}\n\n.scout-toast[data-tone="error"] {\n  border-color: #e16d78;\n  background: #4b1720;\n}\n\n.scout-toast[data-tone="progress"] {\n  border-color: #7295e5;\n  background: #142b55;\n}\n\n.scout-toast-icon {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  border-radius: 999px;\n  background: rgb(255 255 255 / 10%);\n  place-items: center;\n}\n\n.scout-toast-icon .lucide {\n  width: 15px;\n  height: 15px;\n  stroke-width: 2.25;\n}\n\n.scout-toast-copy {\n  min-width: 0;\n}\n\n.scout-toast-title,\n.scout-toast-message {\n  display: block;\n  overflow-wrap: anywhere;\n}\n\n.scout-toast-title {\n  margin: 0 0 2px;\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-toast-message {\n  margin: 0;\n  color: rgb(255 255 255 / 78%);\n  line-height: 1.55;\n  white-space: pre-wrap;\n}\n\n.scout-toast-close {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: rgb(255 255 255 / 70%);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-toast-close:hover {\n  background: rgb(255 255 255 / 12%);\n  color: #fff;\n}\n\n.scout-toast-close .lucide {\n  width: 13px;\n  height: 13px;\n}\n\n@keyframes scout-toast-in {\n  from {\n    opacity: 0;\n    transform: translateY(5px);\n  }\n\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@keyframes scout-toast-progress {\n  from {\n    transform: scaleX(1);\n  }\n\n  to {\n    transform: scaleX(0);\n  }\n}\n\n@media (max-width: 520px) {\n  .scout-root {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher[data-site-mode="passive"] {\n    right: 0;\n    bottom: 0;\n  }\n\n  .scout-panel {\n    right: 12px;\n    bottom: 64px;\n    left: 12px;\n    width: auto;\n    height: min(720px, calc(100vh - 84px));\n    min-width: 0;\n    max-height: calc(100vh - 84px);\n  }\n\n  .scout-resize-handle {\n    display: none;\n  }\n\n  .scout-settings-window {\n    width: calc(100vw - 24px);\n    max-height: calc(100vh - 24px);\n  }\n\n  .scout-repo-roles {\n    grid-template-columns: 1fr;\n  }\n\n  .scout-setup-state {\n    max-width: 120px;\n  }\n}\n\n@container scout-panel (max-width: 380px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n@media (prefers-color-scheme: dark) {\n  :host {\n    --scout-bg: #eef0ed;\n    --scout-panel: #ffffff;\n    --scout-ink: #161917;\n    --scout-muted: #66706a;\n    --scout-line: #dfe3df;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  * {\n    scroll-behavior: auto !important;\n    transition: none !important;\n    animation-duration: 0.01ms !important;\n    animation-iteration-count: 1 !important;\n  }\n}\n\n.scout-mode-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-mode-switch {\n  display: inline-grid;\n  grid-template-columns: repeat(2, minmax(0, auto));\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f1f5f9;\n  gap: 2px;\n}\n\n.scout-mode-option {\n  min-height: 25px;\n  padding: 2px 10px;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 11px;\n  font-weight: 600;\n  transition:\n    background 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-mode-option.is-selected {\n  background: #fff;\n  color: var(--scout-ink);\n  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);\n}\n\n.scout-mode-option[data-mode="watching"].is-selected {\n  color: #0f766e;\n}\n\n.scout-mode-option:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-mode-hint {\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-mode-hint[data-tone="watching"] {\n  color: #0f766e;\n  font-weight: 600;\n}\n\n.scout-mode-hint[data-tone="locked"] {\n  color: #b45309;\n}\n\n.scout-episode-row {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin-bottom: 8px;\n  padding: 7px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f8fafc;\n}\n\n.scout-episode-row.is-known-watching {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n}\n\n.scout-episode-row.is-plan-to-watch {\n  border-color: #f3d17a;\n  background: #fffcf4;\n}\n\n.scout-episode-row[hidden] {\n  display: none;\n}\n\n.scout-episode-head {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 8px;\n}\n\n.scout-episode-meta {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n\n.scout-episode-primary {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n\n.scout-episode-primary .lucide {\n  width: 13px;\n  height: 13px;\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n}\n\n.scout-episode-row.is-known-watching .scout-episode-primary .lucide {\n  color: #0f766e;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-primary .lucide {\n  color: #b45309;\n}\n\n.scout-episode-label {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-label {\n  color: #8a5a00;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label::after {\n  margin-left: 5px;\n  opacity: 0.55;\n  content: "·";\n}\n\n.scout-episode-value {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-value {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-value.is-plan-to-watch {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border: 1px solid #f0c969;\n  border-radius: 999px;\n  background: #fef3c7;\n  color: #8a5a00;\n  font-size: 11px;\n  font-weight: 700;\n}\n\n.scout-episode-sub {\n  padding-left: 18px;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-sub {\n  color: #0f766e;\n  opacity: 0.84;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-sub {\n  color: #9a6700;\n  opacity: 0.88;\n}\n\n.scout-episode-sub[hidden] {\n  display: none;\n}\n\n.scout-episode-controls {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n  margin-left: auto;\n}\n\n.scout-episode-controls[hidden] {\n  display: none;\n}\n\n.scout-episode-latest-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.scout-episode-quick-next,\n.scout-episode-toggle {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-quick-next:not(:disabled),\n.scout-episode-row.is-plan-to-watch .scout-episode-quick-next:not(:disabled) {\n  border-color: #0f766e;\n  background: #fff;\n  color: #0f766e;\n}\n\n.scout-episode-quick-next:hover:not(:disabled),\n.scout-episode-toggle:hover:not(:disabled),\n.scout-episode-row.is-picker-open .scout-episode-toggle {\n  border-color: #0f766e;\n  color: #0f766e;\n  background: #ccfbf1;\n}\n\n.scout-episode-quick-next:disabled,\n.scout-episode-toggle:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-quick-next.is-caught-up:disabled {\n  border-color: #99f6e4;\n  background: #e6fffa;\n  color: #0f766e;\n  opacity: 0.86;\n}\n\n.scout-episode-quick-next .lucide,\n.scout-episode-toggle .lucide {\n  width: 12px;\n  height: 12px;\n  transition: transform 150ms ease;\n}\n\n.scout-episode-row.is-picker-open .scout-episode-toggle .lucide {\n  transform: rotate(180deg);\n}\n\n.scout-episode-picker {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-episode-picker[hidden] {\n  display: none;\n}\n\n.scout-episode-picker-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.scout-episode-quick-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.scout-episode-chip {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 2px;\n  height: 24px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\n.scout-episode-chip .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-episode-chip:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip:hover:not(:disabled) {\n  border-color: #c2850c;\n  color: #8a5a00;\n  background: #fef9ec;\n}\n\n.scout-episode-chip.is-selected {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 600;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip.is-selected {\n  border-color: #b7791f;\n  background: #d69e2e;\n  color: #fff;\n}\n\n.scout-episode-chip:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-jump {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-episode-input {\n  width: 52px;\n  height: 24px;\n  padding: 0 5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  appearance: textfield;\n  -moz-appearance: textfield;\n}\n\n.scout-episode-input::-webkit-outer-spin-button,\n.scout-episode-input::-webkit-inner-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.scout-episode-input:focus {\n  outline: none;\n  border-color: #0f766e;\n  box-shadow: 0 0 0 2px rgb(15 118 110 / 15%);\n}\n\n.scout-episode-input[aria-invalid="true"] {\n  border-color: var(--scout-bad);\n}\n\n.scout-episode-grid {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(0, 1fr));\n  gap: 5px;\n}\n\n.scout-episode-tile {\n  height: 28px;\n  padding: 0 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;\n}\n\n.scout-episode-tile:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-watched {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-unaired {\n  border-style: dashed;\n  color: var(--scout-muted);\n  opacity: 0.72;\n}\n\n.scout-episode-tile.is-selected {\n  border-color: #0f766e;\n  border-style: solid;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 700;\n  opacity: 1;\n}\n\n.scout-episode-tile:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-pager {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.scout-episode-pager[hidden] {\n  display: none;\n}\n\n.scout-episode-page-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  height: 25px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-episode-page-btn .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-episode-page-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-page-btn:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-page-select {\n  height: 25px;\n  padding: 0 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.scout-episode-source {\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.scout-manga-note {\n  margin-top: 10px;\n  padding: 6px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-panel);\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-manga-note[hidden] {\n  display: none;\n}\n\n.scout-result-head.has-cover .scout-manga-note {\n  grid-column: 1 / -1;\n  margin-top: 0;\n}\n\n.scout-manga-main {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 6px;\n}\n\n.scout-manga-trigger {\n  display: inline-flex;\n  flex: 1 1 auto;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 7px;\n  min-width: 0;\n  padding: 2px 5px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-ink);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-trigger:hover,\n.scout-manga-trigger:focus-visible {\n  background: var(--scout-bg);\n}\n\n.scout-manga-trigger.is-copied {\n  background: rgb(22 132 91 / 10%);\n}\n\n.scout-manga-label {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-good);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.scout-manga-label svg {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-manga-summary {\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-copy-hint {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 3px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  opacity: 0.72;\n  transition: opacity 140ms ease, color 140ms ease;\n}\n\n.scout-manga-copy-hint svg {\n  width: 10.5px;\n  height: 10.5px;\n}\n\n.scout-manga-trigger:hover .scout-manga-copy-hint,\n.scout-manga-trigger:focus-visible .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-ink);\n}\n\n.scout-manga-trigger.is-copied .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-good);\n}\n\n.scout-manga-links {\n  display: inline-flex;\n  flex: 0 0 auto;\n  flex-wrap: wrap;\n  gap: 4px;\n  margin-left: auto;\n}\n\n.scout-manga-links[hidden] {\n  display: none;\n}\n\n.scout-manga-link {\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  text-decoration: none;\n  transition: border-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-link:hover {\n  border-color: var(--scout-ink);\n  color: var(--scout-ink);\n}\n\n.scout-manga-range {\n  margin-top: 3px;\n  padding: 0 5px;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-range[hidden] {\n  display: none;\n}\n\n.scout-textarea {\n  width: 100%;\n  min-height: 58px;\n  padding: 7px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-manga-details {\n  margin-top: 8px;\n  padding: 8px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-manga-details > summary {\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.scout-manga-details[open] > summary {\n  margin-bottom: 8px;\n}\n';
+  var panel_default = ':host {\n  all: initial;\n  --scout-bg: #f7f7f4;\n  --scout-panel: #ffffff;\n  --scout-ink: #161917;\n  --scout-muted: #66706a;\n  --scout-line: #dfe3df;\n  --scout-accent: #2563eb;\n  --scout-accent-soft: #e8efff;\n  --scout-good: #16845b;\n  --scout-warn: #b66a16;\n  --scout-bad: #c13c3c;\n  --scout-shadow: 0 18px 48px rgb(18 25 21 / 18%);\n  color: var(--scout-ink);\n  font-family:\n    Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui,\n    sans-serif;\n  font-size: 14px;\n  line-height: 1.5;\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"],\n.scout-panel[data-page-kind="bilibili-follow"] {\n  --scout-accent: #e45886;\n  --scout-accent-soft: #fff0f5;\n  --scout-good: #be3e6a;\n}\n\n* {\n  box-sizing: border-box;\n}\n\nbutton,\ninput,\nselect,\ntextarea {\n  font: inherit;\n}\n\nbutton {\n  color: inherit;\n  -webkit-tap-highlight-color: transparent;\n}\n\n.scout-root {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 2147483646;\n}\n\n.scout-launcher {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  display: grid;\n  width: 44px;\n  height: 44px;\n  padding: 0;\n  border: 1px solid rgb(255 255 255 / 22%);\n  border-radius: 9px;\n  background: #17201b;\n  color: #fff;\n  box-shadow: 0 8px 26px rgb(10 15 12 / 28%);\n  cursor: grab;\n  place-items: center;\n  touch-action: none;\n  user-select: none;\n  transition:\n    transform 140ms ease,\n    background 140ms ease,\n    width 140ms ease,\n    height 140ms ease,\n    border-radius 140ms ease;\n}\n\n.scout-launcher:hover {\n  background: #25312a;\n  transform: translateY(-1px);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"] {\n  border-color: rgb(255 255 255 / 42%);\n  background: #9f2f58;\n  box-shadow: 0 9px 28px rgb(133 31 70 / 34%);\n}\n\n.scout-launcher[data-page-kind="bilibili-follow"]:hover {\n  background: #b43a67;\n}\n\n.scout-launcher:active {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-launcher.is-dragging {\n  cursor: grabbing;\n  transform: none;\n  transition: none;\n}\n\n.scout-launcher-label {\n  display: none;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1;\n  writing-mode: vertical-rl;\n}\n\n.scout-launcher.is-side-docked {\n  display: flex;\n  width: 24px;\n  height: 64px;\n  flex-direction: column;\n  gap: 4px;\n  padding: 5px 2px;\n}\n\n.scout-launcher[data-site-mode="passive"] {\n  width: 21px;\n  height: 56px;\n  border-color: rgb(255 255 255 / 16%);\n  border-radius: 7px 0 0 7px;\n  opacity: 0.62;\n  transform: translateX(3px);\n}\n\n.scout-launcher[data-site-mode="passive"]:hover,\n.scout-launcher[data-site-mode="passive"]:focus-visible {\n  opacity: 1;\n  transform: translateX(0);\n}\n\n.scout-launcher.is-side-docked .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-label {\n  display: block;\n  font-size: 9px;\n}\n\n.scout-launcher.is-docked-left {\n  border-radius: 0 8px 8px 0;\n}\n\n.scout-launcher.is-docked-right {\n  border-radius: 8px 0 0 8px;\n}\n\n.scout-launcher.is-side-docked .scout-launcher-dot {\n  top: 3px;\n  right: 2px;\n  width: 8px;\n  height: 8px;\n}\n\n.scout-root button:focus-visible,\n.scout-root input:focus-visible,\n.scout-root select:focus-visible,\n.scout-root textarea:focus-visible {\n  outline: 2px solid var(--scout-accent);\n  outline-offset: 2px;\n}\n\n.scout-launcher .lucide {\n  width: 21px;\n  height: 21px;\n}\n\n.scout-launcher-dot {\n  position: absolute;\n  top: -3px;\n  right: -3px;\n  width: 10px;\n  height: 10px;\n  border: 2px solid #fff;\n  border-radius: 999px;\n  background: var(--scout-muted);\n}\n\n.scout-launcher-dot[data-tone="good"] {\n  background: var(--scout-good);\n}\n\n.scout-launcher-dot[data-tone="warn"] {\n  background: var(--scout-warn);\n}\n\n.scout-launcher-dot[data-tone="bad"] {\n  background: var(--scout-bad);\n}\n\n.scout-panel {\n  position: fixed;\n  right: 20px;\n  bottom: 64px;\n  display: flex;\n  overflow: hidden;\n  width: min(420px, calc(100vw - 24px));\n  height: min(680px, calc(100vh - 96px));\n  min-width: 340px;\n  min-height: 420px;\n  max-width: calc(100vw - 24px);\n  max-height: calc(100vh - 24px);\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  container-name: scout-panel;\n  container-type: inline-size;\n}\n\n.scout-panel-header {\n  cursor: grab;\n  touch-action: none;\n}\n\n.scout-panel.is-dragging,\n.scout-panel.is-dragging .scout-panel-header {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.scout-panel.is-dragging .scout-panel-header {\n  background: var(--scout-bg);\n}\n\n.scout-panel.is-resizing,\n.scout-panel.is-resizing * {\n  cursor: nwse-resize !important;\n  user-select: none;\n}\n\n.scout-resize-handle {\n  position: absolute;\n  right: 2px;\n  bottom: 2px;\n  z-index: 5;\n  width: 25px;\n  height: 25px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  cursor: nwse-resize;\n  touch-action: none;\n}\n\n.scout-resize-handle::before,\n.scout-resize-handle::after {\n  position: absolute;\n  right: 5px;\n  bottom: 5px;\n  width: 10px;\n  height: 10px;\n  border-right: 2px solid #9aa39d;\n  border-bottom: 2px solid #9aa39d;\n  content: "";\n}\n\n.scout-resize-handle::after {\n  right: 9px;\n  bottom: 9px;\n  width: 5px;\n  height: 5px;\n  opacity: 0.55;\n}\n\n.scout-drag-indicator {\n  display: inline-grid;\n  width: 24px;\n  height: 30px;\n  flex: 0 0 auto;\n  color: #98a09b;\n  place-items: center;\n}\n\n.scout-drag-indicator .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-dock-button:hover {\n  color: var(--scout-accent);\n}\n\n.scout-settings-backdrop {\n  position: fixed;\n  z-index: 2147483645;\n  inset: 0;\n  background: rgb(12 18 14 / 24%);\n}\n\n.scout-cover-viewer {\n  position: fixed;\n  z-index: 2147483647;\n  display: grid;\n  padding: 28px;\n  background: rgb(7 11 9 / 88%);\n  cursor: zoom-out;\n  inset: 0;\n  place-items: center;\n}\n\n.scout-cover-viewer-image {\n  display: block;\n  width: auto;\n  max-width: min(92vw, 900px);\n  height: auto;\n  max-height: min(84vh, 1100px);\n  border: 1px solid rgb(255 255 255 / 24%);\n  border-radius: 10px;\n  object-fit: contain;\n  box-shadow: 0 30px 90px rgb(0 0 0 / 50%);\n  cursor: default;\n}\n\n.scout-cover-viewer-title {\n  position: absolute;\n  right: 28px;\n  bottom: 18px;\n  left: 28px;\n  margin: 0;\n  color: rgb(255 255 255 / 72%);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-cover-viewer-close {\n  position: absolute;\n  top: 18px;\n  right: 18px;\n  border-color: rgb(255 255 255 / 28%);\n  background: rgb(15 22 18 / 76%);\n  color: #fff;\n  cursor: pointer;\n}\n\n.scout-settings-window {\n  position: fixed;\n  top: 50%;\n  left: 50%;\n  z-index: 2147483647;\n  display: flex;\n  overflow: hidden;\n  width: min(430px, calc(100vw - 24px));\n  max-height: min(780px, calc(100vh - 48px));\n  flex-direction: column;\n  border: 1px solid var(--scout-line);\n  border-radius: 12px;\n  background: var(--scout-panel);\n  box-shadow: var(--scout-shadow);\n  transform: translate(-50%, -50%);\n}\n\n.scout-panel[hidden],\n.scout-settings-window[hidden],\n.scout-settings-backdrop[hidden],\n.scout-view[hidden],\n[hidden] {\n  display: none !important;\n}\n\n.scout-header {\n  display: flex;\n  min-height: 54px;\n  align-items: center;\n  gap: 10px;\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-brand-mark {\n  display: grid;\n  width: 30px;\n  height: 30px;\n  flex: 0 0 auto;\n  border-radius: 7px;\n  background: #17201b;\n  color: #fff;\n  place-items: center;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-brand-mark {\n  background: #9f2f58;\n}\n\n.scout-panel[data-page-kind="bilibili-follow"] .scout-section-title .lucide {\n  color: #c74574;\n}\n\n.scout-brand-mark .lucide {\n  width: 17px;\n  height: 17px;\n}\n\n.scout-brand {\n  min-width: 0;\n  flex: 1;\n}\n\n.scout-brand-title {\n  overflow: hidden;\n  margin: 0;\n  font-size: 14px;\n  font-weight: 700;\n  letter-spacing: 0;\n  line-height: 1.25;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-brand-state {\n  overflow: hidden;\n  margin: 2px 0 0;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-icon-button {\n  display: inline-grid;\n  width: 30px;\n  height: 30px;\n  padding: 0;\n  flex: 0 0 auto;\n  border: 1px solid transparent;\n  border-radius: 7px;\n  background: transparent;\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-icon-button:hover {\n  border-color: var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-icon-button .lucide {\n  width: 16px;\n  height: 16px;\n}\n\n.scout-body {\n  overflow: auto;\n  min-height: 0;\n  flex: 1;\n  overscroll-behavior: contain;\n}\n\n.scout-view {\n  padding: 14px;\n}\n\n.scout-result-head {\n  padding: 4px 2px 13px;\n  border-bottom: 1px solid var(--scout-line);\n}\n\n.scout-result-head.has-cover {\n  display: grid;\n  grid-template-columns: clamp(96px, 29%, 148px) minmax(0, 1fr);\n  gap: 14px;\n  align-items: start;\n}\n\n.scout-result-copy {\n  min-width: 0;\n}\n\n.scout-cover {\n  display: block;\n  overflow: hidden;\n  width: 100%;\n  padding: 0;\n  aspect-ratio: 3 / 4;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-bg);\n  cursor: zoom-in;\n  box-shadow: 0 8px 20px rgb(19 28 23 / 12%);\n  transition:\n    transform 140ms ease,\n    box-shadow 140ms ease;\n}\n\n.scout-cover:hover:not(:disabled) {\n  transform: translateY(-1px);\n  box-shadow: 0 12px 26px rgb(19 28 23 / 18%);\n}\n\n.scout-cover-image {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-eyebrow {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-bottom: 7px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n}\n\n.scout-confidence {\n  display: inline-flex;\n  align-items: center;\n  min-height: 19px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 700;\n  letter-spacing: 0;\n}\n\n.scout-confidence[data-tone="good"] {\n  background: #e5f5ed;\n  color: #116b49;\n}\n\n.scout-confidence[data-tone="warn"] {\n  background: #fff1df;\n  color: #8a4c0a;\n}\n\n.scout-title {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 760;\n  letter-spacing: 0;\n  line-height: 1.2;\n  overflow-wrap: anywhere;\n}\n\n.scout-subtitle {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 12px;\n  overflow-wrap: anywhere;\n}\n\n.scout-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 12px;\n}\n\n.scout-button {\n  display: inline-flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 650;\n  text-decoration: none;\n  cursor: pointer;\n  transition:\n    transform 110ms ease,\n    border-color 110ms ease,\n    background 110ms ease,\n    box-shadow 110ms ease;\n}\n\n.scout-button:hover {\n  background: var(--scout-bg);\n}\n\n.scout-button:active:not(:disabled) {\n  transform: translateY(1px) scale(0.98);\n}\n\n.scout-button.is-confirmed {\n  animation: scout-confirm 420ms ease;\n}\n\n.scout-button[data-variant="primary"] {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-button[data-variant="primary"]:hover {\n  background: #1d4fd0;\n}\n\n.scout-button[data-variant="danger"] {\n  border-color: var(--scout-bad);\n  background: var(--scout-bad);\n  color: #fff;\n}\n\n.scout-button[data-variant="danger"]:hover:not(:disabled) {\n  border-color: #a62f2f;\n  background: #a62f2f;\n}\n\n.scout-button:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-button .lucide {\n  width: 14px;\n  height: 14px;\n}\n\n.scout-spin {\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-button.is-loading .lucide {\n  animation: scout-spin 900ms linear infinite;\n}\n\n@keyframes scout-confirm {\n  0% {\n    box-shadow: 0 0 0 0 rgb(37 99 235 / 32%);\n  }\n\n  100% {\n    box-shadow: 0 0 0 8px rgb(37 99 235 / 0%);\n  }\n}\n\n@keyframes scout-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.scout-search {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 12px;\n}\n\n.scout-search-field {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.scout-search-field > .lucide {\n  position: absolute;\n  top: 50%;\n  left: 10px;\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.scout-search .scout-button {\n  flex-shrink: 0;\n  min-height: 34px;\n}\n\n.scout-search input,\n.scout-field input,\n.scout-field select,\n.scout-review {\n  width: 100%;\n  min-height: 34px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fff;\n  color: var(--scout-ink);\n}\n\n.scout-search input {\n  padding: 6px 9px 6px 32px;\n}\n\n.scout-field input,\n.scout-field select {\n  padding: 6px 9px;\n}\n\n.scout-field input::placeholder {\n  color: #929a95;\n}\n\n.scout-review {\n  min-height: 82px;\n  margin-top: 10px;\n  padding: 8px 9px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-review:disabled {\n  cursor: not-allowed;\n  opacity: 0.6;\n}\n\n.scout-evidence {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 9px;\n}\n\n.scout-evidence-item {\n  display: inline-flex;\n  min-height: 22px;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: var(--scout-bg);\n  color: #4e5752;\n  font-size: 10px;\n  font-weight: 650;\n}\n\n.scout-evidence-item .lucide {\n  width: 12px;\n  height: 12px;\n  color: var(--scout-muted);\n}\n\n.scout-section {\n  padding: 14px 0;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-section:first-child {\n  padding-top: 0;\n  border-top: 0;\n}\n\n.scout-section-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0 0 10px;\n  font-size: 12px;\n  font-weight: 750;\n  letter-spacing: 0;\n}\n\n.scout-section-title .lucide {\n  width: 15px;\n  height: 15px;\n  color: var(--scout-muted);\n}\n\n.scout-list {\n  display: grid;\n  gap: 0;\n  margin: 7px 0 0;\n}\n\n.scout-list-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 10px;\n  align-items: center;\n  padding: 8px 7px;\n  border: 0;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  background: transparent;\n  color: var(--scout-ink);\n  font: inherit;\n  text-align: left;\n  transition:\n    transform 100ms ease,\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-list-row:first-child {\n  border-top: 0;\n}\n\nbutton.scout-list-row {\n  cursor: pointer;\n}\n\nbutton.scout-list-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\nbutton.scout-list-row:active {\n  transform: scale(0.988);\n  background: var(--scout-accent-soft);\n}\n\n.scout-list-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #b9caf6;\n}\n\n.scout-list-copy {\n  min-width: 0;\n}\n\n.scout-list-title {\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-list-meta {\n  overflow: hidden;\n  margin-top: 2px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-score {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-row-tail {\n  display: inline-flex;\n  min-width: 48px;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 4px;\n}\n\n.scout-row-check {\n  display: inline-grid;\n  width: 17px;\n  height: 17px;\n  border-radius: 999px;\n  background: var(--scout-accent);\n  color: #fff;\n  opacity: 0;\n  place-items: center;\n  transform: scale(0.7);\n  transition:\n    opacity 120ms ease,\n    transform 120ms ease;\n}\n\n.scout-row-check .lucide {\n  width: 11px;\n  height: 11px;\n  stroke-width: 3;\n}\n\n.scout-list-row.is-selected .scout-row-check {\n  opacity: 1;\n  transform: scale(1);\n}\n\n.scout-batch-heading {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-batch-heading .scout-section-title {\n  min-width: 0;\n  margin-bottom: 0;\n}\n\n.scout-batch-heading .scout-section-title span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-summary {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress {\n  margin-top: 9px;\n  padding: 8px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #fafbfa;\n}\n\n.scout-batch-progress-copy {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  color: var(--scout-muted);\n  font-size: 10px;\n}\n\n.scout-batch-progress-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-batch-progress-value {\n  flex: 0 0 auto;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-batch-progress-bar {\n  position: relative;\n  overflow: hidden;\n  height: 4px;\n  margin-top: 7px;\n  border-radius: 999px;\n  background: #e7ebe8;\n}\n\n.scout-batch-progress-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--scout-accent);\n  transition: width 160ms ease;\n}\n\n.scout-batch-progress-bar[data-mode="indeterminate"]\n  .scout-batch-progress-fill {\n  width: 38%;\n  animation: scout-progress-indeterminate 1.15s ease-in-out infinite;\n}\n\n.scout-batch-list {\n  margin-top: 8px;\n}\n\n.scout-batch-skeleton {\n  display: grid;\n}\n\n.scout-batch-skeleton-row {\n  display: grid;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) 42px;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n}\n\n.scout-batch-skeleton-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-skeleton-check,\n.scout-batch-skeleton-title,\n.scout-batch-skeleton-meta,\n.scout-batch-skeleton-tail {\n  display: block;\n  border-radius: 4px;\n  background: #e7ebe8;\n  animation: scout-skeleton-pulse 1.1s ease-in-out infinite alternate;\n}\n\n.scout-batch-skeleton-check {\n  width: 15px;\n  height: 15px;\n  border-radius: 4px;\n}\n\n.scout-batch-skeleton-copy {\n  display: grid;\n  gap: 5px;\n}\n\n.scout-batch-skeleton-title {\n  width: min(76%, 180px);\n  height: 9px;\n}\n\n.scout-batch-skeleton-meta {\n  width: min(48%, 120px);\n  height: 7px;\n}\n\n.scout-batch-skeleton-tail {\n  width: 40px;\n  height: 7px;\n}\n\n@keyframes scout-progress-indeterminate {\n  from {\n    transform: translateX(-105%);\n  }\n\n  to {\n    transform: translateX(270%);\n  }\n}\n\n@keyframes scout-skeleton-pulse {\n  from {\n    opacity: 0.5;\n  }\n\n  to {\n    opacity: 0.95;\n  }\n}\n\n.scout-batch-row {\n  display: grid;\n  width: 100%;\n  min-height: 48px;\n  grid-template-columns: 18px minmax(0, 1fr) auto;\n  gap: 9px;\n  align-items: center;\n  padding: 8px 7px;\n  border-top: 1px solid var(--scout-line);\n  border-radius: 0;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-batch-row:first-child {\n  border-top: 0;\n}\n\n.scout-batch-row:hover {\n  border-radius: 6px;\n  background: #f3f6f4;\n  box-shadow: inset 0 0 0 1px var(--scout-line);\n}\n\n.scout-batch-row.is-selected {\n  border-radius: 6px;\n  background: var(--scout-accent-soft);\n  box-shadow: inset 0 0 0 1px #e1a7ba;\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-accent) 35%, white);\n}\n\n.scout-batch-row.is-unmatched {\n  cursor: default;\n  opacity: 0.62;\n}\n\n.scout-batch-checkbox {\n  width: 16px;\n  height: 16px;\n  margin: 0;\n  accent-color: var(--scout-accent);\n  cursor: pointer;\n}\n\n.scout-batch-checkbox:disabled {\n  cursor: not-allowed;\n}\n\n.scout-batch-message {\n  margin: 0;\n  padding: 15px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.5;\n  text-align: center;\n}\n\n.scout-batch-status {\n  position: relative;\n  margin: 9px 0 0;\n  padding: 8px 9px 8px 26px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f6f8f6;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n\n.scout-batch-status::before {\n  position: absolute;\n  top: 9px;\n  left: 9px;\n  width: 9px;\n  height: 9px;\n  border: 2px solid currentColor;\n  border-radius: 999px;\n  content: "";\n}\n\n.scout-batch-status[data-tone="success"] {\n  border-color: #9ed4bf;\n  background: #eff9f4;\n  color: #126b4c;\n}\n\n.scout-batch-status[data-tone="progress"] {\n  border-color: #a9bee9;\n  background: #f0f5ff;\n  color: #2452a8;\n}\n\n.scout-batch-status[data-tone="progress"]::before {\n  border-color: #2452a8;\n  border-right-color: transparent;\n  animation: scout-spin 900ms linear infinite;\n}\n\n.scout-batch-status[data-tone="warning"] {\n  border-color: #e4c477;\n  background: #fff9eb;\n  color: #7d5516;\n}\n\n.scout-batch-status[data-tone="error"] {\n  border-color: #e4a1a8;\n  background: #fff3f4;\n  color: #a32f3d;\n}\n\n.scout-batch-status[hidden] {\n  display: none;\n}\n\n.scout-batch-note {\n  margin: 6px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-batch-note[data-tone="warn"] {\n  color: #92631d;\n}\n\n.scout-batch-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-batch-toolbar .scout-button {\n  min-height: 30px;\n  padding: 5px 9px;\n  font-size: 11px;\n}\n\n.scout-batch-load-more {\n  width: 100%;\n  min-height: 34px;\n  margin-top: 6px;\n  border: 1px dashed var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font: inherit;\n  font-size: 10px;\n}\n\n.scout-batch-load-more:hover {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-suggestions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-suggestion {\n  display: inline-flex;\n  min-height: 28px;\n  max-width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  cursor: pointer;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease;\n}\n\n.scout-suggestion:hover {\n  border-color: #bdc7c0;\n  background: var(--scout-bg);\n}\n\n.scout-suggestion:active {\n  transform: translateY(1px) scale(0.985);\n  background: var(--scout-accent-soft);\n}\n\n.scout-suggestion-title {\n  overflow: hidden;\n  max-width: 215px;\n  font-size: 11px;\n  font-weight: 650;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-suggestion-source {\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n  font-size: 9px;\n}\n\n.scout-record-head {\n  display: flex;\n  min-width: 0;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.scout-record-head .scout-section-title {\n  flex: 0 0 auto;\n  margin-bottom: 0;\n}\n\n.scout-record-context {\n  display: flex;\n  min-width: 0;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n}\n\n.scout-record-item {\n  min-width: 0;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-reselect {\n  display: inline-flex;\n  min-height: 24px;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-weight: 650;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-reselect:hover {\n  border-color: #b9caf6;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-reselect:active {\n  transform: scale(0.96);\n}\n\n.scout-reselect .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record:focus {\n  outline: none;\n}\n\n.scout-record-rating-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-top: 0;\n}\n\n.scout-record-value {\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-rating-options {\n  display: grid;\n  grid-template-columns: repeat(10, minmax(0, 1fr));\n  gap: 3px;\n  margin-top: 6px;\n}\n\n.scout-rating-option {\n  display: grid;\n  min-width: 0;\n  height: 29px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 10px;\n  font-variant-numeric: tabular-nums;\n  place-items: center;\n  transition:\n    transform 100ms ease,\n    border-color 120ms ease,\n    background 120ms ease,\n    color 120ms ease;\n}\n\n.scout-review {\n  flex: 1;\n  min-height: 112px;\n  margin-top: 10px;\n  padding: 10px 11px;\n  line-height: 1.65;\n  resize: vertical;\n}\n\n.scout-review-display {\n  position: relative;\n  display: block;\n  flex: 1;\n  min-height: 112px;\n  margin: 10px 0 0;\n  padding: 17px 16px 14px 28px;\n  border: 1px solid #d9e2dc;\n  border-left: 3px solid var(--scout-accent);\n  border-radius: 7px;\n  outline: 0;\n  background: linear-gradient(135deg, #f8faf8, #f2f5f2);\n  color: #26312c;\n  cursor: text;\n}\n\n.scout-review-display:hover,\n.scout-review-display:focus-visible {\n  border-color: #b9c9bf;\n  box-shadow: inset 0 0 0 1px rgb(37 99 235 / 8%);\n}\n\n.scout-review-display-mark {\n  position: absolute;\n  top: 1px;\n  left: 9px;\n  color: color-mix(in srgb, var(--scout-accent) 54%, white);\n  font-family: Georgia, "Songti SC", serif;\n  font-size: 32px;\n  line-height: 1;\n}\n\n.scout-review-display-text {\n  display: block;\n  overflow-wrap: anywhere;\n  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;\n  font-size: 15px;\n  font-weight: 500;\n  line-height: 1.72;\n  white-space: pre-wrap;\n}\n\n.scout-rating-option:hover:not(:disabled) {\n  border-color: #9eb7ee;\n  background: var(--scout-accent-soft);\n  color: #1d4ed8;\n}\n\n.scout-rating-option:active:not(:disabled) {\n  transform: scale(0.94);\n}\n\n.scout-rating-option.is-selected {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n  color: #fff;\n}\n\n.scout-rating-option:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-footer {\n  display: grid;\n  min-width: 0;\n  gap: 7px;\n  margin-top: 9px;\n}\n\n.scout-record-footer .scout-footer-status {\n  min-width: 0;\n  overflow: hidden;\n  padding: 4px 6px;\n  border-radius: 5px;\n  color: var(--scout-muted);\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="progress"] {\n  background: #edf3ff;\n  color: #2452a8;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="success"] {\n  background: #eaf7f1;\n  color: #126b4c;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="warning"] {\n  background: #fff7e7;\n  color: #805713;\n}\n\n.scout-record-footer .scout-footer-status[data-tone="error"] {\n  background: #fff0f2;\n  color: #a32f3d;\n}\n\n.scout-record-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n}\n\n.scout-record-actions .scout-button {\n  min-height: 30px;\n  padding: 4px 8px;\n  font-size: 10px;\n}\n\n@media (max-width: 520px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n.scout-record-remote-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  margin-top: 9px;\n  color: #1d4ed8;\n  font-size: 10px;\n  font-weight: 650;\n  text-decoration: none;\n}\n\n.scout-record-remote-link:hover {\n  text-decoration: underline;\n}\n\n.scout-record-remote-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-record-remote-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 10px;\n  margin-top: 9px;\n}\n\n.scout-record-remote-bar .scout-record-remote-link {\n  margin-top: 0;\n}\n\n.scout-record-delete-link {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  margin-left: auto;\n  padding: 2px 6px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  background: transparent;\n  color: #a32f3d;\n  font-size: 10px;\n  font-weight: 650;\n  cursor: pointer;\n  transition:\n    background 120ms ease,\n    border-color 120ms ease,\n    color 120ms ease;\n}\n\n.scout-record-delete-link:hover:not(:disabled) {\n  border-color: #f0c2c7;\n  background: #fff0f2;\n  color: #87212d;\n}\n\n.scout-record-delete-link:disabled {\n  cursor: not-allowed;\n  opacity: 0.48;\n}\n\n.scout-record-delete-link .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-delete-confirm {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e8b4ba;\n  border-radius: 7px;\n  background: #fff5f6;\n  color: #6e1f29;\n  box-shadow: 0 0 0 3px rgb(193 60 60 / 9%);\n}\n\n.scout-delete-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-delete-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n  color: var(--scout-bad);\n}\n\n.scout-delete-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-delete-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #f0cfd3;\n}\n\n.scout-delete-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-delete-copy strong,\n.scout-delete-copy span,\n.scout-delete-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-delete-copy strong {\n  font-size: 10px;\n}\n\n.scout-delete-copy span,\n.scout-delete-row code {\n  color: #8f3a45;\n  font-size: 9px;\n}\n\n.scout-delete-row code {\n  max-width: 128px;\n}\n\n.scout-delete-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-duplicate-warning {\n  margin-top: 10px;\n  padding: 10px;\n  border: 1px solid #e6c77a;\n  border-radius: 7px;\n  background: #fffaf0;\n  color: #5f4917;\n}\n\n.scout-duplicate-warning[data-kind="existing"] {\n  border-color: #e49b5a;\n  background: #fff5e9;\n  box-shadow: 0 0 0 3px rgb(228 155 90 / 12%);\n}\n\n.scout-duplicate-heading {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n}\n\n.scout-duplicate-heading .lucide {\n  width: 14px;\n  height: 14px;\n  flex: 0 0 auto;\n}\n\n.scout-duplicate-summary {\n  margin: 6px 0 8px;\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-duplicate-list {\n  display: grid;\n  gap: 6px;\n}\n\n.scout-duplicate-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: 8px;\n  align-items: center;\n  padding-top: 6px;\n  border-top: 1px solid #ead9ad;\n}\n\n.scout-duplicate-copy {\n  display: grid;\n  min-width: 0;\n  gap: 2px;\n}\n\n.scout-duplicate-copy strong,\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-duplicate-copy strong {\n  font-size: 10px;\n}\n\n.scout-duplicate-copy span,\n.scout-duplicate-row code {\n  color: #80672e;\n  font-size: 9px;\n}\n\n.scout-duplicate-row code {\n  max-width: 110px;\n}\n\n.scout-duplicate-actions {\n  display: flex;\n  justify-content: flex-end;\n  gap: 6px;\n  margin-top: 9px;\n}\n\n.scout-empty {\n  padding: 18px 6px 10px;\n  color: var(--scout-muted);\n  font-size: 12px;\n  text-align: center;\n}\n\n.scout-diagnostics {\n  margin-top: 12px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-diagnostics summary {\n  cursor: pointer;\n}\n\n.scout-diagnostics ul {\n  margin: 7px 0 0;\n  padding-left: 18px;\n}\n\n.scout-field {\n  display: grid;\n  gap: 5px;\n  margin-top: 10px;\n}\n\n.scout-field:first-child {\n  margin-top: 0;\n}\n\n.scout-field > span,\n.scout-range-label {\n  color: #3d4641;\n  font-size: 11px;\n  font-weight: 650;\n}\n\n.scout-field-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n\n.scout-switch {\n  display: flex;\n  min-height: 32px;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 3px 0;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.scout-switch input {\n  position: relative;\n  width: 34px;\n  height: 19px;\n  flex: 0 0 auto;\n  appearance: none;\n  border: 1px solid #c6ccc8;\n  border-radius: 999px;\n  background: #dfe3df;\n  cursor: pointer;\n  transition: background 120ms ease;\n}\n\n.scout-switch input::after {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 13px;\n  height: 13px;\n  border-radius: 999px;\n  background: #fff;\n  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);\n  content: "";\n  transition: transform 120ms ease;\n}\n\n.scout-switch input:checked {\n  border-color: var(--scout-accent);\n  background: var(--scout-accent);\n}\n\n.scout-switch input:checked::after {\n  transform: translateX(15px);\n}\n\n.scout-range-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.scout-range-head output {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-range {\n  width: 100%;\n  margin: 5px 0 0;\n  accent-color: var(--scout-accent);\n}\n\n.scout-note {\n  margin: 7px 0 0;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.45;\n}\n\n.scout-note[data-tone="good"] {\n  color: #116b49;\n}\n\n.scout-note[data-tone="bad"] {\n  color: #a13c1d;\n}\n\n.scout-onboarding {\n  margin: 10px 0 12px;\n  padding: 10px 11px;\n  border: 1px solid #cdd9f2;\n  border-radius: 7px;\n  background: #f4f7fd;\n}\n\n.scout-onboarding h4 {\n  margin: 0;\n  color: #26334c;\n  font-size: 11px;\n  font-weight: 750;\n}\n\n.scout-onboarding h4 + * {\n  margin-top: 7px;\n}\n\n.scout-onboarding h4:not(:first-child) {\n  margin-top: 11px;\n  padding-top: 10px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-repo-roles {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n\n.scout-repo-role {\n  display: grid;\n  min-width: 0;\n  gap: 3px;\n  padding: 8px;\n  border: 1px solid #d7e1f3;\n  border-radius: 6px;\n  background: #fff;\n}\n\n.scout-repo-role-own {\n  border-color: #bccef0;\n  background: #edf3ff;\n}\n\n.scout-repo-role-label {\n  color: #62708a;\n  font-size: 9px;\n  font-weight: 750;\n}\n\n.scout-repo-role strong {\n  overflow: hidden;\n  color: #25334d;\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-repo-role small {\n  color: #657187;\n  font-size: 9px;\n  line-height: 1.4;\n}\n\n.scout-onboarding ol {\n  margin: 7px 0 9px;\n  padding-left: 18px;\n  color: #4e5c72;\n  font-size: 10px;\n  line-height: 1.55;\n}\n\n.scout-onboarding-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.scout-setup-checklist {\n  display: grid;\n  gap: 4px;\n  margin-top: 9px;\n  padding-top: 9px;\n  border-top: 1px solid #dbe4f5;\n}\n\n.scout-setup-step {\n  display: grid;\n  min-height: 25px;\n  grid-template-columns: 14px minmax(0, 1fr) auto;\n  gap: 6px;\n  align-items: center;\n  color: #4e5c72;\n  font-size: 10px;\n}\n\n.scout-setup-step .lucide {\n  width: 13px;\n  height: 13px;\n  color: #9aa5b8;\n}\n\n.scout-setup-state {\n  overflow: hidden;\n  max-width: 150px;\n  color: #7d879a;\n  font-size: 9px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-setup-step[data-state="ready"] .lucide,\n.scout-setup-step[data-state="ready"] .scout-setup-state {\n  color: #16845b;\n}\n\n.scout-setup-step[data-state="bad"] .lucide,\n.scout-setup-step[data-state="bad"] .scout-setup-state {\n  color: #b33245;\n}\n\n.scout-setup-step[data-state="bad"] {\n  color: #913044;\n}\n\n.scout-setup-summary {\n  margin: 2px 0 0;\n  color: #52627d;\n  font-size: 9px;\n  font-weight: 700;\n}\n\n.scout-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--scout-line);\n  background: var(--scout-bg);\n}\n\n.scout-footer-status {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-footer-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: 6px;\n}\n\n.scout-toast {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  left: 10px;\n  display: grid;\n  max-height: min(190px, calc(100% - 20px));\n  grid-template-columns: 22px minmax(0, 1fr) 22px;\n  gap: 9px;\n  align-items: start;\n  overflow: auto;\n  padding: 10px;\n  border: 1px solid rgb(255 255 255 / 18%);\n  border-radius: 8px;\n  background: #17201b;\n  color: #fff;\n  font-size: 11px;\n  box-shadow: 0 10px 28px rgb(0 0 0 / 26%);\n  animation: scout-toast-in 160ms ease-out;\n  z-index: 8;\n}\n\n.scout-toast::after {\n  position: absolute;\n  right: 0;\n  bottom: 0;\n  left: 0;\n  height: 2px;\n  background: currentColor;\n  content: "";\n  opacity: 0.42;\n  transform-origin: left;\n}\n\n.scout-toast[data-auto-dismiss="true"]::after {\n  animation: scout-toast-progress var(--scout-toast-duration) linear forwards;\n}\n\n.scout-toast[data-tone="success"] {\n  border-color: #2d9d76;\n  background: #0f3d2e;\n}\n\n.scout-toast[data-tone="warning"] {\n  border-color: #d8a441;\n  background: #49330f;\n}\n\n.scout-toast[data-tone="error"] {\n  border-color: #e16d78;\n  background: #4b1720;\n}\n\n.scout-toast[data-tone="progress"] {\n  border-color: #7295e5;\n  background: #142b55;\n}\n\n.scout-toast-icon {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  border-radius: 999px;\n  background: rgb(255 255 255 / 10%);\n  place-items: center;\n}\n\n.scout-toast-icon .lucide {\n  width: 15px;\n  height: 15px;\n  stroke-width: 2.25;\n}\n\n.scout-toast-copy {\n  min-width: 0;\n}\n\n.scout-toast-title,\n.scout-toast-message {\n  display: block;\n  overflow-wrap: anywhere;\n}\n\n.scout-toast-title {\n  margin: 0 0 2px;\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-toast-message {\n  margin: 0;\n  color: rgb(255 255 255 / 78%);\n  line-height: 1.55;\n  white-space: pre-wrap;\n}\n\n.scout-toast-close {\n  display: grid;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: rgb(255 255 255 / 70%);\n  cursor: pointer;\n  place-items: center;\n}\n\n.scout-toast-close:hover {\n  background: rgb(255 255 255 / 12%);\n  color: #fff;\n}\n\n.scout-toast-close .lucide {\n  width: 13px;\n  height: 13px;\n}\n\n@keyframes scout-toast-in {\n  from {\n    opacity: 0;\n    transform: translateY(5px);\n  }\n\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@keyframes scout-toast-progress {\n  from {\n    transform: scaleX(1);\n  }\n\n  to {\n    transform: scaleX(0);\n  }\n}\n\n@media (max-width: 520px) {\n  .scout-root {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher {\n    right: 12px;\n    bottom: 12px;\n  }\n\n  .scout-launcher[data-site-mode="passive"] {\n    right: 0;\n    bottom: 0;\n  }\n\n  .scout-panel {\n    right: 12px;\n    bottom: 64px;\n    left: 12px;\n    width: auto;\n    height: min(720px, calc(100vh - 84px));\n    min-width: 0;\n    max-height: calc(100vh - 84px);\n  }\n\n  .scout-resize-handle {\n    display: none;\n  }\n\n  .scout-settings-window {\n    width: calc(100vw - 24px);\n    max-height: calc(100vh - 24px);\n  }\n\n  .scout-repo-roles {\n    grid-template-columns: 1fr;\n  }\n\n  .scout-setup-state {\n    max-width: 120px;\n  }\n}\n\n@container scout-panel (max-width: 380px) {\n  .scout-record-footer {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .scout-record-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n  }\n\n  .scout-record-actions .scout-button {\n    justify-content: center;\n  }\n}\n\n@media (prefers-color-scheme: dark) {\n  :host {\n    --scout-bg: #eef0ed;\n    --scout-panel: #ffffff;\n    --scout-ink: #161917;\n    --scout-muted: #66706a;\n    --scout-line: #dfe3df;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  * {\n    scroll-behavior: auto !important;\n    transition: none !important;\n    animation-duration: 0.01ms !important;\n    animation-iteration-count: 1 !important;\n  }\n}\n\n.scout-mode-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-mode-switch {\n  display: inline-grid;\n  grid-template-columns: repeat(2, minmax(0, auto));\n  padding: 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f1f5f9;\n  gap: 2px;\n}\n\n.scout-mode-option {\n  min-height: 25px;\n  padding: 2px 10px;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: var(--scout-muted);\n  cursor: pointer;\n  font-size: 11px;\n  font-weight: 600;\n  transition:\n    background 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease;\n}\n\n.scout-mode-option.is-selected {\n  background: #fff;\n  color: var(--scout-ink);\n  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);\n}\n\n.scout-mode-option[data-mode="watching"].is-selected {\n  color: #0f766e;\n}\n\n.scout-mode-option:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-mode-hint {\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  text-align: right;\n}\n\n.scout-mode-hint[data-tone="watching"] {\n  color: #0f766e;\n  font-weight: 600;\n}\n\n.scout-mode-hint[data-tone="locked"] {\n  color: #b45309;\n}\n\n.scout-episode-row {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin-bottom: 8px;\n  padding: 7px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: #f8fafc;\n}\n\n.scout-episode-row.is-known-watching {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n}\n\n.scout-episode-row.is-plan-to-watch {\n  border-color: #f3d17a;\n  background: #fffcf4;\n}\n\n.scout-episode-row[hidden] {\n  display: none;\n}\n\n.scout-episode-head {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px 8px;\n}\n\n.scout-episode-meta {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n\n.scout-episode-primary {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n\n.scout-episode-primary .lucide {\n  width: 13px;\n  height: 13px;\n  flex: 0 0 auto;\n  color: var(--scout-muted);\n}\n\n.scout-episode-row.is-known-watching .scout-episode-primary .lucide {\n  color: #0f766e;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-primary .lucide {\n  color: #b45309;\n}\n\n.scout-episode-label {\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-label {\n  color: #8a5a00;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-label::after {\n  margin-left: 5px;\n  opacity: 0.55;\n  content: "·";\n}\n\n.scout-episode-value {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-value {\n  color: #115e59;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-value.is-plan-to-watch {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border: 1px solid #f0c969;\n  border-radius: 999px;\n  background: #fef3c7;\n  color: #8a5a00;\n  font-size: 11px;\n  font-weight: 700;\n}\n\n.scout-episode-sub {\n  padding-left: 18px;\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10px;\n  line-height: 1.3;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-sub {\n  color: #0f766e;\n  opacity: 0.84;\n}\n\n.scout-episode-row.is-plan-to-watch .scout-episode-sub {\n  color: #9a6700;\n  opacity: 0.88;\n}\n\n.scout-episode-sub[hidden] {\n  display: none;\n}\n\n.scout-episode-controls {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: 0 0 auto;\n  margin-left: auto;\n}\n\n.scout-episode-controls[hidden] {\n  display: none;\n}\n\n.scout-episode-latest-icon {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.scout-episode-quick-next,\n.scout-episode-toggle {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-episode-row.is-known-watching .scout-episode-quick-next:not(:disabled),\n.scout-episode-row.is-plan-to-watch .scout-episode-quick-next:not(:disabled) {\n  border-color: #0f766e;\n  background: #fff;\n  color: #0f766e;\n}\n\n.scout-episode-quick-next:hover:not(:disabled),\n.scout-episode-toggle:hover:not(:disabled),\n.scout-episode-row.is-picker-open .scout-episode-toggle {\n  border-color: #0f766e;\n  color: #0f766e;\n  background: #ccfbf1;\n}\n\n.scout-episode-quick-next:disabled,\n.scout-episode-toggle:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-quick-next.is-caught-up:disabled {\n  border-color: #99f6e4;\n  background: #e6fffa;\n  color: #0f766e;\n  opacity: 0.86;\n}\n\n.scout-episode-quick-next .lucide,\n.scout-episode-toggle .lucide {\n  width: 12px;\n  height: 12px;\n  transition: transform 150ms ease;\n}\n\n.scout-episode-row.is-picker-open .scout-episode-toggle .lucide {\n  transform: rotate(180deg);\n}\n\n.scout-episode-picker {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-episode-picker[hidden] {\n  display: none;\n}\n\n.scout-episode-picker-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.scout-episode-quick-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.scout-episode-chip {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 2px;\n  height: 24px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-muted);\n  font-size: 11px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\n.scout-episode-chip .lucide {\n  width: 11px;\n  height: 11px;\n}\n\n.scout-episode-chip:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip:hover:not(:disabled) {\n  border-color: #c2850c;\n  color: #8a5a00;\n  background: #fef9ec;\n}\n\n.scout-episode-chip.is-selected {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 600;\n}\n\n.scout-episode-chip.is-plan-to-watch-chip.is-selected {\n  border-color: #b7791f;\n  background: #d69e2e;\n  color: #fff;\n}\n\n.scout-episode-chip:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-jump {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-muted);\n  font-size: 11px;\n}\n\n.scout-episode-input {\n  width: 52px;\n  height: 24px;\n  padding: 0 5px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  appearance: textfield;\n  -moz-appearance: textfield;\n}\n\n.scout-episode-input::-webkit-outer-spin-button,\n.scout-episode-input::-webkit-inner-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.scout-episode-input:focus {\n  outline: none;\n  border-color: #0f766e;\n  box-shadow: 0 0 0 2px rgb(15 118 110 / 15%);\n}\n\n.scout-episode-input[aria-invalid="true"] {\n  border-color: var(--scout-bad);\n}\n\n.scout-episode-grid {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(0, 1fr));\n  gap: 5px;\n}\n\n.scout-episode-tile {\n  height: 28px;\n  padding: 0 2px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;\n}\n\n.scout-episode-tile:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-watched {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-episode-tile.is-unaired {\n  border-style: dashed;\n  color: var(--scout-muted);\n  opacity: 0.72;\n}\n\n.scout-episode-tile.is-selected {\n  border-color: #0f766e;\n  border-style: solid;\n  background: #0f766e;\n  color: #fff;\n  font-weight: 700;\n  opacity: 1;\n}\n\n.scout-episode-tile:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-episode-pager {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.scout-episode-pager[hidden] {\n  display: none;\n}\n\n.scout-episode-page-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  height: 25px;\n  padding: 0 7px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.scout-episode-page-btn .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-episode-page-btn:hover:not(:disabled) {\n  border-color: #0f766e;\n  color: #0f766e;\n}\n\n.scout-episode-page-btn:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n.scout-episode-page-select {\n  height: 25px;\n  padding: 0 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.scout-episode-source {\n  color: var(--scout-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.scout-manga-note {\n  margin-top: 10px;\n  padding: 6px 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 8px;\n  background: var(--scout-panel);\n  font-size: 12px;\n  line-height: 1.4;\n}\n\n.scout-manga-note[hidden] {\n  display: none;\n}\n\n.scout-result-head.has-cover .scout-manga-note {\n  grid-column: 1 / -1;\n  margin-top: 0;\n}\n\n.scout-manga-main {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 6px;\n}\n\n.scout-manga-trigger {\n  display: inline-flex;\n  flex: 1 1 auto;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 7px;\n  min-width: 0;\n  padding: 2px 5px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--scout-ink);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-trigger:hover,\n.scout-manga-trigger:focus-visible {\n  background: var(--scout-bg);\n}\n\n.scout-manga-trigger.is-copied {\n  background: rgb(22 132 91 / 10%);\n}\n\n.scout-manga-label {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 4px;\n  color: var(--scout-good);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.scout-manga-label svg {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-manga-summary {\n  color: var(--scout-ink);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-copy-hint {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 3px;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  opacity: 0.72;\n  transition: opacity 140ms ease, color 140ms ease;\n}\n\n.scout-manga-copy-hint svg {\n  width: 10.5px;\n  height: 10.5px;\n}\n\n.scout-manga-trigger:hover .scout-manga-copy-hint,\n.scout-manga-trigger:focus-visible .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-ink);\n}\n\n.scout-manga-trigger.is-copied .scout-manga-copy-hint {\n  opacity: 1;\n  color: var(--scout-good);\n}\n\n.scout-manga-links {\n  display: inline-flex;\n  flex: 0 0 auto;\n  flex-wrap: wrap;\n  gap: 4px;\n  margin-left: auto;\n}\n\n.scout-manga-links[hidden] {\n  display: none;\n}\n\n.scout-manga-link {\n  padding: 2px 6px;\n  border: 1px solid var(--scout-line);\n  border-radius: 999px;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 10px;\n  font-weight: 500;\n  text-decoration: none;\n  transition: border-color 140ms ease, color 140ms ease;\n}\n\n.scout-manga-link:hover {\n  border-color: var(--scout-ink);\n  color: var(--scout-ink);\n}\n\n.scout-manga-range {\n  margin-top: 3px;\n  padding: 0 5px;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  overflow-wrap: anywhere;\n}\n\n.scout-manga-range[hidden] {\n  display: none;\n}\n\n.scout-textarea {\n  width: 100%;\n  min-height: 58px;\n  padding: 7px 9px;\n  border: 1px solid var(--scout-line);\n  border-radius: 6px;\n  background: var(--scout-panel);\n  color: var(--scout-ink);\n  font-size: 12px;\n  line-height: 1.5;\n  resize: vertical;\n}\n\n.scout-manga-details {\n  margin-top: 8px;\n  padding: 8px 10px;\n  border: 1px solid var(--scout-line);\n  border-radius: 7px;\n  background: var(--scout-bg);\n}\n\n.scout-manga-details > summary {\n  color: var(--scout-ink);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.scout-manga-details[open] > summary {\n  margin-bottom: 8px;\n}\n\n.scout-confidence[data-tone="watching"] {\n  border-color: #99f6e4;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-overview[hidden] {\n  display: none;\n}\n\n.scout-watching-overview-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 8px;\n}\n\n.scout-watching-overview-head .scout-section-title {\n  margin: 0;\n}\n\n.scout-watching-count {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 18px;\n  height: 17px;\n  padding: 0 5px;\n  border: 1px solid #99f6e4;\n  border-radius: 999px;\n  background: #f0fdfa;\n  color: #0f766e;\n  font-size: 10px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n}\n\n.scout-watching-refresh {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-muted);\n  cursor: pointer;\n  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;\n}\n\n.scout-watching-refresh:hover:not(:disabled) {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-refresh:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.scout-watching-refresh .lucide {\n  width: 12px;\n  height: 12px;\n}\n\n.scout-watching-overview-status {\n  margin: 0;\n  padding: 14px 8px;\n  color: var(--scout-muted);\n  font-size: 11.5px;\n  text-align: center;\n}\n\n.scout-watching-overview-status[hidden] {\n  display: none;\n}\n\n.scout-watching-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 2px;\n}\n\n.scout-watching-list[hidden] {\n  display: none;\n}\n\n.scout-watching-item {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px 6px 6px;\n  border: 1px solid var(--scout-line);\n  border-left: 3px solid #0f766e;\n  border-radius: 7px;\n  background: #f8fafc;\n  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;\n}\n\n.scout-watching-item.is-plan-to-watch {\n  border-left-color: #d6a935;\n  background: #fffcf4;\n}\n\n.scout-watching-item:hover {\n  border-color: #cbd5e1;\n  border-left-color: #0f766e;\n  background: #f0fdfa;\n}\n\n.scout-watching-item.is-plan-to-watch:hover {\n  border-color: #f3d17a;\n  border-left-color: #d6a935;\n  background: #fef9ec;\n}\n\n.scout-watching-item-main {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  gap: 9px;\n  min-width: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.scout-watching-thumb {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 34px;\n  height: 46px;\n  flex: 0 0 auto;\n  overflow: hidden;\n  border: 1px solid var(--scout-line);\n  border-radius: 4px;\n  background: #e6f4f1;\n}\n\n.scout-watching-thumb img {\n  display: block;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n}\n\n.scout-watching-thumb-fallback {\n  color: #0f766e;\n  font-size: 13px;\n  font-weight: 700;\n}\n\n.scout-watching-item-copy {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.scout-watching-item-title {\n  overflow: hidden;\n  color: var(--scout-ink);\n  font-size: 12.5px;\n  font-weight: 600;\n  line-height: 1.3;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-item-meta {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.scout-watching-pill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border: 1px solid #99f6e4;\n  border-radius: 999px;\n  background: #e6fffa;\n  color: #0f766e;\n  font-size: 10px;\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n  line-height: 1.35;\n  white-space: nowrap;\n}\n\n.scout-watching-pill.is-plan-to-watch {\n  border-color: #f0c969;\n  background: #fef3c7;\n  color: #8a5a00;\n}\n\n.scout-watching-pill.is-empty {\n  border-color: var(--scout-line);\n  background: #fff;\n  color: var(--scout-muted);\n  font-weight: 600;\n}\n\n.scout-watching-meta-text,\n.scout-watching-rating {\n  overflow: hidden;\n  color: var(--scout-muted);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.scout-watching-rating {\n  flex: 0 0 auto;\n  color: #b45309;\n  font-weight: 600;\n}\n\n.scout-watching-copy-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 26px;\n  flex: 0 0 auto;\n  padding: 0 8px;\n  border: 1px solid var(--scout-line);\n  border-radius: 5px;\n  background: #fff;\n  color: var(--scout-ink);\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;\n}\n\n.scout-watching-copy-btn .lucide {\n  width: 11.5px;\n  height: 11.5px;\n}\n\n.scout-watching-copy-btn:hover {\n  border-color: #0f766e;\n  background: #f0fdfa;\n  color: #0f766e;\n}\n\n.scout-watching-copy-btn.is-copied {\n  border-color: #0f766e;\n  background: #0f766e;\n  color: #fff;\n}\n\n.scout-watching-overview-footer {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 7px;\n  padding-top: 6px;\n  border-top: 1px dashed var(--scout-line);\n}\n\n.scout-watching-overview-footer[hidden] {\n  display: none;\n}\n\n.scout-watching-draft-link {\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--scout-muted);\n  font-size: 11px;\n  cursor: pointer;\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}\n\n.scout-watching-draft-link:hover {\n  color: #0f766e;\n}\n';
 
   // src/ui/panel.js
+  var WATCHING_SHELF_CACHE_KEY = "bangumi-scout.watching-shelf.v1";
+  var WATCHING_SHELF_CACHE_TTL_MS = 2 * 60 * 1e3;
+  function readStorageRaw(key, fallback = "") {
+    if (typeof GM_getValue === "function") {
+      return GM_getValue(key, fallback);
+    }
+    try {
+      return localStorage.getItem(key) ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  function writeStorageRaw(key, value) {
+    if (typeof GM_setValue === "function") {
+      GM_setValue(key, value);
+      return;
+    }
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+    }
+  }
+  function watchingRecordToItem(record) {
+    const sites = {};
+    const ext = record?.externalIds ?? {};
+    if (ext.bangumi) {
+      sites.bangumi = String(ext.bangumi);
+    }
+    if (ext.bilibiliSeason) {
+      sites.bilibili = String(ext.bilibiliSeason);
+    }
+    if (ext.bilibiliMedia) {
+      sites.bilibiliMedia = String(ext.bilibiliMedia);
+    }
+    if (ext.anilist) {
+      sites.anilist = String(ext.anilist);
+    }
+    if (ext.mal) {
+      sites.mal = String(ext.mal);
+    }
+    const matchedTitle = String(record?.matchedTitle ?? record?.match?.matchedTitle ?? "").trim();
+    const displayTitle = String(record?.title ?? "").trim() || matchedTitle;
+    return {
+      id: String(record.id),
+      title: matchedTitle || displayTitle,
+      titleTranslate: displayTitle ? { "zh-Hans": [displayTitle] } : {},
+      coverUrl: normalizeCoverUrl(record?.coverUrl),
+      sites,
+      season: record?.season ?? null,
+      begin: record?.season?.begin ?? "",
+      end: record?.season?.end ?? "",
+      year: record?.season?.year ?? null,
+      type: "tv"
+    };
+  }
+  function watchingRecordMatchesItem(record, targetId, item = null) {
+    const cleanedTarget = String(targetId ?? "").trim();
+    if (cleanedTarget && String(record?.id ?? "") === cleanedTarget) {
+      return true;
+    }
+    const ext = record?.externalIds ?? {};
+    const sites = item?.sites ?? {};
+    if (ext.bangumi && sites.bangumi && String(ext.bangumi) === String(sites.bangumi)) {
+      return true;
+    }
+    if (ext.bilibiliSeason && sites.bilibili && String(ext.bilibiliSeason) === String(sites.bilibili)) {
+      return true;
+    }
+    if (ext.anilist && sites.anilist && String(ext.anilist) === String(sites.anilist)) {
+      return true;
+    }
+    if (ext.mal && sites.mal && String(ext.mal) === String(sites.mal)) {
+      return true;
+    }
+    return false;
+  }
   var TYPE_LABELS = {
     tv: "TV",
     web: "WEB",
@@ -9110,6 +9254,11 @@ Source: Bilibili follow page in Tampermonkey`,
       this.recordItem = null;
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
+      this.autoRestoredDraft = false;
+      this.watchingOverviewRecords = [];
+      this.watchingOverviewLoading = false;
+      this.watchingOverviewRequestId = 0;
+      this.watchingCopyTimers = /* @__PURE__ */ new WeakMap();
       this.recordRating = null;
       this.recordMode = WATCH_MODES.ARCHIVED;
       this.recordModeSource = "auto";
@@ -9629,10 +9778,19 @@ Source: Bilibili follow page in Tampermonkey`,
         Search,
         () => this.showManualSearch()
       );
+      this.watchingBackButton = button(
+        "在追列表",
+        Tv,
+        () => {
+          this.showWatchingOverview(this.watchingOverviewRecords);
+        }
+      );
+      this.watchingBackButton.hidden = true;
       this.resultActions = element("div", { className: "scout-actions" }, [
         this.rescanButton,
         this.aiButton,
-        this.manualSearchButton
+        this.manualSearchButton,
+        this.watchingBackButton
       ]);
       this.siteLink = element("a", {
         className: "scout-button",
@@ -10365,6 +10523,79 @@ Source: Bilibili follow page in Tampermonkey`,
         ]
       );
       this.diagnostics.hidden = true;
+      this.watchingOverviewCount = element("span", {
+        className: "scout-watching-count",
+        text: "0"
+      });
+      this.watchingRefreshIcon = icon(RefreshCw);
+      this.watchingRefreshButton = element(
+        "button",
+        {
+          className: "scout-watching-refresh",
+          attrs: {
+            type: "button",
+            title: "刷新正在追列表",
+            "aria-label": "刷新正在追列表"
+          },
+          on: {
+            click: () => {
+              void this.refreshWatchingOverview({ force: true, showFallbackIfEmpty: true });
+            }
+          }
+        },
+        [this.watchingRefreshIcon]
+      );
+      this.watchingOverviewStatus = element("p", {
+        className: "scout-watching-overview-status",
+        text: "正在同步正在追列表…",
+        attrs: { hidden: "" }
+      });
+      this.watchingOverviewList = element("div", {
+        className: "scout-watching-list",
+        attrs: { role: "list", "aria-label": "正在追的番剧" }
+      });
+      this.watchingDraftFallbackButton = element(
+        "button",
+        {
+          className: "scout-watching-draft-link",
+          attrs: { type: "button" },
+          on: {
+            click: () => {
+              this.watchingOverviewSection.hidden = true;
+              if (!this.restoreCachedRecognition()) {
+                this.showWatchingOverview(this.watchingOverviewRecords);
+                this.showToast("暂无未提交的识别草稿");
+              }
+            }
+          }
+        },
+        ["查看上次未提交草稿"]
+      );
+      this.watchingOverviewFooter = element(
+        "div",
+        { className: "scout-watching-overview-footer", attrs: { hidden: "" } },
+        [this.watchingDraftFallbackButton]
+      );
+      this.watchingOverviewSection = element(
+        "section",
+        {
+          className: "scout-section scout-watching-overview",
+          attrs: { hidden: "" }
+        },
+        [
+          element("div", { className: "scout-watching-overview-head" }, [
+            element("h3", { className: "scout-section-title" }, [
+              icon(Tv),
+              "正在追番",
+              this.watchingOverviewCount
+            ]),
+            this.watchingRefreshButton
+          ]),
+          this.watchingOverviewStatus,
+          this.watchingOverviewList,
+          this.watchingOverviewFooter
+        ]
+      );
       this.resultHead = element("div", { className: "scout-result-head" }, [
         this.coverFrame,
         element("div", { className: "scout-result-copy" }, [
@@ -10388,6 +10619,7 @@ Source: Bilibili follow page in Tampermonkey`,
         }
       }, [
         this.resultHead,
+        this.watchingOverviewSection,
         this.manualSearchSection,
         this.batchSection,
         this.resultListSection,
@@ -11119,31 +11351,7 @@ Source: Bilibili follow page in Tampermonkey`,
         },
         this.settingsStore.get().mangaPrompt
       );
-      let copied = false;
-      if (navigator.clipboard?.writeText) {
-        try {
-          await navigator.clipboard.writeText(prompt);
-          copied = true;
-        } catch {
-          copied = false;
-        }
-      }
-      if (!copied) {
-        try {
-          const textarea = document.createElement("textarea");
-          textarea.value = prompt;
-          textarea.setAttribute("readonly", "");
-          textarea.style.position = "fixed";
-          textarea.style.top = "-9999px";
-          document.body.append(textarea);
-          textarea.focus();
-          textarea.select();
-          copied = document.execCommand("copy");
-          textarea.remove();
-        } catch {
-          copied = false;
-        }
-      }
+      const copied = await this.copyTextToClipboard(prompt);
       if (!copied) {
         this.showToast("复制失败，请检查剪贴板权限", { tone: "error" });
         return;
@@ -11382,6 +11590,496 @@ Source: Bilibili follow page in Tampermonkey`,
         this.updateIndexButton.disabled = !this.settingsStore.get().index.enabled || state.status === INDEX_STATES.UPDATING || state.status === INDEX_STATES.CHECKING;
       }
     }
+    async copyTextToClipboard(text) {
+      const value = String(text ?? "");
+      if (!value) {
+        return false;
+      }
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(value);
+          return true;
+        } catch {
+        }
+      }
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = value;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.top = "-9999px";
+        document.body.append(textarea);
+        textarea.focus();
+        textarea.select();
+        const ok = document.execCommand("copy");
+        textarea.remove();
+        return Boolean(ok);
+      } catch {
+        return false;
+      }
+    }
+    watchingShelfRepoKey() {
+      const config = this.githubRecords?.getConfig?.();
+      const repo = String(config?.repository ?? "").trim();
+      if (!repo) {
+        return "";
+      }
+      const branch = String(config?.branch ?? "main").trim() || "main";
+      return `${repo}@${branch}`;
+    }
+    readWatchingShelfCache() {
+      const repoKey = this.watchingShelfRepoKey();
+      if (!repoKey) {
+        return null;
+      }
+      const raw = readStorageRaw(WATCHING_SHELF_CACHE_KEY, "");
+      if (!raw) {
+        return null;
+      }
+      try {
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        const entry = parsed?.[repoKey];
+        if (!entry || !Array.isArray(entry.records)) {
+          return null;
+        }
+        const updatedAt = Number(entry.updatedAt) || 0;
+        return {
+          records: normalizeWatchingShelfRecords(entry.records),
+          updatedAt,
+          fresh: Date.now() - updatedAt < WATCHING_SHELF_CACHE_TTL_MS
+        };
+      } catch {
+        return null;
+      }
+    }
+    writeWatchingShelfCache(records) {
+      const repoKey = this.watchingShelfRepoKey();
+      const normalized = normalizeWatchingShelfRecords(records);
+      this.watchingOverviewRecords = normalized;
+      if (!repoKey) {
+        return normalized;
+      }
+      let store = {};
+      try {
+        const raw = readStorageRaw(WATCHING_SHELF_CACHE_KEY, "");
+        const parsed = raw ? typeof raw === "string" ? JSON.parse(raw) : raw : {};
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          store = parsed;
+        }
+      } catch {
+        store = {};
+      }
+      writeStorageRaw(
+        WATCHING_SHELF_CACHE_KEY,
+        JSON.stringify({
+          ...store,
+          [repoKey]: {
+            records: normalized,
+            updatedAt: Date.now()
+          }
+        })
+      );
+      return normalized;
+    }
+    upsertWatchingShelfRecord(record) {
+      if (!record?.id) {
+        return;
+      }
+      const existing = this.watchingOverviewRecords.length > 0 ? this.watchingOverviewRecords : this.readWatchingShelfCache()?.records ?? [];
+      const filtered = existing.filter(
+        (entry) => String(entry.id) !== String(record.id)
+      );
+      const updated = this.writeWatchingShelfCache([record, ...filtered]);
+      this.syncWatchingBackButton();
+      if (this.watchingOverviewSection && !this.watchingOverviewSection.hidden) {
+        this.renderWatchingOverviewList(updated);
+      }
+    }
+    removeWatchingShelfRecord(targetId, item = null) {
+      const existing = this.watchingOverviewRecords.length > 0 ? this.watchingOverviewRecords : this.readWatchingShelfCache()?.records ?? [];
+      const next = existing.filter(
+        (entry) => !watchingRecordMatchesItem(entry, targetId, item)
+      );
+      if (next.length === existing.length) {
+        return;
+      }
+      const updated = this.writeWatchingShelfCache(next);
+      this.syncWatchingBackButton();
+      if (this.watchingOverviewSection && !this.watchingOverviewSection.hidden) {
+        if (updated.length > 0) {
+          this.renderWatchingOverviewList(updated);
+        } else {
+          this.watchingOverviewSection.hidden = true;
+          if (!this.restoreCachedRecognition()) {
+            this.resetToIdleView();
+          }
+        }
+      }
+    }
+    syncWatchingBackButton() {
+      if (!this.watchingBackButton) {
+        return;
+      }
+      this.watchingBackButton.hidden = !(this.watchingOverviewRecords.length > 0 && Boolean(this.currentResult) && this.watchingOverviewSection?.hidden !== false);
+    }
+    isArchivedDraft(draft) {
+      if (!draft) {
+        return false;
+      }
+      const itemId = String(draft?.selectedResult?.item?.id ?? draft?.item?.id ?? "").trim();
+      const stored = itemId ? this.personalRecordStore?.get?.(itemId) : null;
+      return isDraftAlreadyArchived(draft, stored);
+    }
+    findEligibleCachedDraft() {
+      const currentPageDraft = this.recognitionCache?.get(location.href);
+      if (currentPageDraft) {
+        if (this.isArchivedDraft(currentPageDraft)) {
+          this.recognitionCache?.clear(location.href);
+          const itemId = currentPageDraft?.selectedResult?.item?.id ?? currentPageDraft?.item?.id;
+          if (itemId) {
+            this.recognitionCache?.clearItem(itemId);
+          }
+        } else {
+          return { draft: currentPageDraft, pageUrl: null, crossPage: false };
+        }
+      }
+      const staleIds = [];
+      const latestOther = this.recognitionCache?.getLatest({
+        excludePageUrl: location.href,
+        predicate: (entry) => {
+          if (this.isArchivedDraft(entry)) {
+            const id = entry?.selectedResult?.item?.id ?? entry?.item?.id;
+            if (id) {
+              staleIds.push(id);
+            }
+            return false;
+          }
+          return true;
+        }
+      }) ?? null;
+      for (const id of staleIds) {
+        this.recognitionCache?.clearItem(id);
+      }
+      if (!latestOther) {
+        return null;
+      }
+      return {
+        draft: latestOther.draft,
+        pageUrl: latestOther.pageUrl,
+        crossPage: true
+      };
+    }
+    resetToIdleView() {
+      this.currentResult = null;
+      this.selectedResult = null;
+      this.recordItem = null;
+      this.recordRemoteRecord = null;
+      this.recordRemoteSource = null;
+      this.recordDirty = false;
+      this.recognitionDraftPageUrl = null;
+      this.recognitionDraftCrossPage = false;
+      this.autoRestoredDraft = false;
+      this.episodePickerOpen = false;
+      this.setSelectedCover(null);
+      this.resultBadge.textContent = "等待识别";
+      this.resultBadge.dataset.tone = "none";
+      this.resultTitle.textContent = "尚未识别";
+      this.resultSubtitle.textContent = "点击入口或“识别当前页”读取当前页面。";
+      this.evidenceStrip.textContent = "";
+      this.siteLink.hidden = true;
+      this.bangumiLink.hidden = true;
+      this.mangaSourceNote.hidden = true;
+      this.watchingOverviewSection.hidden = true;
+      this.resultListSection.hidden = true;
+      this.titleCandidateSection.hidden = true;
+      this.manualSearchSection.hidden = true;
+      this.batchSection.hidden = true;
+      this.recordSection.hidden = true;
+      this.diagnostics.hidden = true;
+      if (this.rescanButtonTextNode) {
+        this.rescanButtonTextNode.textContent = "识别当前页";
+      }
+      this.syncWatchingBackButton();
+    }
+    renderWatchingOverviewList(records) {
+      this.watchingOverviewCount.textContent = String(records.length);
+      const fragment = document.createDocumentFragment();
+      for (const record of records) {
+        const isPlanToWatch = record.watchedEpisode === 0;
+        const epText = formatWatchedEpisode(record.watchedEpisode);
+        const pill = element("span", {
+          className: `scout-watching-pill${isPlanToWatch ? " is-plan-to-watch" : record.watchedEpisode === null ? " is-empty" : ""}`,
+          text: epText
+        });
+        const metaNodes = [pill];
+        if (record.season?.label) {
+          metaNodes.push(
+            element("span", {
+              className: "scout-watching-meta-text",
+              text: record.season.label
+            })
+          );
+        }
+        if (hasNumericRating(record)) {
+          metaNodes.push(
+            element("span", {
+              className: "scout-watching-rating",
+              text: `★ ${record.rating}`
+            })
+          );
+        }
+        const safeCover = normalizeCoverUrl(record.coverUrl);
+        const fallbackChar = [...record.title][0] || "番";
+        const thumb = element("div", { className: "scout-watching-thumb" });
+        if (safeCover) {
+          const img = element("img", {
+            attrs: {
+              src: safeCover,
+              alt: "",
+              loading: "lazy",
+              decoding: "async",
+              referrerpolicy: "no-referrer"
+            },
+            on: {
+              error: () => {
+                thumb.replaceChildren(
+                  element("span", {
+                    className: "scout-watching-thumb-fallback",
+                    text: fallbackChar
+                  })
+                );
+              }
+            }
+          });
+          thumb.append(img);
+        } else {
+          thumb.append(
+            element("span", {
+              className: "scout-watching-thumb-fallback",
+              text: fallbackChar
+            })
+          );
+        }
+        const mainButton = element(
+          "button",
+          {
+            className: "scout-watching-item-main",
+            attrs: {
+              type: "button",
+              title: `点击查看或更新《${record.title}》的追番进度`
+            },
+            on: {
+              click: () => this.openWatchingShelfRecord(record)
+            }
+          },
+          [
+            thumb,
+            element("div", { className: "scout-watching-item-copy" }, [
+              element("span", {
+                className: "scout-watching-item-title",
+                text: record.title
+              }),
+              element("div", { className: "scout-watching-item-meta" }, metaNodes)
+            ])
+          ]
+        );
+        const copyButton = element(
+          "button",
+          {
+            className: "scout-watching-copy-btn",
+            attrs: {
+              type: "button",
+              title: `复制番剧名：${record.title}`,
+              "aria-label": `复制番剧名 ${record.title}`
+            },
+            on: {
+              click: (event) => {
+                event.stopPropagation();
+                void this.copyWatchingTitle(record.title, copyButton);
+              }
+            }
+          },
+          [icon(Copy), element("span", { text: "复制" })]
+        );
+        fragment.append(
+          element(
+            "div",
+            {
+              className: `scout-watching-item${isPlanToWatch ? " is-plan-to-watch" : ""}`,
+              attrs: { role: "listitem" }
+            },
+            [mainButton, copyButton]
+          )
+        );
+      }
+      this.watchingOverviewList.replaceChildren(fragment);
+      const hasPendingDraft = Boolean(this.findEligibleCachedDraft());
+      this.watchingOverviewFooter.hidden = !hasPendingDraft;
+    }
+    async copyWatchingTitle(title, triggerButton) {
+      const copied = await this.copyTextToClipboard(title);
+      if (!copied) {
+        this.showToast("复制失败，请检查剪贴板权限", { tone: "error" });
+        return;
+      }
+      if (triggerButton) {
+        triggerButton.classList.add("is-copied");
+        triggerButton.replaceChildren(icon(Check), element("span", { text: "已复制" }));
+        const priorTimer = this.watchingCopyTimers.get(triggerButton);
+        if (priorTimer) {
+          clearTimeout(priorTimer);
+        }
+        const timer = setTimeout(() => {
+          triggerButton.classList.remove("is-copied");
+          triggerButton.replaceChildren(icon(Copy), element("span", { text: "复制" }));
+        }, 1600);
+        this.watchingCopyTimers.set(triggerButton, timer);
+      }
+      this.showToast(`已复制《${title}》`, { tone: "success", duration: 1800 });
+    }
+    openWatchingShelfRecord(record) {
+      const item = watchingRecordToItem(record);
+      const selectedResult = {
+        item,
+        confidence: 1,
+        matchedBy: ["watching-shelf"]
+      };
+      this.watchingOverviewSection.hidden = true;
+      this.setResult(
+        {
+          status: "matched",
+          best: selectedResult,
+          results: [selectedResult],
+          titleCandidates: [],
+          context: {},
+          diagnostics: []
+        },
+        { ignoreCachedSelection: true }
+      );
+      this.candidateCollapsed = true;
+      this.resultListSection.hidden = true;
+      this.titleCandidateSection.hidden = true;
+      this.manualSearchSection.hidden = true;
+      this.batchSection.hidden = true;
+      this.recordSection.hidden = false;
+      this.syncWatchingBackButton();
+    }
+    showWatchingOverview(records, { loading = false } = {}) {
+      this.currentResult = null;
+      this.selectedResult = null;
+      this.autoRestoredDraft = false;
+      this.recognitionDraftPageUrl = null;
+      this.recognitionDraftCrossPage = false;
+      this.setSelectedCover(null);
+      this.resultBadge.textContent = loading ? "正在同步" : "正在追番";
+      this.resultBadge.dataset.tone = loading ? "none" : "watching";
+      this.resultTitle.textContent = "在追清单";
+      this.resultSubtitle.textContent = loading ? "正在读取仓库中的追番列表，也可直接识别当前页面。" : "点右侧可复制番剧名，点条目可更新进度，或识别当前页面。";
+      this.evidenceStrip.textContent = "";
+      this.siteLink.hidden = true;
+      this.bangumiLink.hidden = true;
+      this.mangaSourceNote.hidden = true;
+      this.resultListSection.hidden = true;
+      this.titleCandidateSection.hidden = true;
+      this.manualSearchSection.hidden = true;
+      this.batchSection.hidden = true;
+      this.recordSection.hidden = true;
+      this.diagnostics.hidden = true;
+      this.watchingOverviewSection.hidden = false;
+      this.watchingOverviewStatus.hidden = !loading;
+      this.watchingOverviewList.hidden = loading;
+      this.watchingRefreshButton.disabled = loading;
+      this.watchingRefreshIcon.classList.toggle("scout-spin", loading);
+      if (!loading) {
+        this.renderWatchingOverviewList(records);
+      } else {
+        this.watchingOverviewCount.textContent = "…";
+        this.watchingOverviewFooter.hidden = true;
+      }
+      if (this.rescanButtonTextNode) {
+        this.rescanButtonTextNode.textContent = "识别当前页";
+      }
+      this.syncWatchingBackButton();
+    }
+    async refreshWatchingOverview({ force = false, showFallbackIfEmpty = false } = {}) {
+      if (!this.githubRecords || typeof this.githubRecords.loadWatching !== "function") {
+        return [];
+      }
+      const config = this.githubRecords.getConfig?.();
+      if (!config?.repository) {
+        return [];
+      }
+      const requestId = ++this.watchingOverviewRequestId;
+      this.watchingOverviewLoading = true;
+      this.watchingRefreshButton.disabled = true;
+      this.watchingRefreshIcon.classList.toggle("scout-spin", true);
+      try {
+        const result = await this.githubRecords.loadWatching(config, { force });
+        const normalized = this.writeWatchingShelfCache(result?.records ?? []);
+        if (requestId !== this.watchingOverviewRequestId) {
+          return normalized;
+        }
+        this.syncWatchingBackButton();
+        if (!this.currentResult && !this.busy) {
+          if (normalized.length > 0) {
+            this.showWatchingOverview(normalized);
+          } else if (showFallbackIfEmpty) {
+            this.watchingOverviewSection.hidden = true;
+            if (!this.restoreCachedRecognition()) {
+              this.resetToIdleView();
+            }
+          }
+        }
+        return normalized;
+      } catch {
+        if (requestId !== this.watchingOverviewRequestId) {
+          return this.watchingOverviewRecords;
+        }
+        if (!this.currentResult && !this.busy && showFallbackIfEmpty) {
+          if (this.watchingOverviewRecords.length > 0) {
+            this.showWatchingOverview(this.watchingOverviewRecords);
+          } else {
+            this.watchingOverviewSection.hidden = true;
+            if (!this.restoreCachedRecognition()) {
+              this.resetToIdleView();
+            }
+          }
+        }
+        return this.watchingOverviewRecords;
+      } finally {
+        if (requestId === this.watchingOverviewRequestId) {
+          this.watchingOverviewLoading = false;
+          this.watchingRefreshButton.disabled = false;
+          this.watchingRefreshIcon.classList.toggle("scout-spin", false);
+        }
+      }
+    }
+    prepareInitialPanelView() {
+      const cached = this.readWatchingShelfCache();
+      const hasRepo = Boolean(this.watchingShelfRepoKey());
+      if (cached && cached.records.length > 0) {
+        this.watchingOverviewRecords = cached.records;
+        this.showWatchingOverview(cached.records);
+        if (!cached.fresh) {
+          void this.refreshWatchingOverview({ force: false, showFallbackIfEmpty: true });
+        }
+        return;
+      }
+      if (hasRepo && !cached) {
+        this.watchingOverviewRecords = [];
+        this.showWatchingOverview([], { loading: true });
+        void this.refreshWatchingOverview({ force: false, showFallbackIfEmpty: true });
+        return;
+      }
+      this.watchingOverviewRecords = [];
+      this.watchingOverviewSection.hidden = true;
+      if (!this.restoreCachedRecognition()) {
+        this.resetToIdleView();
+      }
+      if (hasRepo && cached && !cached.fresh) {
+        void this.refreshWatchingOverview({ force: false, showFallbackIfEmpty: false });
+      }
+    }
     setBusy(busy, message = "正在识别") {
       this.busy = busy;
       this.rescanButton.disabled = busy;
@@ -11392,8 +12090,11 @@ Source: Bilibili follow page in Tampermonkey`,
         this.rescanButtonTextNode.textContent = busy ? "正在识别" : this.currentResult ? "重新识别" : "识别当前页";
       }
       if (busy) {
+        this.watchingOverviewSection.hidden = true;
+        this.autoRestoredDraft = false;
         this.resultBadge.textContent = message;
         this.resultBadge.dataset.tone = "none";
+        this.syncWatchingBackButton();
       }
     }
     setResult(result, options = {}) {
@@ -11401,6 +12102,8 @@ Source: Bilibili follow page in Tampermonkey`,
         this.recognitionDraftPageUrl = null;
         this.recognitionDraftCrossPage = false;
       }
+      this.autoRestoredDraft = Boolean(options.autoRestored);
+      this.watchingOverviewSection.hidden = true;
       this.currentResult = result;
       const cachedDraft = Object.hasOwn(options, "cachedDraft") ? options.cachedDraft : options.ignoreCachedSelection ? null : this.recognitionCache?.get(location.href) ?? null;
       const cachedSelection = cachedDraft?.selectedResult?.item?.id ? cachedDraft.selectedResult : cachedDraft?.item?.id ? {
@@ -11445,6 +12148,7 @@ Source: Bilibili follow page in Tampermonkey`,
       if (this.rescanButtonTextNode) {
         this.rescanButtonTextNode.textContent = "重新识别";
       }
+      this.syncWatchingBackButton();
     }
     renderRecognitionResult(result) {
       this.resultListSection.hidden = false;
@@ -12461,6 +13165,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.draftSaveTimer = null;
       this.personalRecordStore?.remove(item.id);
       this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+      this.recognitionCache?.clearItem(item.id);
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       this.recordRating = null;
@@ -12500,6 +13205,7 @@ Source: Bilibili follow page in Tampermonkey`,
         return;
       }
       this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+      this.recognitionCache?.clearItem(item.id);
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       this.recordRemoteRecord = null;
@@ -12535,6 +13241,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.scheduleRecognitionDraftSave();
     }
     enterRecordFocusMode() {
+      this.autoRestoredDraft = false;
       if (this.candidateCollapsed || !this.recordItem?.id) {
         return;
       }
@@ -12636,7 +13343,8 @@ Source: Bilibili follow page in Tampermonkey`,
           matchingDraft ? this.recognitionDraftCrossPage ? "已载入最近未提交草稿" : "已恢复本机未同步草稿" : hasRecordContent(record) || this.recordRemoteSource === WATCH_MODES.WATCHING ? this.recordRemoteSource === WATCH_MODES.WATCHING ? "已载入缓存的在追记录" : "已载入本地草稿" : "尚未填写",
           matchingDraft ? "warning" : ""
         );
-        if (item?.id && !matchingDraft) {
+        const skipDraftCache = this.recordRemoteSource === WATCH_MODES.ARCHIVED || this.selectedResult?.matchedBy?.includes("watching-shelf") || Boolean(record?.syncedFromRemote) && !this.recordDirty;
+        if (item?.id && !matchingDraft && !skipDraftCache) {
           this.recognitionCache?.save(
             this.activeRecognitionDraftPageUrl(),
             {
@@ -12801,6 +13509,9 @@ Source: Bilibili follow page in Tampermonkey`,
       clearTimeout(this.draftSaveTimer);
       this.draftSaveTimer = null;
       this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+      if (this.recordItem?.id) {
+        this.recognitionCache?.clearItem(this.recordItem.id);
+      }
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       this.syncRecordRating();
@@ -12896,7 +13607,13 @@ Source: Bilibili follow page in Tampermonkey`,
           return;
         }
         if (!hasRecordContent(local) || recordTimestamp(remote.record) >= recordTimestamp(local)) {
+          const wasAutoRestored = this.autoRestoredDraft;
           this.applyRemoteRecord(remote.record, remoteSource);
+          if (wasAutoRestored && remoteSource === WATCH_MODES.ARCHIVED) {
+            this.resetToIdleView();
+            this.restoreCachedRecognition();
+            return;
+          }
           const updatedAt = formatRecordTime(remote.record?.updatedAt);
           this.setRecordStatus(
             remoteSource === WATCH_MODES.WATCHING ? updatedAt ? `已载入在追记录 · ${updatedAt}` : "已载入在追记录" : updatedAt ? `已从 GitHub 载入 · ${updatedAt}` : "已从 GitHub 载入",
@@ -13120,27 +13837,35 @@ ${toErrorMessage(error)}`,
         clearTimeout(this.draftSaveTimer);
         this.draftSaveTimer = null;
         this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+        if (saveRequest.item?.id) {
+          this.recognitionCache?.clearItem(saveRequest.item.id);
+        }
         this.recognitionDraftPageUrl = null;
         this.recognitionDraftCrossPage = false;
+        this.autoRestoredDraft = false;
         if (saveRequest.item?.id) {
-          if (isWatchingSave) {
-            this.personalRecordStore?.save(
-              saveRequest.item.id,
-              {
-                rating: remote.record?.rating ?? saveRequest.rating,
-                review: remote.record?.review ?? saveRequest.review,
-                mode: WATCH_MODES.WATCHING,
-                modeSource: "remote",
-                watchedEpisode: this.recordWatchedEpisode,
-                remoteSource: WATCH_MODES.WATCHING,
-                syncedFromRemote: true,
-                updatedAt: remote.record?.updatedAt
-              },
-              { preserveUpdatedAt: true }
-            );
-          } else {
-            this.personalRecordStore?.remove(saveRequest.item.id);
-          }
+          this.personalRecordStore?.save(
+            saveRequest.item.id,
+            {
+              rating: remote.record?.rating ?? saveRequest.rating,
+              review: remote.record?.review ?? saveRequest.review,
+              mode: isWatchingSave ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED,
+              modeSource: "remote",
+              watchedEpisode: isWatchingSave ? this.recordWatchedEpisode : null,
+              remoteSource: isWatchingSave ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED,
+              syncedFromRemote: true,
+              updatedAt: remote.record?.updatedAt
+            },
+            { preserveUpdatedAt: true }
+          );
+        }
+        if (isWatchingSave) {
+          this.upsertWatchingShelfRecord(remote.record);
+        } else {
+          this.removeWatchingShelfRecord(
+            remote.record?.id || saveRequest.item?.id,
+            saveRequest.item
+          );
         }
         const syncedAt = remote.record?.updatedAt || this.settingsStore.get().github.lastSyncedAt;
         const updatedSettings = this.settingsStore.update({
@@ -14042,15 +14767,14 @@ ${detail}${lastProgress ? `
       this.searchInput.focus();
     }
     restoreCachedRecognition() {
-      const currentPageDraft = this.recognitionCache?.get(location.href);
-      const latestOtherDraft = currentPageDraft ? null : this.recognitionCache?.getLatest({ excludePageUrl: location.href }) ?? null;
-      const draft = currentPageDraft ?? latestOtherDraft?.draft ?? null;
+      const candidate = this.findEligibleCachedDraft();
+      const draft = candidate?.draft ?? null;
       const item = draft?.selectedResult?.item ?? draft?.item;
       if (!draft || !item?.id) {
         return false;
       }
-      this.recognitionDraftPageUrl = currentPageDraft ? null : latestOtherDraft?.pageUrl ?? null;
-      this.recognitionDraftCrossPage = !currentPageDraft && Boolean(latestOtherDraft);
+      this.recognitionDraftPageUrl = candidate.pageUrl;
+      this.recognitionDraftCrossPage = candidate.crossPage;
       const cachedResult = draft.recognitionResult ?? {};
       const selectedResult = draft.selectedResult ?? {
         item,
@@ -14071,7 +14795,8 @@ ${detail}${lastProgress ? `
         },
         {
           cachedDraft: draft,
-          preserveDraftPageUrl: true
+          preserveDraftPageUrl: true,
+          autoRestored: true
         }
       );
       this.candidateCollapsed = true;
@@ -14182,7 +14907,7 @@ ${detail}${lastProgress ? `
       this.updatePagePresentation();
       this.closeSettings();
       if (!this.currentResult && options.recognize !== true) {
-        this.restoreCachedRecognition();
+        this.prepareInitialPanelView();
       }
       this.panel.hidden = false;
       this.launcher.hidden = true;

@@ -76,7 +76,9 @@ import {
   formatWatchedEpisodeProgress,
   hasNumericRating,
   inferWatchMode,
+  isDraftAlreadyArchived,
   normalizeWatchMode,
+  normalizeWatchingShelfRecords,
   parseWatchedEpisodeInput,
   resolveLatestWatchableEpisode,
   sanitizeWatchedEpisode,
@@ -85,6 +87,88 @@ import { toErrorMessage } from "../core/network.js";
 import { INDEX_STATES } from "../index/index-service.js";
 import { detectPageKind } from "../recognizers/page-context.js";
 import { SITE_MODES } from "../core/site-allowlist.js";
+
+const WATCHING_SHELF_CACHE_KEY = "bangumi-scout.watching-shelf.v1";
+const WATCHING_SHELF_CACHE_TTL_MS = 2 * 60 * 1000;
+
+function readStorageRaw(key, fallback = "") {
+  if (typeof GM_getValue === "function") {
+    return GM_getValue(key, fallback);
+  }
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorageRaw(key, value) {
+  if (typeof GM_setValue === "function") {
+    GM_setValue(key, value);
+    return;
+  }
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Shelf cache stays in memory when browser storage is blocked.
+  }
+}
+
+function watchingRecordToItem(record) {
+  const sites = {};
+  const ext = record?.externalIds ?? {};
+  if (ext.bangumi) {
+    sites.bangumi = String(ext.bangumi);
+  }
+  if (ext.bilibiliSeason) {
+    sites.bilibili = String(ext.bilibiliSeason);
+  }
+  if (ext.bilibiliMedia) {
+    sites.bilibiliMedia = String(ext.bilibiliMedia);
+  }
+  if (ext.anilist) {
+    sites.anilist = String(ext.anilist);
+  }
+  if (ext.mal) {
+    sites.mal = String(ext.mal);
+  }
+  const matchedTitle = String(record?.matchedTitle ?? record?.match?.matchedTitle ?? "").trim();
+  const displayTitle = String(record?.title ?? "").trim() || matchedTitle;
+  return {
+    id: String(record.id),
+    title: matchedTitle || displayTitle,
+    titleTranslate: displayTitle ? { "zh-Hans": [displayTitle] } : {},
+    coverUrl: normalizeCoverUrl(record?.coverUrl),
+    sites,
+    season: record?.season ?? null,
+    begin: record?.season?.begin ?? "",
+    end: record?.season?.end ?? "",
+    year: record?.season?.year ?? null,
+    type: "tv",
+  };
+}
+
+function watchingRecordMatchesItem(record, targetId, item = null) {
+  const cleanedTarget = String(targetId ?? "").trim();
+  if (cleanedTarget && String(record?.id ?? "") === cleanedTarget) {
+    return true;
+  }
+  const ext = record?.externalIds ?? {};
+  const sites = item?.sites ?? {};
+  if (ext.bangumi && sites.bangumi && String(ext.bangumi) === String(sites.bangumi)) {
+    return true;
+  }
+  if (ext.bilibiliSeason && sites.bilibili && String(ext.bilibiliSeason) === String(sites.bilibili)) {
+    return true;
+  }
+  if (ext.anilist && sites.anilist && String(ext.anilist) === String(sites.anilist)) {
+    return true;
+  }
+  if (ext.mal && sites.mal && String(ext.mal) === String(sites.mal)) {
+    return true;
+  }
+  return false;
+}
 
 const TYPE_LABELS = {
   tv: "TV",
@@ -328,6 +412,11 @@ export class ScoutPanel {
     this.recordItem = null;
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
+    this.autoRestoredDraft = false;
+    this.watchingOverviewRecords = [];
+    this.watchingOverviewLoading = false;
+    this.watchingOverviewRequestId = 0;
+    this.watchingCopyTimers = new WeakMap();
     this.recordRating = null;
     this.recordMode = WATCH_MODES.ARCHIVED;
     this.recordModeSource = "auto";
@@ -874,10 +963,19 @@ export class ScoutPanel {
       Search,
       () => this.showManualSearch(),
     );
+    this.watchingBackButton = button(
+      "在追列表",
+      Tv,
+      () => {
+        this.showWatchingOverview(this.watchingOverviewRecords);
+      },
+    );
+    this.watchingBackButton.hidden = true;
     this.resultActions = element("div", { className: "scout-actions" }, [
       this.rescanButton,
       this.aiButton,
       this.manualSearchButton,
+      this.watchingBackButton,
     ]);
 
     this.siteLink = element("a", {
@@ -1620,6 +1718,80 @@ export class ScoutPanel {
     );
     this.diagnostics.hidden = true;
 
+    this.watchingOverviewCount = element("span", {
+      className: "scout-watching-count",
+      text: "0",
+    });
+    this.watchingRefreshIcon = icon(RefreshCw);
+    this.watchingRefreshButton = element(
+      "button",
+      {
+        className: "scout-watching-refresh",
+        attrs: {
+          type: "button",
+          title: "刷新正在追列表",
+          "aria-label": "刷新正在追列表",
+        },
+        on: {
+          click: () => {
+            void this.refreshWatchingOverview({ force: true, showFallbackIfEmpty: true });
+          },
+        },
+      },
+      [this.watchingRefreshIcon],
+    );
+    this.watchingOverviewStatus = element("p", {
+      className: "scout-watching-overview-status",
+      text: "正在同步正在追列表…",
+      attrs: { hidden: "" },
+    });
+    this.watchingOverviewList = element("div", {
+      className: "scout-watching-list",
+      attrs: { role: "list", "aria-label": "正在追的番剧" },
+    });
+    this.watchingDraftFallbackButton = element(
+      "button",
+      {
+        className: "scout-watching-draft-link",
+        attrs: { type: "button" },
+        on: {
+          click: () => {
+            this.watchingOverviewSection.hidden = true;
+            if (!this.restoreCachedRecognition()) {
+              this.showWatchingOverview(this.watchingOverviewRecords);
+              this.showToast("暂无未提交的识别草稿");
+            }
+          },
+        },
+      },
+      ["查看上次未提交草稿"],
+    );
+    this.watchingOverviewFooter = element(
+      "div",
+      { className: "scout-watching-overview-footer", attrs: { hidden: "" } },
+      [this.watchingDraftFallbackButton],
+    );
+    this.watchingOverviewSection = element(
+      "section",
+      {
+        className: "scout-section scout-watching-overview",
+        attrs: { hidden: "" },
+      },
+      [
+        element("div", { className: "scout-watching-overview-head" }, [
+          element("h3", { className: "scout-section-title" }, [
+            icon(Tv),
+            "正在追番",
+            this.watchingOverviewCount,
+          ]),
+          this.watchingRefreshButton,
+        ]),
+        this.watchingOverviewStatus,
+        this.watchingOverviewList,
+        this.watchingOverviewFooter,
+      ],
+    );
+
     this.resultHead = element("div", { className: "scout-result-head" }, [
       this.coverFrame,
       element("div", { className: "scout-result-copy" }, [
@@ -1644,6 +1816,7 @@ export class ScoutPanel {
       },
     }, [
       this.resultHead,
+      this.watchingOverviewSection,
       this.manualSearchSection,
       this.batchSection,
       this.resultListSection,
@@ -2418,31 +2591,7 @@ export class ScoutPanel {
       },
       this.settingsStore.get().mangaPrompt,
     );
-    let copied = false;
-    if (navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(prompt);
-        copied = true;
-      } catch {
-        copied = false;
-      }
-    }
-    if (!copied) {
-      try {
-        const textarea = document.createElement("textarea");
-        textarea.value = prompt;
-        textarea.setAttribute("readonly", "");
-        textarea.style.position = "fixed";
-        textarea.style.top = "-9999px";
-        document.body.append(textarea);
-        textarea.focus();
-        textarea.select();
-        copied = document.execCommand("copy");
-        textarea.remove();
-      } catch {
-        copied = false;
-      }
-    }
+    const copied = await this.copyTextToClipboard(prompt);
     if (!copied) {
       this.showToast("复制失败，请检查剪贴板权限", { tone: "error" });
       return;
@@ -2728,6 +2877,535 @@ export class ScoutPanel {
     }
   }
 
+  async copyTextToClipboard(text) {
+    const value = String(text ?? "");
+    if (!value) {
+      return false;
+    }
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch {
+        // Fallback to hidden textarea copy below.
+      }
+    }
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = value;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.top = "-9999px";
+      document.body.append(textarea);
+      textarea.focus();
+      textarea.select();
+      const ok = document.execCommand("copy");
+      textarea.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  watchingShelfRepoKey() {
+    const config = this.githubRecords?.getConfig?.();
+    const repo = String(config?.repository ?? "").trim();
+    if (!repo) {
+      return "";
+    }
+    const branch = String(config?.branch ?? "main").trim() || "main";
+    return `${repo}@${branch}`;
+  }
+
+  readWatchingShelfCache() {
+    const repoKey = this.watchingShelfRepoKey();
+    if (!repoKey) {
+      return null;
+    }
+    const raw = readStorageRaw(WATCHING_SHELF_CACHE_KEY, "");
+    if (!raw) {
+      return null;
+    }
+    try {
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      const entry = parsed?.[repoKey];
+      if (!entry || !Array.isArray(entry.records)) {
+        return null;
+      }
+      const updatedAt = Number(entry.updatedAt) || 0;
+      return {
+        records: normalizeWatchingShelfRecords(entry.records),
+        updatedAt,
+        fresh: Date.now() - updatedAt < WATCHING_SHELF_CACHE_TTL_MS,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  writeWatchingShelfCache(records) {
+    const repoKey = this.watchingShelfRepoKey();
+    const normalized = normalizeWatchingShelfRecords(records);
+    this.watchingOverviewRecords = normalized;
+    if (!repoKey) {
+      return normalized;
+    }
+    let store = {};
+    try {
+      const raw = readStorageRaw(WATCHING_SHELF_CACHE_KEY, "");
+      const parsed = raw ? (typeof raw === "string" ? JSON.parse(raw) : raw) : {};
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        store = parsed;
+      }
+    } catch {
+      store = {};
+    }
+    writeStorageRaw(
+      WATCHING_SHELF_CACHE_KEY,
+      JSON.stringify({
+        ...store,
+        [repoKey]: {
+          records: normalized,
+          updatedAt: Date.now(),
+        },
+      }),
+    );
+    return normalized;
+  }
+
+  upsertWatchingShelfRecord(record) {
+    if (!record?.id) {
+      return;
+    }
+    const existing =
+      this.watchingOverviewRecords.length > 0
+        ? this.watchingOverviewRecords
+        : this.readWatchingShelfCache()?.records ?? [];
+    const filtered = existing.filter(
+      (entry) => String(entry.id) !== String(record.id),
+    );
+    const updated = this.writeWatchingShelfCache([record, ...filtered]);
+    this.syncWatchingBackButton();
+    if (this.watchingOverviewSection && !this.watchingOverviewSection.hidden) {
+      this.renderWatchingOverviewList(updated);
+    }
+  }
+
+  removeWatchingShelfRecord(targetId, item = null) {
+    const existing =
+      this.watchingOverviewRecords.length > 0
+        ? this.watchingOverviewRecords
+        : this.readWatchingShelfCache()?.records ?? [];
+    const next = existing.filter(
+      (entry) => !watchingRecordMatchesItem(entry, targetId, item),
+    );
+    if (next.length === existing.length) {
+      return;
+    }
+    const updated = this.writeWatchingShelfCache(next);
+    this.syncWatchingBackButton();
+    if (this.watchingOverviewSection && !this.watchingOverviewSection.hidden) {
+      if (updated.length > 0) {
+        this.renderWatchingOverviewList(updated);
+      } else {
+        this.watchingOverviewSection.hidden = true;
+        if (!this.restoreCachedRecognition()) {
+          this.resetToIdleView();
+        }
+      }
+    }
+  }
+
+  syncWatchingBackButton() {
+    if (!this.watchingBackButton) {
+      return;
+    }
+    this.watchingBackButton.hidden = !(
+      this.watchingOverviewRecords.length > 0 &&
+      Boolean(this.currentResult) &&
+      this.watchingOverviewSection?.hidden !== false
+    );
+  }
+
+  isArchivedDraft(draft) {
+    if (!draft) {
+      return false;
+    }
+    const itemId = String(draft?.selectedResult?.item?.id ?? draft?.item?.id ?? "").trim();
+    const stored = itemId ? this.personalRecordStore?.get?.(itemId) : null;
+    return isDraftAlreadyArchived(draft, stored);
+  }
+
+  findEligibleCachedDraft() {
+    const currentPageDraft = this.recognitionCache?.get(location.href);
+    if (currentPageDraft) {
+      if (this.isArchivedDraft(currentPageDraft)) {
+        this.recognitionCache?.clear(location.href);
+        const itemId = currentPageDraft?.selectedResult?.item?.id ?? currentPageDraft?.item?.id;
+        if (itemId) {
+          this.recognitionCache?.clearItem(itemId);
+        }
+      } else {
+        return { draft: currentPageDraft, pageUrl: null, crossPage: false };
+      }
+    }
+    const staleIds = [];
+    const latestOther =
+      this.recognitionCache?.getLatest({
+        excludePageUrl: location.href,
+        predicate: (entry) => {
+          if (this.isArchivedDraft(entry)) {
+            const id = entry?.selectedResult?.item?.id ?? entry?.item?.id;
+            if (id) {
+              staleIds.push(id);
+            }
+            return false;
+          }
+          return true;
+        },
+      }) ?? null;
+    for (const id of staleIds) {
+      this.recognitionCache?.clearItem(id);
+    }
+    if (!latestOther) {
+      return null;
+    }
+    return {
+      draft: latestOther.draft,
+      pageUrl: latestOther.pageUrl,
+      crossPage: true,
+    };
+  }
+
+  resetToIdleView() {
+    this.currentResult = null;
+    this.selectedResult = null;
+    this.recordItem = null;
+    this.recordRemoteRecord = null;
+    this.recordRemoteSource = null;
+    this.recordDirty = false;
+    this.recognitionDraftPageUrl = null;
+    this.recognitionDraftCrossPage = false;
+    this.autoRestoredDraft = false;
+    this.episodePickerOpen = false;
+    this.setSelectedCover(null);
+    this.resultBadge.textContent = "等待识别";
+    this.resultBadge.dataset.tone = "none";
+    this.resultTitle.textContent = "尚未识别";
+    this.resultSubtitle.textContent = "点击入口或“识别当前页”读取当前页面。";
+    this.evidenceStrip.textContent = "";
+    this.siteLink.hidden = true;
+    this.bangumiLink.hidden = true;
+    this.mangaSourceNote.hidden = true;
+    this.watchingOverviewSection.hidden = true;
+    this.resultListSection.hidden = true;
+    this.titleCandidateSection.hidden = true;
+    this.manualSearchSection.hidden = true;
+    this.batchSection.hidden = true;
+    this.recordSection.hidden = true;
+    this.diagnostics.hidden = true;
+    if (this.rescanButtonTextNode) {
+      this.rescanButtonTextNode.textContent = "识别当前页";
+    }
+    this.syncWatchingBackButton();
+  }
+
+  renderWatchingOverviewList(records) {
+    this.watchingOverviewCount.textContent = String(records.length);
+    const fragment = document.createDocumentFragment();
+    for (const record of records) {
+      const isPlanToWatch = record.watchedEpisode === 0;
+      const epText = formatWatchedEpisode(record.watchedEpisode);
+      const pill = element("span", {
+        className: `scout-watching-pill${
+          isPlanToWatch
+            ? " is-plan-to-watch"
+            : record.watchedEpisode === null
+              ? " is-empty"
+              : ""
+        }`,
+        text: epText,
+      });
+      const metaNodes = [pill];
+      if (record.season?.label) {
+        metaNodes.push(
+          element("span", {
+            className: "scout-watching-meta-text",
+            text: record.season.label,
+          }),
+        );
+      }
+      if (hasNumericRating(record)) {
+        metaNodes.push(
+          element("span", {
+            className: "scout-watching-rating",
+            text: `★ ${record.rating}`,
+          }),
+        );
+      }
+      const safeCover = normalizeCoverUrl(record.coverUrl);
+      const fallbackChar = [...record.title][0] || "番";
+      const thumb = element("div", { className: "scout-watching-thumb" });
+      if (safeCover) {
+        const img = element("img", {
+          attrs: {
+            src: safeCover,
+            alt: "",
+            loading: "lazy",
+            decoding: "async",
+            referrerpolicy: "no-referrer",
+          },
+          on: {
+            error: () => {
+              thumb.replaceChildren(
+                element("span", {
+                  className: "scout-watching-thumb-fallback",
+                  text: fallbackChar,
+                }),
+              );
+            },
+          },
+        });
+        thumb.append(img);
+      } else {
+        thumb.append(
+          element("span", {
+            className: "scout-watching-thumb-fallback",
+            text: fallbackChar,
+          }),
+        );
+      }
+
+      const mainButton = element(
+        "button",
+        {
+          className: "scout-watching-item-main",
+          attrs: {
+            type: "button",
+            title: `点击查看或更新《${record.title}》的追番进度`,
+          },
+          on: {
+            click: () => this.openWatchingShelfRecord(record),
+          },
+        },
+        [
+          thumb,
+          element("div", { className: "scout-watching-item-copy" }, [
+            element("span", {
+              className: "scout-watching-item-title",
+              text: record.title,
+            }),
+            element("div", { className: "scout-watching-item-meta" }, metaNodes),
+          ]),
+        ],
+      );
+
+      const copyButton = element(
+        "button",
+        {
+          className: "scout-watching-copy-btn",
+          attrs: {
+            type: "button",
+            title: `复制番剧名：${record.title}`,
+            "aria-label": `复制番剧名 ${record.title}`,
+          },
+          on: {
+            click: (event) => {
+              event.stopPropagation();
+              void this.copyWatchingTitle(record.title, copyButton);
+            },
+          },
+        },
+        [icon(Copy), element("span", { text: "复制" })],
+      );
+
+      fragment.append(
+        element(
+          "div",
+          {
+            className: `scout-watching-item${isPlanToWatch ? " is-plan-to-watch" : ""}`,
+            attrs: { role: "listitem" },
+          },
+          [mainButton, copyButton],
+        ),
+      );
+    }
+    this.watchingOverviewList.replaceChildren(fragment);
+    const hasPendingDraft = Boolean(this.findEligibleCachedDraft());
+    this.watchingOverviewFooter.hidden = !hasPendingDraft;
+  }
+
+  async copyWatchingTitle(title, triggerButton) {
+    const copied = await this.copyTextToClipboard(title);
+    if (!copied) {
+      this.showToast("复制失败，请检查剪贴板权限", { tone: "error" });
+      return;
+    }
+    if (triggerButton) {
+      triggerButton.classList.add("is-copied");
+      triggerButton.replaceChildren(icon(Check), element("span", { text: "已复制" }));
+      const priorTimer = this.watchingCopyTimers.get(triggerButton);
+      if (priorTimer) {
+        clearTimeout(priorTimer);
+      }
+      const timer = setTimeout(() => {
+        triggerButton.classList.remove("is-copied");
+        triggerButton.replaceChildren(icon(Copy), element("span", { text: "复制" }));
+      }, 1600);
+      this.watchingCopyTimers.set(triggerButton, timer);
+    }
+    this.showToast(`已复制《${title}》`, { tone: "success", duration: 1800 });
+  }
+
+  openWatchingShelfRecord(record) {
+    const item = watchingRecordToItem(record);
+    const selectedResult = {
+      item,
+      confidence: 1,
+      matchedBy: ["watching-shelf"],
+    };
+    this.watchingOverviewSection.hidden = true;
+    this.setResult(
+      {
+        status: "matched",
+        best: selectedResult,
+        results: [selectedResult],
+        titleCandidates: [],
+        context: {},
+        diagnostics: [],
+      },
+      { ignoreCachedSelection: true },
+    );
+    this.candidateCollapsed = true;
+    this.resultListSection.hidden = true;
+    this.titleCandidateSection.hidden = true;
+    this.manualSearchSection.hidden = true;
+    this.batchSection.hidden = true;
+    this.recordSection.hidden = false;
+    this.syncWatchingBackButton();
+  }
+
+  showWatchingOverview(records, { loading = false } = {}) {
+    this.currentResult = null;
+    this.selectedResult = null;
+    this.autoRestoredDraft = false;
+    this.recognitionDraftPageUrl = null;
+    this.recognitionDraftCrossPage = false;
+    this.setSelectedCover(null);
+    this.resultBadge.textContent = loading ? "正在同步" : "正在追番";
+    this.resultBadge.dataset.tone = loading ? "none" : "watching";
+    this.resultTitle.textContent = "在追清单";
+    this.resultSubtitle.textContent = loading
+      ? "正在读取仓库中的追番列表，也可直接识别当前页面。"
+      : "点右侧可复制番剧名，点条目可更新进度，或识别当前页面。";
+    this.evidenceStrip.textContent = "";
+    this.siteLink.hidden = true;
+    this.bangumiLink.hidden = true;
+    this.mangaSourceNote.hidden = true;
+    this.resultListSection.hidden = true;
+    this.titleCandidateSection.hidden = true;
+    this.manualSearchSection.hidden = true;
+    this.batchSection.hidden = true;
+    this.recordSection.hidden = true;
+    this.diagnostics.hidden = true;
+    this.watchingOverviewSection.hidden = false;
+    this.watchingOverviewStatus.hidden = !loading;
+    this.watchingOverviewList.hidden = loading;
+    this.watchingRefreshButton.disabled = loading;
+    this.watchingRefreshIcon.classList.toggle("scout-spin", loading);
+    if (!loading) {
+      this.renderWatchingOverviewList(records);
+    } else {
+      this.watchingOverviewCount.textContent = "…";
+      this.watchingOverviewFooter.hidden = true;
+    }
+    if (this.rescanButtonTextNode) {
+      this.rescanButtonTextNode.textContent = "识别当前页";
+    }
+    this.syncWatchingBackButton();
+  }
+
+  async refreshWatchingOverview({ force = false, showFallbackIfEmpty = false } = {}) {
+    if (!this.githubRecords || typeof this.githubRecords.loadWatching !== "function") {
+      return [];
+    }
+    const config = this.githubRecords.getConfig?.();
+    if (!config?.repository) {
+      return [];
+    }
+    const requestId = ++this.watchingOverviewRequestId;
+    this.watchingOverviewLoading = true;
+    this.watchingRefreshButton.disabled = true;
+    this.watchingRefreshIcon.classList.toggle("scout-spin", true);
+    try {
+      const result = await this.githubRecords.loadWatching(config, { force });
+      const normalized = this.writeWatchingShelfCache(result?.records ?? []);
+      if (requestId !== this.watchingOverviewRequestId) {
+        return normalized;
+      }
+      this.syncWatchingBackButton();
+      if (!this.currentResult && !this.busy) {
+        if (normalized.length > 0) {
+          this.showWatchingOverview(normalized);
+        } else if (showFallbackIfEmpty) {
+          this.watchingOverviewSection.hidden = true;
+          if (!this.restoreCachedRecognition()) {
+            this.resetToIdleView();
+          }
+        }
+      }
+      return normalized;
+    } catch {
+      if (requestId !== this.watchingOverviewRequestId) {
+        return this.watchingOverviewRecords;
+      }
+      if (!this.currentResult && !this.busy && showFallbackIfEmpty) {
+        if (this.watchingOverviewRecords.length > 0) {
+          this.showWatchingOverview(this.watchingOverviewRecords);
+        } else {
+          this.watchingOverviewSection.hidden = true;
+          if (!this.restoreCachedRecognition()) {
+            this.resetToIdleView();
+          }
+        }
+      }
+      return this.watchingOverviewRecords;
+    } finally {
+      if (requestId === this.watchingOverviewRequestId) {
+        this.watchingOverviewLoading = false;
+        this.watchingRefreshButton.disabled = false;
+        this.watchingRefreshIcon.classList.toggle("scout-spin", false);
+      }
+    }
+  }
+
+  prepareInitialPanelView() {
+    const cached = this.readWatchingShelfCache();
+    const hasRepo = Boolean(this.watchingShelfRepoKey());
+    if (cached && cached.records.length > 0) {
+      this.watchingOverviewRecords = cached.records;
+      this.showWatchingOverview(cached.records);
+      if (!cached.fresh) {
+        void this.refreshWatchingOverview({ force: false, showFallbackIfEmpty: true });
+      }
+      return;
+    }
+    if (hasRepo && !cached) {
+      this.watchingOverviewRecords = [];
+      this.showWatchingOverview([], { loading: true });
+      void this.refreshWatchingOverview({ force: false, showFallbackIfEmpty: true });
+      return;
+    }
+    this.watchingOverviewRecords = [];
+    this.watchingOverviewSection.hidden = true;
+    if (!this.restoreCachedRecognition()) {
+      this.resetToIdleView();
+    }
+    if (hasRepo && cached && !cached.fresh) {
+      void this.refreshWatchingOverview({ force: false, showFallbackIfEmpty: false });
+    }
+  }
+
   setBusy(busy, message = "正在识别") {
     this.busy = busy;
     this.rescanButton.disabled = busy;
@@ -2742,8 +3420,11 @@ export class ScoutPanel {
           : "识别当前页";
     }
     if (busy) {
+      this.watchingOverviewSection.hidden = true;
+      this.autoRestoredDraft = false;
       this.resultBadge.textContent = message;
       this.resultBadge.dataset.tone = "none";
+      this.syncWatchingBackButton();
     }
   }
 
@@ -2752,6 +3433,8 @@ export class ScoutPanel {
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
     }
+    this.autoRestoredDraft = Boolean(options.autoRestored);
+    this.watchingOverviewSection.hidden = true;
     this.currentResult = result;
     const cachedDraft = Object.hasOwn(options, "cachedDraft")
       ? options.cachedDraft
@@ -2813,6 +3496,7 @@ export class ScoutPanel {
     if (this.rescanButtonTextNode) {
       this.rescanButtonTextNode.textContent = "重新识别";
     }
+    this.syncWatchingBackButton();
   }
 
   renderRecognitionResult(result) {
@@ -4028,6 +4712,7 @@ export class ScoutPanel {
     this.draftSaveTimer = null;
     this.personalRecordStore?.remove(item.id);
     this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+    this.recognitionCache?.clearItem(item.id);
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
     this.recordRating = null;
@@ -4070,6 +4755,7 @@ export class ScoutPanel {
       return;
     }
     this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+    this.recognitionCache?.clearItem(item.id);
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
     this.recordRemoteRecord = null;
@@ -4107,6 +4793,7 @@ export class ScoutPanel {
   }
 
   enterRecordFocusMode() {
+    this.autoRestoredDraft = false;
     if (this.candidateCollapsed || !this.recordItem?.id) {
       return;
     }
@@ -4234,7 +4921,11 @@ export class ScoutPanel {
             : "尚未填写",
         matchingDraft ? "warning" : "",
       );
-      if (item?.id && !matchingDraft) {
+      const skipDraftCache =
+        this.recordRemoteSource === WATCH_MODES.ARCHIVED ||
+        this.selectedResult?.matchedBy?.includes("watching-shelf") ||
+        (Boolean(record?.syncedFromRemote) && !this.recordDirty);
+      if (item?.id && !matchingDraft && !skipDraftCache) {
         this.recognitionCache?.save(
           this.activeRecognitionDraftPageUrl(),
           {
@@ -4455,6 +5146,9 @@ export class ScoutPanel {
     clearTimeout(this.draftSaveTimer);
     this.draftSaveTimer = null;
     this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+    if (this.recordItem?.id) {
+      this.recognitionCache?.clearItem(this.recordItem.id);
+    }
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
     this.syncRecordRating();
@@ -4578,7 +5272,13 @@ export class ScoutPanel {
         !hasRecordContent(local) ||
         recordTimestamp(remote.record) >= recordTimestamp(local)
       ) {
+        const wasAutoRestored = this.autoRestoredDraft;
         this.applyRemoteRecord(remote.record, remoteSource);
+        if (wasAutoRestored && remoteSource === WATCH_MODES.ARCHIVED) {
+          this.resetToIdleView();
+          this.restoreCachedRecognition();
+          return;
+        }
         const updatedAt = formatRecordTime(remote.record?.updatedAt);
         this.setRecordStatus(
           remoteSource === WATCH_MODES.WATCHING
@@ -4847,27 +5547,35 @@ export class ScoutPanel {
       clearTimeout(this.draftSaveTimer);
       this.draftSaveTimer = null;
       this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+      if (saveRequest.item?.id) {
+        this.recognitionCache?.clearItem(saveRequest.item.id);
+      }
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
+      this.autoRestoredDraft = false;
       if (saveRequest.item?.id) {
-        if (isWatchingSave) {
-          this.personalRecordStore?.save(
-            saveRequest.item.id,
-            {
-              rating: remote.record?.rating ?? saveRequest.rating,
-              review: remote.record?.review ?? saveRequest.review,
-              mode: WATCH_MODES.WATCHING,
-              modeSource: "remote",
-              watchedEpisode: this.recordWatchedEpisode,
-              remoteSource: WATCH_MODES.WATCHING,
-              syncedFromRemote: true,
-              updatedAt: remote.record?.updatedAt,
-            },
-            { preserveUpdatedAt: true },
-          );
-        } else {
-          this.personalRecordStore?.remove(saveRequest.item.id);
-        }
+        this.personalRecordStore?.save(
+          saveRequest.item.id,
+          {
+            rating: remote.record?.rating ?? saveRequest.rating,
+            review: remote.record?.review ?? saveRequest.review,
+            mode: isWatchingSave ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED,
+            modeSource: "remote",
+            watchedEpisode: isWatchingSave ? this.recordWatchedEpisode : null,
+            remoteSource: isWatchingSave ? WATCH_MODES.WATCHING : WATCH_MODES.ARCHIVED,
+            syncedFromRemote: true,
+            updatedAt: remote.record?.updatedAt,
+          },
+          { preserveUpdatedAt: true },
+        );
+      }
+      if (isWatchingSave) {
+        this.upsertWatchingShelfRecord(remote.record);
+      } else {
+        this.removeWatchingShelfRecord(
+          remote.record?.id || saveRequest.item?.id,
+          saveRequest.item,
+        );
       }
       const syncedAt =
         remote.record?.updatedAt || this.settingsStore.get().github.lastSyncedAt;
@@ -5941,21 +6649,14 @@ export class ScoutPanel {
   }
 
   restoreCachedRecognition() {
-    const currentPageDraft = this.recognitionCache?.get(location.href);
-    const latestOtherDraft = currentPageDraft
-      ? null
-      : this.recognitionCache?.getLatest({ excludePageUrl: location.href }) ??
-        null;
-    const draft = currentPageDraft ?? latestOtherDraft?.draft ?? null;
+    const candidate = this.findEligibleCachedDraft();
+    const draft = candidate?.draft ?? null;
     const item = draft?.selectedResult?.item ?? draft?.item;
     if (!draft || !item?.id) {
       return false;
     }
-    this.recognitionDraftPageUrl = currentPageDraft
-      ? null
-      : latestOtherDraft?.pageUrl ?? null;
-    this.recognitionDraftCrossPage =
-      !currentPageDraft && Boolean(latestOtherDraft);
+    this.recognitionDraftPageUrl = candidate.pageUrl;
+    this.recognitionDraftCrossPage = candidate.crossPage;
     const cachedResult = draft.recognitionResult ?? {};
     const selectedResult = draft.selectedResult ?? {
       item,
@@ -5983,6 +6684,7 @@ export class ScoutPanel {
       {
         cachedDraft: draft,
         preserveDraftPageUrl: true,
+        autoRestored: true,
       },
     );
     this.candidateCollapsed = true;
@@ -6103,7 +6805,7 @@ export class ScoutPanel {
     this.updatePagePresentation();
     this.closeSettings();
     if (!this.currentResult && options.recognize !== true) {
-      this.restoreCachedRecognition();
+      this.prepareInitialPanelView();
     }
     this.panel.hidden = false;
     this.launcher.hidden = true;

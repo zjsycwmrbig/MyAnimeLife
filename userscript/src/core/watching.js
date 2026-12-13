@@ -330,3 +330,83 @@ export function inferWatchMode(item, options = {}) {
     reason: "缺少开播日期，默认归档",
   };
 }
+
+
+export function isDraftAlreadyArchived(draft, storedRecord = null) {
+  if (!draft || typeof draft !== "object") {
+    return false;
+  }
+  if (normalizeWatchMode(draft.remoteSource, null) === WATCH_MODES.ARCHIVED) {
+    return true;
+  }
+  if (
+    storedRecord &&
+    typeof storedRecord === "object" &&
+    storedRecord.syncedFromRemote === true &&
+    normalizeWatchMode(storedRecord.remoteSource, null) === WATCH_MODES.ARCHIVED
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function normalizeWatchingShelfRecords(records) {
+  if (!Array.isArray(records)) {
+    return [];
+  }
+  const seen = new Set();
+  const normalized = [];
+  for (const record of records) {
+    if (!isActiveRecord(record)) {
+      continue;
+    }
+    const id = cleanString(record.id);
+    const matchedTitle = cleanString(record?.match?.matchedTitle);
+    const title = cleanString(record.title) || matchedTitle;
+    if (!id || !title || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const ext = record.externalIds && typeof record.externalIds === "object"
+      ? record.externalIds
+      : {};
+    const externalIds = {};
+    for (const key of ["bangumi", "bilibiliSeason", "bilibiliMedia", "anilist", "mal"]) {
+      const value = cleanString(ext[key]);
+      if (value) {
+        externalIds[key] = value;
+      }
+    }
+    const rating = hasNumericRating(record)
+      ? Math.round(Number(record.rating) * 10) / 10
+      : null;
+    const season =
+      record.season && typeof record.season === "object"
+        ? {
+            ...(cleanString(record.season.key) ? { key: cleanString(record.season.key) } : {}),
+            ...(cleanString(record.season.label) ? { label: cleanString(record.season.label) } : {}),
+            ...(cleanString(record.season.begin) ? { begin: cleanString(record.season.begin) } : {}),
+            ...(cleanString(record.season.end) ? { end: cleanString(record.season.end) } : {}),
+            ...(Number.isInteger(Number(record.season.year))
+              ? { year: Number(record.season.year) }
+              : {}),
+          }
+        : null;
+    normalized.push({
+      id,
+      title,
+      matchedTitle: matchedTitle || null,
+      watchedEpisode: sanitizeWatchedEpisode(record.watchedEpisode, null),
+      rating,
+      coverUrl: cleanString(record.coverUrl) || null,
+      externalIds,
+      season: season && Object.keys(season).length ? season : null,
+      updatedAt: cleanString(record.updatedAt || record.createdAt),
+    });
+  }
+  normalized.sort(
+    (left, right) =>
+      (parseDateMs(right.updatedAt) ?? 0) - (parseDateMs(left.updatedAt) ?? 0),
+  );
+  return normalized;
+}

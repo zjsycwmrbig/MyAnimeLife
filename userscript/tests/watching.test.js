@@ -12,7 +12,9 @@ import {
   hasNumericRating,
   inferWatchMode,
   isActiveRecord,
+  isDraftAlreadyArchived,
   normalizeWatchMode,
+  normalizeWatchingShelfRecords,
   parseWatchedEpisodeInput,
   resolveLatestWatchableEpisode,
   sanitizeWatchedEpisode,
@@ -186,4 +188,58 @@ test("resolves latest watchable episode state for catch-up button", () => {
     resolveLatestWatchableEpisode({ airedEpisodes: null, totalEpisodes: 12 }),
     { episode: null, status: "unknown" },
   );
+});
+
+test("detects already-archived drafts and normalizes watching shelf records", () => {
+  assert.equal(isDraftAlreadyArchived({ remoteSource: "archived" }), true);
+  assert.equal(
+    isDraftAlreadyArchived(
+      { remoteSource: null },
+      { remoteSource: "archived", syncedFromRemote: true },
+    ),
+    true,
+  );
+  assert.equal(
+    isDraftAlreadyArchived(
+      { remoteSource: null },
+      { remoteSource: "archived", syncedFromRemote: false },
+    ),
+    false,
+  );
+  assert.equal(isDraftAlreadyArchived({ remoteSource: "watching" }), false);
+
+  const list = normalizeWatchingShelfRecords([
+    {
+      id: "bangumi:1",
+      title: "旧更新",
+      watchedEpisode: 3,
+      updatedAt: "2026-12-01T10:00:00Z",
+      externalIds: { bangumi: "1" },
+    },
+    {
+      id: "bangumi:2",
+      title: "新更新",
+      watchedEpisode: 0,
+      rating: 8.5,
+      updatedAt: "2026-12-12T10:00:00Z",
+      externalIds: { bangumi: "2" },
+    },
+    {
+      id: "bangumi:3",
+      title: "已删除",
+      deletedAt: "2026-12-13T00:00:00Z",
+      updatedAt: "2026-12-13T00:00:00Z",
+    },
+    {
+      id: "bangumi:2",
+      title: "重复条目",
+      updatedAt: "2026-12-11T10:00:00Z",
+    },
+  ]);
+  assert.deepEqual(
+    list.map((entry) => entry.id),
+    ["bangumi:2", "bangumi:1"],
+  );
+  assert.equal(list[0].watchedEpisode, 0);
+  assert.equal(list[0].rating, 8.5);
 });
