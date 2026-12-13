@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createGithubRecordsService } from "../src/core/github-records.js";
 import {
   EPISODE_PAGE_SIZE,
   MAX_WATCHED_EPISODE,
@@ -13,8 +14,10 @@ import {
   inferWatchMode,
   isActiveRecord,
   isDraftAlreadyArchived,
+  matchesRemoteRecordContent,
   normalizeWatchMode,
   normalizeWatchingShelfRecords,
+  resolveWatchingRepoConfig,
   parseWatchedEpisodeInput,
   resolveLatestWatchableEpisode,
   sanitizeWatchedEpisode,
@@ -242,4 +245,74 @@ test("detects already-archived drafts and normalizes watching shelf records", ()
   );
   assert.equal(list[0].watchedEpisode, 0);
   assert.equal(list[0].rating, 8.5);
+});
+
+test("resolveWatchingRepoConfig reads GitHubRecordsService.getConfig() shape", () => {
+  const makeService = (github) =>
+    createGithubRecordsService({
+      settingsStore: { get: () => ({ github }) },
+    });
+
+  const enabled = makeService({
+    enabled: true,
+    repositoryUrl: "https://github.com/zjsycwmrbig/MyAnimeLife.git",
+    branch: "main",
+    token: "secret",
+  });
+  const resolved = resolveWatchingRepoConfig(enabled.getConfig());
+  assert.ok(resolved);
+  assert.equal(resolved.repoKey, "zjsycwmrbig/MyAnimeLife@main");
+  assert.equal(
+    resolved.config.urls.contentsUrl,
+    "https://api.github.com/repos/zjsycwmrbig/MyAnimeLife/contents",
+  );
+
+  const disabled = makeService({
+    enabled: false,
+    repositoryUrl: "https://github.com/zjsycwmrbig/MyAnimeLife",
+    branch: "main",
+  });
+  assert.equal(resolveWatchingRepoConfig(disabled.getConfig()), null);
+
+  const empty = makeService({
+    enabled: true,
+    repositoryUrl: "",
+    branch: "main",
+  });
+  assert.equal(resolveWatchingRepoConfig(empty.getConfig()), null);
+});
+
+test("matchesRemoteRecordContent detects unchanged archived and watching payloads", () => {
+  assert.equal(
+    matchesRemoteRecordContent(
+      { rating: 9, review: "  好看  ", updatedAt: "2026-12-13T04:40:00Z" },
+      { rating: "9.0", review: "好看", updatedAt: "2026-12-01T00:00:00Z" },
+      WATCH_MODES.ARCHIVED,
+    ),
+    true,
+  );
+  assert.equal(
+    matchesRemoteRecordContent(
+      { rating: 8.5, review: "改了一句" },
+      { rating: 9, review: "好看" },
+      WATCH_MODES.ARCHIVED,
+    ),
+    false,
+  );
+  assert.equal(
+    matchesRemoteRecordContent(
+      { rating: 8, review: "", watchedEpisode: 6 },
+      { rating: 8, review: "", watchedEpisode: 6 },
+      WATCH_MODES.WATCHING,
+    ),
+    true,
+  );
+  assert.equal(
+    matchesRemoteRecordContent(
+      { rating: 8, review: "", watchedEpisode: 7 },
+      { rating: 8, review: "", watchedEpisode: 6 },
+      WATCH_MODES.WATCHING,
+    ),
+    false,
+  );
 });

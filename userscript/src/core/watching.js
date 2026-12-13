@@ -410,3 +410,52 @@ export function normalizeWatchingShelfRecords(records) {
   );
   return normalized;
 }
+
+export function resolveWatchingRepoConfig(config) {
+  if (!config || typeof config !== "object" || !config.enabled) {
+    return null;
+  }
+  const fullName = cleanString(config.urls?.fullName);
+  const contentsUrl = cleanString(config.urls?.contentsUrl);
+  if (!fullName || !contentsUrl) {
+    return null;
+  }
+  const branch = cleanString(config.branch) || "main";
+  return {
+    config,
+    repoKey: `${fullName}@${branch}`,
+  };
+}
+
+function normalizeComparableRating(value) {
+  if (value === null || value === undefined || String(value).trim() === "") {
+    return null;
+  }
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric >= 0 && numeric <= 10
+    ? Math.round(numeric * 10) / 10
+    : null;
+}
+
+export function matchesRemoteRecordContent(
+  localRecord,
+  remoteRecord,
+  remoteSource = WATCH_MODES.ARCHIVED,
+) {
+  if (!localRecord || !remoteRecord) {
+    return false;
+  }
+  const sameRating =
+    normalizeComparableRating(localRecord.rating) ===
+    normalizeComparableRating(remoteRecord.rating);
+  const sameReview =
+    String(localRecord.review ?? "").trim() ===
+    String(remoteRecord.review ?? "").trim();
+  if (normalizeWatchMode(remoteSource, WATCH_MODES.ARCHIVED) === WATCH_MODES.ARCHIVED) {
+    return sameRating && sameReview;
+  }
+  const sameEpisode =
+    sanitizeWatchedEpisode(localRecord.watchedEpisode, null) ===
+    sanitizeWatchedEpisode(remoteRecord.watchedEpisode, null);
+  return sameRating && sameReview && sameEpisode;
+}

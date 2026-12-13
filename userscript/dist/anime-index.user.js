@@ -2,7 +2,7 @@
 // @name         Bangumi Scout - 番剧识别助手
 // @name:zh-CN   Bangumi Scout - 番剧识别助手
 // @namespace    local.anime-index-userscript
-// @version      0.6.2
+// @version      0.6.3
 // @description  使用本地番剧索引、正则候选、模糊搜索与 DeepSeek 辅助识别当前番剧
 // @author       local
 // @match        *://*/*
@@ -1562,6 +1562,40 @@ query ($id: Int, $idMal: Int) {
     );
     return normalized;
   }
+  function resolveWatchingRepoConfig(config) {
+    if (!config || typeof config !== "object" || !config.enabled) {
+      return null;
+    }
+    const fullName = cleanString(config.urls?.fullName);
+    const contentsUrl = cleanString(config.urls?.contentsUrl);
+    if (!fullName || !contentsUrl) {
+      return null;
+    }
+    const branch = cleanString(config.branch) || "main";
+    return {
+      config,
+      repoKey: `${fullName}@${branch}`
+    };
+  }
+  function normalizeComparableRating(value) {
+    if (value === null || value === void 0 || String(value).trim() === "") {
+      return null;
+    }
+    const numeric = Number(value);
+    return Number.isFinite(numeric) && numeric >= 0 && numeric <= 10 ? Math.round(numeric * 10) / 10 : null;
+  }
+  function matchesRemoteRecordContent(localRecord, remoteRecord, remoteSource = WATCH_MODES.ARCHIVED) {
+    if (!localRecord || !remoteRecord) {
+      return false;
+    }
+    const sameRating = normalizeComparableRating(localRecord.rating) === normalizeComparableRating(remoteRecord.rating);
+    const sameReview = String(localRecord.review ?? "").trim() === String(remoteRecord.review ?? "").trim();
+    if (normalizeWatchMode(remoteSource, WATCH_MODES.ARCHIVED) === WATCH_MODES.ARCHIVED) {
+      return sameRating && sameReview;
+    }
+    const sameEpisode = sanitizeWatchedEpisode(localRecord.watchedEpisode, null) === sanitizeWatchedEpisode(remoteRecord.watchedEpisode, null);
+    return sameRating && sameReview && sameEpisode;
+  }
 
   // src/core/personal-records.js
   var RECORDS_KEY = "bangumi-scout.personal-records.v1";
@@ -2045,7 +2079,7 @@ query ($id: Int, $idMal: Int) {
   }
 
   // src/recognizers/bangumi.js
-  var BANGUMI_USER_AGENT = "anime-index-userscript/0.6.2";
+  var BANGUMI_USER_AGENT = "anime-index-userscript/0.6.3";
   var BANGUMI_REQUEST_TIMEOUT_MS = 12e3;
   var EPISODE_PAGE_LIMIT = 100;
   var MAX_EPISODE_PAGES = 20;
@@ -11424,6 +11458,16 @@ Source: Bilibili follow page in Tampermonkey`,
       if (this.currentResult?.context?.pageKind === "bilibili-follow" && this.batchSection) {
         this.renderBatchCards();
       }
+      const githubChanged = Boolean(previous?.github?.enabled) !== Boolean(settings?.github?.enabled) || String(previous?.github?.repositoryUrl ?? "").trim() !== String(settings?.github?.repositoryUrl ?? "").trim() || String(previous?.github?.branch ?? "").trim() !== String(settings?.github?.branch ?? "").trim() || String(previous?.github?.token ?? "").trim() !== String(settings?.github?.token ?? "").trim();
+      if (githubChanged) {
+        this.watchingOverviewRecords = [];
+        this.watchingOverviewRequestId += 1;
+        if (this.watchingOverviewSection && !this.watchingOverviewSection.hidden && !this.currentResult) {
+          this.prepareInitialPanelView();
+        } else {
+          this.syncWatchingBackButton();
+        }
+      }
       if (options.reloadGithub !== false && this.recordItem?.id && this.githubRecordConfig(settings)) {
         this.loadRemoteRecordForCurrentItem();
       }
@@ -11618,14 +11662,15 @@ Source: Bilibili follow page in Tampermonkey`,
         return false;
       }
     }
-    watchingShelfRepoKey() {
-      const config = this.githubRecords?.getConfig?.();
-      const repo = String(config?.repository ?? "").trim();
-      if (!repo) {
-        return "";
+    getWatchingRepoContext() {
+      try {
+        return resolveWatchingRepoConfig(this.githubRecords?.getConfig?.());
+      } catch {
+        return null;
       }
-      const branch = String(config?.branch ?? "main").trim() || "main";
-      return `${repo}@${branch}`;
+    }
+    watchingShelfRepoKey() {
+      return this.getWatchingRepoContext()?.repoKey ?? "";
     }
     readWatchingShelfCache() {
       const repoKey = this.watchingShelfRepoKey();
@@ -11965,8 +12010,15 @@ Source: Bilibili follow page in Tampermonkey`,
       this.syncWatchingBackButton();
     }
     showWatchingOverview(records, { loading = false } = {}) {
+      if (this.recordDirty && this.recordItem?.id) {
+        this.persistRecognitionDraft({ silent: true });
+      }
       this.currentResult = null;
       this.selectedResult = null;
+      this.recordItem = null;
+      this.recordRemoteRecord = null;
+      this.recordRemoteSource = null;
+      this.recordDirty = false;
       this.autoRestoredDraft = false;
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
@@ -12005,8 +12057,8 @@ Source: Bilibili follow page in Tampermonkey`,
       if (!this.githubRecords || typeof this.githubRecords.loadWatching !== "function") {
         return [];
       }
-      const config = this.githubRecords.getConfig?.();
-      if (!config?.repository) {
+      const repoContext = this.getWatchingRepoContext();
+      if (!repoContext) {
         return [];
       }
       const requestId = ++this.watchingOverviewRequestId;
@@ -12014,16 +12066,17 @@ Source: Bilibili follow page in Tampermonkey`,
       this.watchingRefreshButton.disabled = true;
       this.watchingRefreshIcon.classList.toggle("scout-spin", true);
       try {
-        const result = await this.githubRecords.loadWatching(config, { force });
+        const result = await this.githubRecords.loadWatching(repoContext.config, { force });
         const normalized = this.writeWatchingShelfCache(result?.records ?? []);
         if (requestId !== this.watchingOverviewRequestId) {
           return normalized;
         }
         this.syncWatchingBackButton();
-        if (!this.currentResult && !this.busy) {
+        const canReplaceCurrentView = !this.currentResult || this.autoRestoredDraft && !this.recordDirty;
+        if (canReplaceCurrentView && !this.busy) {
           if (normalized.length > 0) {
             this.showWatchingOverview(normalized);
-          } else if (showFallbackIfEmpty) {
+          } else if (showFallbackIfEmpty && !this.currentResult) {
             this.watchingOverviewSection.hidden = true;
             if (!this.restoreCachedRecognition()) {
               this.resetToIdleView();
@@ -12031,9 +12084,14 @@ Source: Bilibili follow page in Tampermonkey`,
           }
         }
         return normalized;
-      } catch {
+      } catch (error) {
         if (requestId !== this.watchingOverviewRequestId) {
           return this.watchingOverviewRecords;
+        }
+        if (force) {
+          this.showToast(`刷新在追列表失败：${toErrorMessage(error)}`, {
+            tone: "error"
+          });
         }
         if (!this.currentResult && !this.busy && showFallbackIfEmpty) {
           if (this.watchingOverviewRecords.length > 0) {
@@ -12137,9 +12195,6 @@ Source: Bilibili follow page in Tampermonkey`,
       this.batchProgressRenderTimer = null;
       this.batchScanRequestId += 1;
       this.renderRecognitionResult(result);
-      if (this.recordItem?.id) {
-        this.persistRecognitionDraft({ silent: true });
-      }
       if (cachedSelection) {
         this.showToast(
           this.recognitionDraftCrossPage ? "已载入最近未提交草稿" : "已恢复本机尚未同步的识别草稿"
@@ -13512,6 +13567,9 @@ Source: Bilibili follow page in Tampermonkey`,
       if (this.recordItem?.id) {
         this.recognitionCache?.clearItem(this.recordItem.id);
       }
+      if (record?.id && record.id !== this.recordItem?.id) {
+        this.recognitionCache?.clearItem(record.id);
+      }
       this.recognitionDraftPageUrl = null;
       this.recognitionDraftCrossPage = false;
       this.syncRecordRating();
@@ -13606,12 +13664,22 @@ Source: Bilibili follow page in Tampermonkey`,
           );
           return;
         }
-        if (!hasRecordContent(local) || recordTimestamp(remote.record) >= recordTimestamp(local)) {
+        const remoteMatchesLocal = matchesRemoteRecordContent(
+          local,
+          remote.record,
+          remoteSource
+        );
+        if (!hasRecordContent(local) || remoteMatchesLocal || recordTimestamp(remote.record) >= recordTimestamp(local)) {
           const wasAutoRestored = this.autoRestoredDraft;
           this.applyRemoteRecord(remote.record, remoteSource);
           if (wasAutoRestored && remoteSource === WATCH_MODES.ARCHIVED) {
             this.resetToIdleView();
-            this.restoreCachedRecognition();
+            if (this.watchingOverviewRecords.length > 0) {
+              this.showWatchingOverview(this.watchingOverviewRecords);
+            } else {
+              this.restoreCachedRecognition();
+            }
+            this.showToast("该番剧已在档案库中，已清理旧草稿");
             return;
           }
           const updatedAt = formatRecordTime(remote.record?.updatedAt);
@@ -14906,7 +14974,7 @@ ${detail}${lastProgress ? `
     open(options = {}) {
       this.updatePagePresentation();
       this.closeSettings();
-      if (!this.currentResult && options.recognize !== true) {
+      if (options.recognize !== true && (!this.currentResult || this.autoRestoredDraft && !this.recordDirty && !this.busy)) {
         this.prepareInitialPanelView();
       }
       this.panel.hidden = false;

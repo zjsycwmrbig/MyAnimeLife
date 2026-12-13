@@ -77,8 +77,10 @@ import {
   hasNumericRating,
   inferWatchMode,
   isDraftAlreadyArchived,
+  matchesRemoteRecordContent,
   normalizeWatchMode,
   normalizeWatchingShelfRecords,
+  resolveWatchingRepoConfig,
   parseWatchedEpisodeInput,
   resolveLatestWatchableEpisode,
   sanitizeWatchedEpisode,
@@ -2674,6 +2676,23 @@ export class ScoutPanel {
     ) {
       this.renderBatchCards();
     }
+    const githubChanged =
+      Boolean(previous?.github?.enabled) !== Boolean(settings?.github?.enabled) ||
+      String(previous?.github?.repositoryUrl ?? "").trim() !==
+        String(settings?.github?.repositoryUrl ?? "").trim() ||
+      String(previous?.github?.branch ?? "").trim() !==
+        String(settings?.github?.branch ?? "").trim() ||
+      String(previous?.github?.token ?? "").trim() !==
+        String(settings?.github?.token ?? "").trim();
+    if (githubChanged) {
+      this.watchingOverviewRecords = [];
+      this.watchingOverviewRequestId += 1;
+      if (this.watchingOverviewSection && !this.watchingOverviewSection.hidden && !this.currentResult) {
+        this.prepareInitialPanelView();
+      } else {
+        this.syncWatchingBackButton();
+      }
+    }
     if (
       options.reloadGithub !== false &&
       this.recordItem?.id &&
@@ -2907,14 +2926,16 @@ export class ScoutPanel {
     }
   }
 
-  watchingShelfRepoKey() {
-    const config = this.githubRecords?.getConfig?.();
-    const repo = String(config?.repository ?? "").trim();
-    if (!repo) {
-      return "";
+  getWatchingRepoContext() {
+    try {
+      return resolveWatchingRepoConfig(this.githubRecords?.getConfig?.());
+    } catch {
+      return null;
     }
-    const branch = String(config?.branch ?? "main").trim() || "main";
-    return `${repo}@${branch}`;
+  }
+
+  watchingShelfRepoKey() {
+    return this.getWatchingRepoContext()?.repoKey ?? "";
   }
 
   readWatchingShelfCache() {
@@ -3286,8 +3307,15 @@ export class ScoutPanel {
   }
 
   showWatchingOverview(records, { loading = false } = {}) {
+    if (this.recordDirty && this.recordItem?.id) {
+      this.persistRecognitionDraft({ silent: true });
+    }
     this.currentResult = null;
     this.selectedResult = null;
+    this.recordItem = null;
+    this.recordRemoteRecord = null;
+    this.recordRemoteSource = null;
+    this.recordDirty = false;
     this.autoRestoredDraft = false;
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
@@ -3329,8 +3357,8 @@ export class ScoutPanel {
     if (!this.githubRecords || typeof this.githubRecords.loadWatching !== "function") {
       return [];
     }
-    const config = this.githubRecords.getConfig?.();
-    if (!config?.repository) {
+    const repoContext = this.getWatchingRepoContext();
+    if (!repoContext) {
       return [];
     }
     const requestId = ++this.watchingOverviewRequestId;
@@ -3338,16 +3366,18 @@ export class ScoutPanel {
     this.watchingRefreshButton.disabled = true;
     this.watchingRefreshIcon.classList.toggle("scout-spin", true);
     try {
-      const result = await this.githubRecords.loadWatching(config, { force });
+      const result = await this.githubRecords.loadWatching(repoContext.config, { force });
       const normalized = this.writeWatchingShelfCache(result?.records ?? []);
       if (requestId !== this.watchingOverviewRequestId) {
         return normalized;
       }
       this.syncWatchingBackButton();
-      if (!this.currentResult && !this.busy) {
+      const canReplaceCurrentView =
+        !this.currentResult || (this.autoRestoredDraft && !this.recordDirty);
+      if (canReplaceCurrentView && !this.busy) {
         if (normalized.length > 0) {
           this.showWatchingOverview(normalized);
-        } else if (showFallbackIfEmpty) {
+        } else if (showFallbackIfEmpty && !this.currentResult) {
           this.watchingOverviewSection.hidden = true;
           if (!this.restoreCachedRecognition()) {
             this.resetToIdleView();
@@ -3355,9 +3385,14 @@ export class ScoutPanel {
         }
       }
       return normalized;
-    } catch {
+    } catch (error) {
       if (requestId !== this.watchingOverviewRequestId) {
         return this.watchingOverviewRecords;
+      }
+      if (force) {
+        this.showToast(`刷新在追列表失败：${toErrorMessage(error)}`, {
+          tone: "error",
+        });
       }
       if (!this.currentResult && !this.busy && showFallbackIfEmpty) {
         if (this.watchingOverviewRecords.length > 0) {
@@ -3483,9 +3518,6 @@ export class ScoutPanel {
     this.batchProgressRenderTimer = null;
     this.batchScanRequestId += 1;
     this.renderRecognitionResult(result);
-    if (this.recordItem?.id) {
-      this.persistRecognitionDraft({ silent: true });
-    }
     if (cachedSelection) {
       this.showToast(
         this.recognitionDraftCrossPage
@@ -5149,6 +5181,9 @@ export class ScoutPanel {
     if (this.recordItem?.id) {
       this.recognitionCache?.clearItem(this.recordItem.id);
     }
+    if (record?.id && record.id !== this.recordItem?.id) {
+      this.recognitionCache?.clearItem(record.id);
+    }
     this.recognitionDraftPageUrl = null;
     this.recognitionDraftCrossPage = false;
     this.syncRecordRating();
@@ -5268,15 +5303,26 @@ export class ScoutPanel {
         );
         return;
       }
+      const remoteMatchesLocal = matchesRemoteRecordContent(
+        local,
+        remote.record,
+        remoteSource,
+      );
       if (
         !hasRecordContent(local) ||
+        remoteMatchesLocal ||
         recordTimestamp(remote.record) >= recordTimestamp(local)
       ) {
         const wasAutoRestored = this.autoRestoredDraft;
         this.applyRemoteRecord(remote.record, remoteSource);
         if (wasAutoRestored && remoteSource === WATCH_MODES.ARCHIVED) {
           this.resetToIdleView();
-          this.restoreCachedRecognition();
+          if (this.watchingOverviewRecords.length > 0) {
+            this.showWatchingOverview(this.watchingOverviewRecords);
+          } else {
+            this.restoreCachedRecognition();
+          }
+          this.showToast("该番剧已在档案库中，已清理旧草稿");
           return;
         }
         const updatedAt = formatRecordTime(remote.record?.updatedAt);
@@ -6804,7 +6850,11 @@ export class ScoutPanel {
   open(options = {}) {
     this.updatePagePresentation();
     this.closeSettings();
-    if (!this.currentResult && options.recognize !== true) {
+    if (
+      options.recognize !== true &&
+      (!this.currentResult ||
+        (this.autoRestoredDraft && !this.recordDirty && !this.busy))
+    ) {
       this.prepareInitialPanelView();
     }
     this.panel.hidden = false;
