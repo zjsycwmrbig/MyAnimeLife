@@ -460,6 +460,7 @@ export class ScoutPanel {
     this.watchingOverviewLoading = false;
     this.watchingOverviewRequestId = 0;
     this.watchingCopyTimers = new WeakMap();
+    this.watchingCompletingIds = new Set();
     this.reviewSelectionRange = null;
     this.reviewLexiconOpen = false;
     this.reviewLexiconTab = "all";
@@ -2004,6 +2005,14 @@ export class ScoutPanel {
       className: "scout-footer-status",
       text: "尚未填写",
     });
+    this.markCompletedButton = button(
+      "标记为已看完",
+      CircleCheck,
+      () => this.savePersonalRecord({ forceArchive: true }),
+    );
+    this.markCompletedButton.classList.add("scout-button-complete");
+    this.markCompletedButton.hidden = true;
+    this.markCompletedButton.title = "直接移出正在追，并将当前评分与短评归档到已看完";
     this.saveRecordButton = button(
       "同步到 GitHub",
       Save,
@@ -2178,6 +2187,7 @@ export class ScoutPanel {
           this.recordStatus,
           element("div", { className: "scout-record-actions" }, [
             this.clearRecordButton,
+            this.markCompletedButton,
             this.saveRecordButton,
           ]),
         ]),
@@ -4105,6 +4115,15 @@ export class ScoutPanel {
       this.watchingOverviewRange.hidden = true;
     }
 
+    const settings = this.settingsStore.get();
+    const canQuickComplete = Boolean(
+      this.githubRecords &&
+        typeof this.githubRecords.archiveWatchingRecord === "function" &&
+        this.githubRecordConfig(settings) &&
+        String(settings.github.token ?? "").trim(),
+    );
+    const anyCompleting = this.watchingCompletingIds.size > 0;
+
     const fragment = document.createDocumentFragment();
     for (const record of pageModel.items) {
       const isPlanToWatch = record.watchedEpisode === 0;
@@ -4227,6 +4246,31 @@ export class ScoutPanel {
         [icon(Copy)],
       );
 
+      const isCompleting = this.watchingCompletingIds.has(record.id);
+      const completeButton = canQuickComplete
+        ? element(
+            "button",
+            {
+              className: `scout-watching-complete-btn${isCompleting ? " is-loading" : ""}`,
+              attrs: {
+                type: "button",
+                title: isCompleting
+                  ? "正在标记为已看完…"
+                  : `直接标记《${record.title}》为已看完（移出正在追并加入已看完）`,
+                "aria-label": `标记 ${record.title} 为已看完`,
+                ...(anyCompleting ? { disabled: "" } : {}),
+              },
+              on: {
+                click: (event) => {
+                  event.stopPropagation();
+                  void this.completeWatchingShelfRecord(record);
+                },
+              },
+            },
+            [icon(isCompleting ? LoaderCircle : CircleCheck, isCompleting ? "scout-spin" : "")],
+          )
+        : null;
+
       fragment.append(
         element(
           "div",
@@ -4245,6 +4289,7 @@ export class ScoutPanel {
           [
             mainButton,
             element("div", { className: "scout-watching-item-actions" }, [
+              ...(completeButton ? [completeButton] : []),
               copyButton,
               icon(ChevronRight, "scout-watching-chevron"),
             ]),
@@ -4290,6 +4335,134 @@ export class ScoutPanel {
       this.watchingCopyTimers.set(triggerButton, timer);
     }
     this.showToast(`已复制《${title}》`, { tone: "success", duration: 1800 });
+  }
+
+  async completeWatchingShelfRecord(record) {
+    if (!record?.id || this.watchingCompletingIds.size > 0 || !this.githubRecords) {
+      return;
+    }
+    const settings = this.settingsStore.get();
+    const writable =
+      this.githubRecordConfig(settings) &&
+      Boolean(String(settings.github.token ?? "").trim());
+    if (!writable) {
+      this.showToast("请先在扩展设置中配置 GitHub 仓库与 Token。", {
+        tone: "warning",
+      });
+      return;
+    }
+    const item = watchingRecordToItem(record);
+    const selectedResult = {
+      item,
+      confidence: 1,
+      matchedBy: ["watching-shelf"],
+    };
+    const title = itemDisplayTitle(item) || record.title || "未命名作品";
+    this.watchingCompletingIds.add(record.id);
+    if (this.watchingOverviewSection && !this.watchingOverviewSection.hidden) {
+      this.renderWatchingOverviewList(this.watchingOverviewRecords);
+    }
+    this.showToast(`正在将《${title}》移出正在追并加入已看完…`, {
+      tone: "progress",
+      title: "标记为已看完",
+      duration: 0,
+    });
+    try {
+      const remote = await this.githubRecords.archiveWatchingRecord({
+        item,
+        selectedResult,
+        rating: hasNumericRating(record) ? Number(record.rating) : null,
+        review: String(record.review ?? ""),
+        watchingRecordId: record.id,
+        onProgress: (progress) => {
+          const message = String(progress?.message ?? "").trim();
+          const percent = Number(progress?.percent);
+          const percentLabel = Number.isFinite(percent) ? ` · ${percent}%` : "";
+          this.showToast(
+            `${message || `正在同步《${title}》`}${percentLabel}`,
+            {
+              tone: progress?.phase === "retry" ? "warning" : "progress",
+              title: progress?.phase === "retry" ? "正在自动重试" : "标记为已看完",
+              duration: 0,
+            },
+          );
+        },
+      });
+      this.watchingCompletingIds.delete(record.id);
+      this.personalRecordStore?.save(
+        item.id,
+        {
+          rating: remote.record?.rating ?? (hasNumericRating(record) ? Number(record.rating) : null),
+          review: remote.record?.review ?? String(record.review ?? ""),
+          mode: WATCH_MODES.ARCHIVED,
+          modeSource: "remote",
+          watchedEpisode: null,
+          remoteSource: WATCH_MODES.ARCHIVED,
+          syncedFromRemote: true,
+          updatedAt: remote.record?.updatedAt,
+        },
+        { preserveUpdatedAt: true },
+      );
+      this.recognitionCache?.clearItem(item.id);
+      if (remote.record?.id && remote.record.id !== item.id) {
+        this.recognitionCache?.clearItem(remote.record.id);
+      }
+      const syncedAt =
+        remote.record?.updatedAt || this.settingsStore.get().github.lastSyncedAt;
+      const updatedSettings = this.settingsStore.update({
+        github: {
+          ...this.settingsStore.get().github,
+          lastSyncedAt: syncedAt || new Date().toISOString(),
+        },
+      });
+      this.githubLastSyncedAt = updatedSettings.github.lastSyncedAt;
+      this.removeWatchingShelfRecord(remote.record?.id || record.id, item);
+      if (this.recordItem?.id && watchingRecordMatchesItem(record, this.recordItem.id, this.recordItem)) {
+        this.applyRemoteRecord(remote.record, WATCH_MODES.ARCHIVED);
+      }
+      const commitShort = remote.commit ? `（提交 ${String(remote.commit).slice(0, 7)}）` : "";
+      this.showToast(
+        `《${title}》已标记为已看完，已移出正在追并写入已看完档案${commitShort}。`,
+        {
+          tone: "success",
+          title: "已标记为已看完",
+        },
+      );
+    } catch (error) {
+      this.watchingCompletingIds.delete(record.id);
+      if (error instanceof DuplicateRecordError) {
+        this.openWatchingShelfRecord(record);
+        this.recordMode = WATCH_MODES.ARCHIVED;
+        this.recordModeSource = "manual";
+        this.syncRecordWatchState();
+        this.pendingGithubSave = {
+          item,
+          selectedResult,
+          aiResult: null,
+          rating: hasNumericRating(record) ? Number(record.rating) : null,
+          review: String(record.review ?? ""),
+          mode: WATCH_MODES.ARCHIVED,
+          watchedEpisode: null,
+          archiveFromWatching: true,
+          watchingRecordId: error.watchingRecordId || record.id,
+        };
+        this.renderDuplicateWarning(error);
+        this.setRecordStatus("发现已有档案记录 · 请选择替换评价或仍然添加", "warning");
+        this.showToast("已看完档案中存在同一番剧，请在下方选择替换评价或仍然添加。", {
+          tone: "warning",
+          title: "需要确认归档方式",
+          duration: 8000,
+        });
+        return;
+      }
+      if (this.watchingOverviewSection && !this.watchingOverviewSection.hidden) {
+        this.renderWatchingOverviewList(this.watchingOverviewRecords);
+      }
+      this.showToast(`标记《${title}》为已看完失败：${toErrorMessage(error)}`, {
+        tone: "error",
+        title: "归档失败",
+      });
+    }
   }
 
   openWatchingShelfRecord(record) {
@@ -7490,6 +7663,11 @@ export class ScoutPanel {
       this.renderReviewAiToggleState();
     }
     this.saveRecordButton.disabled = !enabled || this.recordSaving;
+    if (this.markCompletedButton) {
+      const showDirectComplete = Boolean(enabled && knownWatching && isWatching);
+      this.markCompletedButton.hidden = !showDirectComplete;
+      this.markCompletedButton.disabled = !showDirectComplete || this.recordSaving;
+    }
     if (this.clearRecordButton) {
       this.clearRecordButton.disabled = !enabled || this.recordSaving;
     }
@@ -7546,7 +7724,10 @@ export class ScoutPanel {
         this.recordSaving || !canDeleteArchived;
     }
     this.syncRecordRemoteBar();
-    if (writable && isWatching) {
+    if (writable && knownWatching && isWatching) {
+      this.recordNote.textContent =
+        "在追记录会写入 data/watching.jsonl；看完后可直接点「标记为已看完」，一次提交移出正在追并加入已看完。";
+    } else if (writable && isWatching) {
       this.recordNote.textContent =
         "在追记录（含评分与追到集数）会写入 data/watching.jsonl，不影响已评分档案。";
     } else if (writable && knownWatching) {

@@ -1253,6 +1253,50 @@ test("archives a watching record atomically into anime.jsonl and strips watchedE
   assert.equal("watchedEpisode" in storedAnime[0], false);
   const loaded = await service.loadForItem(item, selectedResult);
   assert.equal(loaded.source, "archived");
+  const latestCommit = [...mock.commits.values()].at(-1);
+  assert.match(latestCommit.message, /Archived-From: data\/watching\.jsonl/u);
+  assert.match(latestCommit.message, /Removed-Watching-Ids: bili-292073015/u);
+});
+
+test("archiveWatchingRecord preserves manual watching id and updates watching + anime in one commit", async () => {
+  const manualItem = {
+    id: "manual-custom-123",
+    title: "自建在追测试番",
+    titleTranslate: { "zh-Hans": ["自建在追测试番"] },
+    sites: {},
+  };
+  const manualWatching = createWatchingRecord({
+    item: manualItem,
+    id: "manual-custom-123",
+    rating: 8.5,
+    review: "完结很稳",
+    watchedEpisode: 12,
+    now: "2026-10-01T12:00:00.000Z",
+  });
+  const mock = createGithubMock({
+    records: [],
+    files: {
+      [WATCHING_JSONL_PATH]: serializeJsonl([manualWatching]),
+    },
+  });
+  const commitsBefore = mock.commits.size;
+  const service = createService(mock.requestJson, "2026-10-29T12:00:00.000Z");
+
+  const archived = await service.archiveWatchingRecord({
+    item: manualItem,
+    rating: 8.5,
+    review: "完结很稳",
+    watchingRecordId: manualWatching.id,
+  });
+  assert.equal(mock.commits.size, commitsBefore + 1);
+  assert.equal(archived.id, "manual-custom-123");
+  assert.equal(archived.archivedFromWatching, true);
+  assert.deepEqual(archived.removedWatchingIds, ["manual-custom-123"]);
+  assert.equal(mock.state.get(WATCHING_JSONL_PATH).text, "");
+  const storedAnime = parseJsonl(mock.state.get(ANIME_JSONL_PATH).text);
+  assert.equal(storedAnime.length, 1);
+  assert.equal(storedAnime[0].id, "manual-custom-123");
+  assert.equal(storedAnime[0].review, "完结很稳");
 });
 
 test("archiveWatchingRecord carries watching metadata across duplicate conflicts and replaceExisting removes watching entry", async () => {

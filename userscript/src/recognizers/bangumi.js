@@ -5,7 +5,7 @@ import {
   sanitizeWatchedEpisode,
 } from "../core/watching.js";
 
-const BANGUMI_USER_AGENT = "anime-index-userscript/0.8.2";
+const BANGUMI_USER_AGENT = "anime-index-userscript/0.8.3";
 const BANGUMI_REQUEST_TIMEOUT_MS = 12000;
 const EPISODE_PAGE_LIMIT = 100;
 const MAX_EPISODE_PAGES = 20;

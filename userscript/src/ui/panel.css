@@ -1475,10 +1475,26 @@ button.scout-list-row:active {
   gap: 6px;
 }
 
+.scout-record-actions {
+  flex-wrap: wrap;
+}
+
 .scout-record-actions .scout-button {
   min-height: 30px;
   padding: 4px 8px;
   font-size: 10px;
+}
+
+.scout-record-actions .scout-button-complete {
+  border-color: #b7e4d1;
+  background: #eaf7f1;
+  color: #126b4b;
+}
+
+.scout-record-actions .scout-button-complete:hover:not(:disabled) {
+  border-color: #8fd4b7;
+  background: #dcf2e8;
+  color: #0e583d;
 }
 
 @media (max-width: 520px) {
@@ -3318,6 +3334,43 @@ button.scout-list-row:active {
   align-items: center;
   gap: 2px;
   flex: 0 0 auto;
+}
+
+.scout-watching-complete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #15803d;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.scout-watching-complete-btn .lucide {
+  width: 14px;
+  height: 14px;
+}
+
+.scout-watching-complete-btn:hover:not(:disabled) {
+  border-color: #b7e4d1;
+  background: #eaf7f1;
+  color: #126b4b;
+}
+
+.scout-watching-complete-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.scout-watching-complete-btn.is-loading {
+  border-color: #b7e4d1;
+  background: #eaf7f1;
+  color: #126b4b;
 }
 
 .scout-watching-copy-btn {

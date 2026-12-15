@@ -1369,13 +1369,64 @@ export class GitHubRecordsService {
         "正在把当前远端数据加入同一个提交的备份",
         { percent: 24 },
       );
-      const backups = (
-        await this.listDirectoryFiles(config, BACKUP_DIRECTORY, {
-          extension: ".json",
-          ref: library.headSha,
-          onProgress,
-        })
-      ).sort((left, right) =>
+    }
+
+    reportProgress(
+      { onProgress },
+      includeAnime && includeWatching
+        ? "watching"
+        : includeAnime
+          ? "data"
+          : "watching",
+      includeAnime && includeWatching
+        ? "正在并行上传已看完档案、索引、在追列表与备份"
+        : includeAnime
+          ? "正在并行上传数据文件、索引与备份"
+          : "正在并行上传正在追数据与备份",
+      { percent: 38 },
+    );
+
+    const [backupsResult, animeBlob, indexBlob, watchingBlob, backupBlob] =
+      await Promise.all([
+        hasPreviousData
+          ? this.listDirectoryFiles(config, BACKUP_DIRECTORY, {
+              extension: ".json",
+              ref: library.headSha,
+              onProgress,
+            })
+          : Promise.resolve([]),
+        includeAnime
+          ? this.createGitBlob(config, animeText, {
+              onProgress,
+              phase: "data",
+              progressLabel: "上传 anime.jsonl",
+            })
+          : Promise.resolve(null),
+        includeAnime
+          ? this.createGitBlob(config, indexText, {
+              onProgress,
+              phase: "index",
+              progressLabel: "上传 anime-index.jsonl",
+            })
+          : Promise.resolve(null),
+        includeWatching
+          ? this.createGitBlob(config, watchingText, {
+              onProgress,
+              phase: "watching",
+              progressLabel: "上传 watching.jsonl",
+            })
+          : Promise.resolve(null),
+        backupText
+          ? this.createGitBlob(config, backupText, {
+              onProgress,
+              phase: "backup",
+              progressLabel: "上传备份快照",
+            })
+          : Promise.resolve(null),
+      ]);
+
+    if (hasPreviousData && backupPath) {
+      const backups = [...backupsResult].sort((left, right) =>
         right.name.localeCompare(left.name, "en"),
       );
       const backupName = backupPath.split("/").at(-1);
@@ -1386,40 +1437,13 @@ export class GitHubRecordsService {
           .filter((name) => name !== backupName),
       ]
         .sort((left, right) => right.localeCompare(left, "en"))
-        .slice(MAX_BACKUP_SNAPSHOTS);
-      staleBackups = staleBackups
+        .slice(MAX_BACKUP_SNAPSHOTS)
         .filter((name) => name !== backupName)
         .map((name) => `${BACKUP_DIRECTORY}/${name}`);
     }
 
-    let animeBlob = null;
-    let indexBlob = null;
-    let watchingBlob = null;
     const treeEntries = [];
-
     if (includeAnime) {
-      reportProgress(
-        { onProgress },
-        "data",
-        "正在生成并上传完整数据文件",
-        { percent: 32 },
-      );
-      animeBlob = await this.createGitBlob(config, animeText, {
-        onProgress,
-        phase: "data",
-        progressLabel: "上传 anime.jsonl",
-      });
-      reportProgress(
-        { onProgress },
-        "index",
-        "正在生成并上传轻量索引",
-        { percent: 46 },
-      );
-      indexBlob = await this.createGitBlob(config, indexText, {
-        onProgress,
-        phase: "index",
-        progressLabel: "上传 anime-index.jsonl",
-      });
       treeEntries.push(
         {
           path: ANIME_JSONL_PATH,
@@ -1435,19 +1459,7 @@ export class GitHubRecordsService {
         },
       );
     }
-
     if (includeWatching) {
-      reportProgress(
-        { onProgress },
-        "watching",
-        "正在生成并上传正在追数据文件",
-        { percent: includeAnime ? 54 : 40 },
-      );
-      watchingBlob = await this.createGitBlob(config, watchingText, {
-        onProgress,
-        phase: "watching",
-        progressLabel: "上传 watching.jsonl",
-      });
       treeEntries.push({
         path: WATCHING_JSONL_PATH,
         mode: "100644",
@@ -1455,14 +1467,6 @@ export class GitHubRecordsService {
         sha: watchingBlob,
       });
     }
-
-    const backupBlob = backupText
-      ? await this.createGitBlob(config, backupText, {
-          onProgress,
-          phase: "backup",
-          progressLabel: "上传备份快照",
-        })
-      : null;
     if (backupPath && backupBlob) {
       treeEntries.push({
         path: backupPath,
@@ -1759,13 +1763,20 @@ export class GitHubRecordsService {
           allowDuplicates && !replaceExisting && existing,
         );
         const replacedExisting = Boolean(replaceExisting && existing);
+        const preferredArchivedId =
+          archiveFromWatching &&
+          primaryWatching &&
+          cleanString(primaryWatching.id) &&
+          String(ids[0] ?? "").startsWith("manual-")
+            ? cleanString(primaryWatching.id)
+            : ids[0];
         const id = appendedDuplicate
           ? createDuplicateRecordId(
-              existingId ?? ids[0],
+              existingId ?? preferredArchivedId,
               library.records,
               requestedAt,
             )
-          : existingId ?? ids[0];
+          : existingId ?? preferredArchivedId;
         const merged = appendedDuplicate
           ? createAnimeRecord({
               item,
@@ -1827,7 +1838,7 @@ export class GitHubRecordsService {
             `Record-Id: ${id}\n` +
             `Rating: ${merged.rating ?? "unrated"}\n` +
             (archivedFromWatching
-              ? `Archived-From: ${WATCHING_JSONL_PATH}\n`
+              ? `Archived-From: ${WATCHING_JSONL_PATH}\nRemoved-Watching-Ids: ${removedWatchingIds.join(", ")}\n`
               : "") +
             `Source: Tampermonkey userscript`,
           onProgress,
