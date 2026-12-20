@@ -77,6 +77,9 @@
   const pendingCovers = new Set();
   const coverQueue = [];
   let activeCoverRequests = 0;
+  const copyResetTimers = new WeakMap();
+  let copyToastElement = null;
+  let copyToastTimer = null;
 
   function createElement(tag, className = "", text = "") {
     const element = document.createElement(tag);
@@ -87,6 +90,111 @@
       element.textContent = text;
     }
     return element;
+  }
+
+  function createCopyIcon(kind) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    if (kind === "check") {
+      const polyline = document.createElementNS(svgNS, "polyline");
+      polyline.setAttribute("points", "20 6 9 17 4 12");
+      svg.append(polyline);
+    } else {
+      const rect = document.createElementNS(svgNS, "rect");
+      rect.setAttribute("x", "9");
+      rect.setAttribute("y", "9");
+      rect.setAttribute("width", "13");
+      rect.setAttribute("height", "13");
+      rect.setAttribute("rx", "2");
+      rect.setAttribute("ry", "2");
+      const path = document.createElementNS(svgNS, "path");
+      path.setAttribute(
+        "d",
+        "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
+      );
+      svg.append(rect, path);
+    }
+    return svg;
+  }
+
+  async function copyTitleText(text) {
+    const value = String(text ?? "").trim();
+    if (!value) {
+      return false;
+    }
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch {
+        // Fall back to execCommand when Clipboard API is restricted.
+      }
+    }
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = value;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.top = "-9999px";
+      textarea.style.opacity = "0";
+      document.body.append(textarea);
+      textarea.select();
+      const copied = document.execCommand("copy");
+      textarea.remove();
+      return Boolean(copied);
+    } catch {
+      return false;
+    }
+  }
+
+  function showCopyToast(message) {
+    if (!copyToastElement) {
+      copyToastElement = document.createElement("div");
+      copyToastElement.className = "similar-copy-toast";
+      copyToastElement.setAttribute("role", "status");
+      copyToastElement.setAttribute("aria-live", "polite");
+      document.body.append(copyToastElement);
+    }
+    copyToastElement.textContent = message;
+    copyToastElement.classList.add("is-visible");
+    window.clearTimeout(copyToastTimer);
+    copyToastTimer = window.setTimeout(() => {
+      copyToastElement?.classList.remove("is-visible");
+    }, 2000);
+  }
+
+  async function handleCopyTitleClick(button) {
+    const title = String(button.dataset.similarCopyTitle ?? "").trim();
+    if (!title) {
+      return;
+    }
+    const copied = await copyTitleText(title);
+    if (!copied) {
+      showCopyToast("复制失败，请检查浏览器剪贴板权限");
+      return;
+    }
+    button.classList.add("is-copied");
+    button.title = "已复制标题";
+    button.replaceChildren(createCopyIcon("check"));
+    const previousTimer = copyResetTimers.get(button);
+    if (previousTimer) {
+      window.clearTimeout(previousTimer);
+    }
+    const resetTimer = window.setTimeout(() => {
+      button.classList.remove("is-copied");
+      button.title = "复制标题";
+      button.replaceChildren(createCopyIcon("copy"));
+      copyResetTimers.delete(button);
+    }, 1600);
+    copyResetTimers.set(button, resetTimer);
+    showCopyToast(`已复制《${title}》`);
   }
 
   function parseOptionalInteger(value) {
@@ -428,22 +536,13 @@
 
   function createCard(item) {
     const card = createElement(
-      "a",
+      "article",
       `similar-card ${item.owned ? "is-owned" : "is-candidate"}`,
     );
     const target =
       item.owned && item.recordId
         ? `../../anime/${encodeURIComponent(item.recordId)}/`
         : `https://bgm.tv/subject/${encodeURIComponent(item.subjectId)}`;
-    card.href = target;
-    if (!item.owned || !item.recordId) {
-      card.target = "_blank";
-      card.rel = "noreferrer noopener";
-    }
-    card.setAttribute(
-      "aria-label",
-      `${item.title}${item.owned ? "，已收录，查看档案" : "，Bangumi 条目"}`,
-    );
 
     const cover = createElement("div", "similar-cover");
     const fallback = createElement(
@@ -500,7 +599,28 @@
     }
     topLine.append(meta, score);
 
-    const title = createElement("h3", "", item.title);
+    const titleRow = createElement("div", "similar-card-title-row");
+    const title = createElement("h3");
+    const link = createElement("a", "similar-card-link", item.title);
+    link.href = target;
+    if (!item.owned || !item.recordId) {
+      link.target = "_blank";
+      link.rel = "noreferrer noopener";
+    }
+    link.setAttribute(
+      "aria-label",
+      `${item.title}${item.owned ? "，已收录，查看档案" : "，Bangumi 条目"}`,
+    );
+    title.append(link);
+
+    const copyButton = createElement("button", "similar-copy-btn");
+    copyButton.type = "button";
+    copyButton.dataset.similarCopyTitle = item.title;
+    copyButton.title = "复制标题";
+    copyButton.setAttribute("aria-label", `复制标题：${item.title}`);
+    copyButton.append(createCopyIcon("copy"));
+    titleRow.append(title, copyButton);
+
     const tags = createElement("ul", "similar-tags");
     const commonTags = Array.isArray(item.commonTags)
       ? item.commonTags.slice(0, 3)
@@ -529,7 +649,7 @@
       );
     }
 
-    body.append(topLine, title);
+    body.append(topLine, titleRow);
     if (commonTags.length) {
       body.append(tags);
     }
@@ -778,6 +898,16 @@
     selectedSort = sortSelect.value;
     currentPage = 1;
     render();
+  });
+
+  grid.addEventListener("click", (event) => {
+    const copyButton = event.target?.closest?.("[data-similar-copy-title]");
+    if (!copyButton) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void handleCopyTitleClick(copyButton);
   });
 
   previousButton.addEventListener("click", () => {

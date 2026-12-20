@@ -171,7 +171,8 @@
   transform: translateY(-3px);
 }
 
-.similar-card:focus-visible {
+.similar-card:focus-visible,
+.similar-card:has(.similar-card-link:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -344,10 +345,21 @@
   font-weight: 500;
 }
 
+.similar-card-title-row {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+}
+
 .similar-card h3 {
+  flex: 1 1 auto;
+  min-width: 0;
   display: -webkit-box;
   overflow: hidden;
-  margin: 9px 0 0;
+  margin: 0;
   font-family: var(--font-display);
   font-size: 18px;
   font-weight: 600;
@@ -359,6 +371,114 @@
 
 .similar-card.is-owned h3 {
   color: var(--teal);
+}
+
+.similar-card-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.similar-card-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+}
+
+.similar-card-link:focus-visible {
+  outline: none;
+}
+
+.similar-copy-btn {
+  position: relative;
+  z-index: 5;
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 90ms ease;
+}
+
+.similar-copy-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+
+.similar-copy-btn:hover,
+.similar-copy-btn:focus-visible {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-strong));
+  color: var(--accent-dark);
+}
+
+.similar-copy-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.similar-copy-btn:active {
+  transform: translateY(1px);
+}
+
+.similar-card.is-owned .similar-copy-btn {
+  border-color: color-mix(in srgb, var(--teal) 32%, var(--line));
+  background: color-mix(in srgb, var(--teal) 7%, var(--surface));
+  color: var(--teal);
+}
+
+.similar-card.is-owned .similar-copy-btn:hover,
+.similar-card.is-owned .similar-copy-btn:focus-visible {
+  border-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 14%, var(--surface-strong));
+  color: var(--teal);
+}
+
+.similar-copy-btn.is-copied,
+.similar-card.is-owned .similar-copy-btn.is-copied {
+  border-color: var(--teal);
+  background: var(--teal);
+  color: var(--surface-strong);
+}
+
+.similar-copy-toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  z-index: 9999;
+  max-width: min(92vw, 420px);
+  padding: 9px 15px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: var(--shadow-soft);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 8px);
+  transition:
+    opacity 170ms ease,
+    transform 170ms ease;
+}
+
+.similar-copy-toast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
 }
 
 .similar-tags {
@@ -621,6 +741,11 @@
     font-size: 16px;
   }
 
+  .similar-copy-btn {
+    width: 24px;
+    height: 24px;
+  }
+
   .similar-overlap {
     display: none;
   }
@@ -647,5 +772,10 @@
   .similar-card-skeleton .similar-cover,
   .similar-card-skeleton .similar-card-body {
     animation: none;
+  }
+
+  .similar-copy-btn,
+  .similar-copy-toast {
+    transition: none;
   }
 }

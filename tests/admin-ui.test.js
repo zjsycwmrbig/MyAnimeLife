@@ -117,6 +117,24 @@ test("recommendation covers keep a loading state and no-referrer policy", async 
   assert.match(source, /hydrateCover\(item, cover\)/u);
 });
 
+test("similar recommendation cards include a theme-matched copy-title button without nested links", async () => {
+  const [source, styles] = await Promise.all([
+    readAdminFile("../scripts/similar.js"),
+    readAdminFile("../scripts/similar.css"),
+  ]);
+
+  assert.match(source, /createElement\(\s*"article",\s*`similar-card/u);
+  assert.match(source, /similar-card-link/u);
+  assert.match(source, /data-similar-copy-title/u);
+  assert.match(source, /copyButton\.dataset\.similarCopyTitle = item\.title/u);
+  assert.match(source, /navigator\.clipboard\?\.writeText/u);
+  assert.match(styles, /\.similar-card-link::after/u);
+  assert.match(styles, /\.similar-copy-btn/u);
+  assert.match(styles, /\.similar-card\.is-owned \.similar-copy-btn/u);
+  assert.match(styles, /\.similar-copy-btn\.is-copied/u);
+  assert.match(styles, /\.similar-copy-toast/u);
+});
+
 test("Bangumi cache controls use page refresh, repository supplement, and collapsed full fetch modes", async () => {
   const [source, html, styles] = await Promise.all([
     readAdminFile("catalog.js"),
