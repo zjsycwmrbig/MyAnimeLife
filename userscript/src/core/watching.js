@@ -386,6 +386,27 @@ export function isPendingUnsyncedDraft(draft, storedRecord = null) {
   return hasDraftContent(draft);
 }
 
+export function isInitialOpenDraft(draft, storedRecord = null) {
+  if (!draft || typeof draft !== "object") {
+    return false;
+  }
+  if (isDraftAlreadyArchived(draft, storedRecord)) {
+    return false;
+  }
+  const isWatchingDraft =
+    normalizeWatchMode(draft.mode, null) === WATCH_MODES.WATCHING ||
+    normalizeWatchMode(draft.remoteSource, null) === WATCH_MODES.WATCHING ||
+    normalizeWatchMode(storedRecord?.mode, null) === WATCH_MODES.WATCHING ||
+    normalizeWatchMode(storedRecord?.remoteSource, null) === WATCH_MODES.WATCHING;
+  if (isWatchingDraft) {
+    return true;
+  }
+  if (storedRecord && typeof storedRecord === "object") {
+    return storedRecord.syncedFromRemote !== true;
+  }
+  return draft.syncedFromRemote !== true;
+}
+
 export function filterWatchingShelfRecords(
   records,
   filter = WATCHING_SHELF_FILTERS.ALL,
@@ -509,6 +530,7 @@ export function normalizeWatchingShelfRecords(records) {
       matchedTitle: matchedTitle || null,
       watchedEpisode: sanitizeWatchedEpisode(record.watchedEpisode, null),
       rating,
+      review: String(record.review ?? "").slice(0, 20000),
       coverUrl: cleanString(record.coverUrl) || null,
       externalIds,
       season: season && Object.keys(season).length ? season : null,

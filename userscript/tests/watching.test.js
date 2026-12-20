@@ -18,6 +18,7 @@ import {
   filterWatchingShelfRecords,
   hasDraftContent,
   isDraftAlreadyArchived,
+  isInitialOpenDraft,
   isPendingUnsyncedDraft,
   matchesRemoteRecordContent,
   normalizeWatchMode,
@@ -250,6 +251,17 @@ test("detects already-archived drafts and normalizes watching shelf records", ()
   );
   assert.equal(list[0].watchedEpisode, 0);
   assert.equal(list[0].rating, 8.5);
+  const withReview = normalizeWatchingShelfRecords([
+    {
+      id: "bangumi:9",
+      title: "带短评在追",
+      watchedEpisode: 4,
+      rating: 8,
+      review: "第四集节奏起飞",
+      updatedAt: "2026-12-18T10:00:00Z",
+    },
+  ]);
+  assert.equal(withReview[0].review, "第四集节奏起飞");
 });
 
 test("resolveWatchingRepoConfig reads GitHubRecordsService.getConfig() shape", () => {
@@ -364,6 +376,49 @@ test("isPendingUnsyncedDraft distinguishes saved uncommitted drafts from blank o
       { rating: 7.5, review: "", syncedFromRemote: false },
     ),
     true,
+  );
+});
+
+test("isInitialOpenDraft accepts uncommitted drafts and watching drafts while skipping archived or synced non-watching entries", () => {
+  // Uncommitted draft (not synced to Git), even before typing rating/review
+  assert.equal(
+    isInitialOpenDraft({ rating: null, review: "", mode: "archived", syncedFromRemote: false }),
+    true,
+  );
+  // Watching draft (even if previously synced to watching.jsonl)
+  assert.equal(
+    isInitialOpenDraft(
+      { rating: 8, review: "追到第4集", mode: "watching", remoteSource: "watching", syncedFromRemote: true },
+      { rating: 8, review: "追到第4集", mode: "watching", remoteSource: "watching", syncedFromRemote: true },
+    ),
+    true,
+  );
+  assert.equal(
+    isInitialOpenDraft(
+      { rating: null, review: "", mode: "watching" },
+      { rating: null, review: "", mode: "watching", syncedFromRemote: true },
+    ),
+    true,
+  );
+  // Archived draft is never shown on initial open
+  assert.equal(
+    isInitialOpenDraft({ rating: 9, review: "已归档", remoteSource: "archived" }),
+    false,
+  );
+  assert.equal(
+    isInitialOpenDraft(
+      { rating: 9, review: "已归档" },
+      { rating: 9, review: "已归档", remoteSource: "archived", syncedFromRemote: true },
+    ),
+    false,
+  );
+  // Synced non-watching draft is skipped
+  assert.equal(
+    isInitialOpenDraft(
+      { rating: 8, review: "已同步", mode: "archived", syncedFromRemote: true },
+      { rating: 8, review: "已同步", mode: "archived", syncedFromRemote: true },
+    ),
+    false,
   );
 });
 

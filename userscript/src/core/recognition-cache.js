@@ -120,6 +120,7 @@ function sanitizeDraft(draft) {
     modeSource: sanitizeModeSource(draft?.modeSource),
     watchedEpisode: sanitizeWatchedEpisode(draft?.watchedEpisode, null),
     remoteSource: normalizeWatchMode(draft?.remoteSource, null),
+    syncedFromRemote: Boolean(draft?.syncedFromRemote),
     updatedAt: String(draft?.updatedAt ?? new Date().toISOString()),
   };
 }

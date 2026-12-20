@@ -2,7 +2,7 @@
 // @name         Bangumi Scout - 番剧识别助手
 // @name:zh-CN   Bangumi Scout - 番剧识别助手
 // @namespace    local.anime-index-userscript
-// @version      0.8.3
+// @version      0.8.4
 // @description  使用本地番剧索引、正则候选、模糊搜索与 DeepSeek 辅助识别当前番剧
 // @author       local
 // @match        *://*/*
@@ -2732,12 +2732,6 @@ query ($id: Int, $idMal: Int) {
       reason: "缺少开播日期，默认归档"
     };
   }
-  function hasDraftContent(record) {
-    if (!record || typeof record !== "object") {
-      return false;
-    }
-    return hasNumericRating(record) || Boolean(cleanString(record.review)) || sanitizeWatchedEpisode(record.watchedEpisode, null) !== null;
-  }
   function isDraftAlreadyArchived(draft, storedRecord = null) {
     if (!draft || typeof draft !== "object") {
       return false;
@@ -2750,23 +2744,21 @@ query ($id: Int, $idMal: Int) {
     }
     return false;
   }
-  function isPendingUnsyncedDraft(draft, storedRecord = null) {
+  function isInitialOpenDraft(draft, storedRecord = null) {
     if (!draft || typeof draft !== "object") {
       return false;
     }
     if (isDraftAlreadyArchived(draft, storedRecord)) {
       return false;
     }
+    const isWatchingDraft = normalizeWatchMode(draft.mode, null) === WATCH_MODES.WATCHING || normalizeWatchMode(draft.remoteSource, null) === WATCH_MODES.WATCHING || normalizeWatchMode(storedRecord?.mode, null) === WATCH_MODES.WATCHING || normalizeWatchMode(storedRecord?.remoteSource, null) === WATCH_MODES.WATCHING;
+    if (isWatchingDraft) {
+      return true;
+    }
     if (storedRecord && typeof storedRecord === "object") {
-      if (storedRecord.syncedFromRemote === true) {
-        return false;
-      }
-      return hasDraftContent(storedRecord) || hasDraftContent(draft);
+      return storedRecord.syncedFromRemote !== true;
     }
-    if (draft.syncedFromRemote === true) {
-      return false;
-    }
-    return hasDraftContent(draft);
+    return draft.syncedFromRemote !== true;
   }
   function filterWatchingShelfRecords(records, filter = WATCHING_SHELF_FILTERS.ALL) {
     if (!Array.isArray(records) || records.length === 0) {
@@ -2873,6 +2865,7 @@ query ($id: Int, $idMal: Int) {
         matchedTitle: matchedTitle || null,
         watchedEpisode: sanitizeWatchedEpisode(record.watchedEpisode, null),
         rating,
+        review: String(record.review ?? "").slice(0, 2e4),
         coverUrl: cleanString(record.coverUrl) || null,
         externalIds,
         season: season && Object.keys(season).length ? season : null,
@@ -4101,6 +4094,7 @@ ${POLISH_JSON_CONTRACT}`;
       modeSource: sanitizeModeSource2(draft?.modeSource),
       watchedEpisode: sanitizeWatchedEpisode(draft?.watchedEpisode, null),
       remoteSource: normalizeWatchMode(draft?.remoteSource, null),
+      syncedFromRemote: Boolean(draft?.syncedFromRemote),
       updatedAt: String(draft?.updatedAt ?? (/* @__PURE__ */ new Date()).toISOString())
     };
   }
@@ -4194,7 +4188,7 @@ ${POLISH_JSON_CONTRACT}`;
   }
 
   // src/recognizers/bangumi.js
-  var BANGUMI_USER_AGENT = "anime-index-userscript/0.8.3";
+  var BANGUMI_USER_AGENT = "anime-index-userscript/0.8.4";
   var BANGUMI_REQUEST_TIMEOUT_MS = 12e3;
   var EPISODE_PAGE_LIMIT = 100;
   var MAX_EPISODE_PAGES = 20;
@@ -5624,7 +5618,7 @@ ${POLISH_JSON_CONTRACT}`;
   var CACHE_LIMIT4 = 250;
   var DEFAULT_CACHE_AGE2 = 30 * 24 * 60 * 60 * 1e3;
   var SOFT_MEMORY_AGE = 10 * 60 * 1e3;
-  var BANGUMI_USER_AGENT2 = "anime-index-userscript/0.8.3";
+  var BANGUMI_USER_AGENT2 = "anime-index-userscript/0.8.4";
   function defaultRawGet3(key, fallback) {
     if (typeof GM_getValue === "function") {
       return GM_getValue(key, fallback);
@@ -11645,10 +11639,12 @@ Source: Bilibili follow page in Tampermonkey`,
     }
     const matchedTitle = String(record?.matchedTitle ?? record?.match?.matchedTitle ?? "").trim();
     const displayTitle = String(record?.title ?? "").trim() || matchedTitle;
+    const names = [...new Set([displayTitle, matchedTitle].filter(Boolean))];
     return {
       id: String(record.id),
       title: matchedTitle || displayTitle,
       titleTranslate: displayTitle ? { "zh-Hans": [displayTitle] } : {},
+      names,
       coverUrl: normalizeCoverUrl(record?.coverUrl),
       sites,
       season: record?.season ?? null,
@@ -11898,6 +11894,7 @@ Source: Bilibili follow page in Tampermonkey`,
       this.watchingOverviewRequestId = 0;
       this.watchingCopyTimers = /* @__PURE__ */ new WeakMap();
       this.watchingCompletingIds = /* @__PURE__ */ new Set();
+      this.pendingWatchingSeed = null;
       this.reviewSelectionRange = null;
       this.reviewLexiconOpen = false;
       this.reviewLexiconTab = "all";
@@ -15182,7 +15179,7 @@ Source: Bilibili follow page in Tampermonkey`,
       }
       const itemId = String(draft?.selectedResult?.item?.id ?? draft?.item?.id ?? "").trim();
       const stored = itemId ? this.personalRecordStore?.get?.(itemId) : null;
-      return isPendingUnsyncedDraft(draft, stored);
+      return isInitialOpenDraft(draft, stored);
     }
     hasCurrentPendingDraft() {
       if (!this.recordItem?.id) {
@@ -15195,11 +15192,12 @@ Source: Bilibili follow page in Tampermonkey`,
       const currentSnapshot = {
         rating: this.recordRating,
         review: this.reviewInput?.value ?? "",
+        mode: this.recordMode,
         watchedEpisode: this.recordWatchedEpisode,
         remoteSource: this.recordRemoteSource,
         syncedFromRemote: stored?.syncedFromRemote === true
       };
-      return isPendingUnsyncedDraft(currentSnapshot, stored);
+      return isInitialOpenDraft(currentSnapshot, stored);
     }
     findEligibleCachedDraft({ requirePendingContent = false } = {}) {
       const currentPageDraft = this.recognitionCache?.get(location.href);
@@ -15706,6 +15704,27 @@ Source: Bilibili follow page in Tampermonkey`,
         confidence: 1,
         matchedBy: ["watching-shelf"]
       };
+      const matchingDraftEntry = this.recognitionCache?.getLatest?.({
+        predicate: (entry) => {
+          if (this.isArchivedDraft(entry)) {
+            return false;
+          }
+          const entryItem = entry?.selectedResult?.item ?? entry?.item;
+          return watchingRecordMatchesItem(record, entryItem?.id, entryItem);
+        }
+      }) ?? null;
+      if (matchingDraftEntry?.pageUrl) {
+        this.recognitionDraftPageUrl = matchingDraftEntry.pageUrl;
+        this.recognitionDraftCrossPage = matchingDraftEntry.pageUrl !== location.href;
+      } else {
+        this.recognitionDraftPageUrl = null;
+        this.recognitionDraftCrossPage = false;
+      }
+      this.pendingWatchingSeed = {
+        ...record,
+        itemId: item.id,
+        draft: matchingDraftEntry?.draft ?? null
+      };
       this.watchingOverviewSection.hidden = true;
       this.setResult(
         {
@@ -15716,7 +15735,11 @@ Source: Bilibili follow page in Tampermonkey`,
           context: {},
           diagnostics: []
         },
-        { ignoreCachedSelection: true }
+        {
+          ignoreCachedSelection: true,
+          cachedDraft: null,
+          preserveDraftPageUrl: Boolean(matchingDraftEntry?.pageUrl)
+        }
       );
       this.candidateCollapsed = true;
       this.resultListSection.hidden = true;
@@ -15806,7 +15829,7 @@ Source: Bilibili follow page in Tampermonkey`,
             this.showWatchingOverview(normalized);
           } else if (showFallbackIfEmpty && !this.currentResult) {
             this.watchingOverviewSection.hidden = true;
-            if (!this.restoreCachedRecognition()) {
+            if (!this.restoreCachedRecognition({ requirePendingContent: true })) {
               this.resetToIdleView();
             }
           }
@@ -15869,18 +15892,13 @@ Source: Bilibili follow page in Tampermonkey`,
         }
         return;
       }
-      if (hasRepo && !cached) {
+      if (hasRepo && (!cached || !cached.fresh)) {
         this.showWatchingOverview([], { loading: true });
         void this.refreshWatchingOverview({ force: false, showFallbackIfEmpty: true });
         return;
       }
       this.watchingOverviewSection.hidden = true;
-      if (!this.restoreCachedRecognition()) {
-        this.resetToIdleView();
-      }
-      if (hasRepo && cached && !cached.fresh) {
-        void this.refreshWatchingOverview({ force: false, showFallbackIfEmpty: false });
-      }
+      this.resetToIdleView();
     }
     setBusy(busy, message = "正在识别") {
       this.busy = busy;
@@ -15976,11 +15994,14 @@ Source: Bilibili follow page in Tampermonkey`,
         unmatched: "未找到可靠匹配"
       };
       this.resultTitle.textContent = title;
-      this.resultBadge.textContent = selected?.manualSelection ? "已选定候选" : statusLabels[result.status] ?? "识别完成";
-      this.resultBadge.dataset.tone = confidenceTone(confidence);
+      const isFromWatchingShelf = Boolean(
+        selected?.matchedBy?.includes("watching-shelf")
+      );
+      this.resultBadge.textContent = isFromWatchingShelf ? "正在追番" : selected?.manualSelection ? "已选定候选" : statusLabels[result.status] ?? "识别完成";
+      this.resultBadge.dataset.tone = isFromWatchingShelf ? "watching" : confidenceTone(confidence);
       if (item) {
         const displayTitle = itemDisplayTitle2(item);
-        const alternateNames = item.names.filter((name) => name !== displayTitle).slice(0, 3);
+        const alternateNames = (Array.isArray(item.names) ? item.names : []).filter((name) => name !== displayTitle).slice(0, 3);
         const metadata = [
           seasonLabelFromItem(item),
           item.year,
@@ -18267,13 +18288,41 @@ Source: Bilibili follow page in Tampermonkey`,
         this.clearDuplicateWarning();
         this.clearDeleteArchivedConfirm();
         this.recordItem = item ?? null;
-        this.recordRemoteRecord = null;
-        this.setRecordRemoteLink(null);
+        const watchingSeed = this.pendingWatchingSeed && item?.id && (this.pendingWatchingSeed.itemId === item.id || watchingRecordMatchesItem(this.pendingWatchingSeed, item.id, item)) ? this.pendingWatchingSeed : null;
+        this.pendingWatchingSeed = null;
+        this.recordRemoteRecord = watchingSeed ? {
+          id: String(watchingSeed.id),
+          record: watchingSeed,
+          path: WATCHING_JSONL_PATH,
+          htmlUrl: "",
+          source: WATCH_MODES.WATCHING
+        } : null;
+        this.setRecordRemoteLink(this.recordRemoteRecord);
         const cachedDraft = item?.id ? this.recognitionCache?.get(this.activeRecognitionDraftPageUrl()) : null;
-        const matchingDraft = cachedDraft?.item?.id === item?.id ? cachedDraft : null;
-        const record = matchingDraft ?? (item?.id ? this.personalRecordStore?.get(item.id) : null);
+        const matchingDraft = watchingSeed?.draft ?? (cachedDraft?.item?.id === item?.id ? cachedDraft : null);
+        const storedRecord = item?.id ? this.personalRecordStore?.get(item.id) : null;
+        const hasUnsyncedStored = Boolean(
+          storedRecord && storedRecord.syncedFromRemote !== true && hasRecordContent(storedRecord)
+        );
+        const record = matchingDraft ? matchingDraft : watchingSeed ? hasUnsyncedStored ? {
+          ...storedRecord,
+          mode: normalizeWatchMode(storedRecord.mode, WATCH_MODES.WATCHING),
+          watchedEpisode: sanitizeWatchedEpisode(storedRecord.watchedEpisode, null) ?? sanitizeWatchedEpisode(watchingSeed.watchedEpisode, null),
+          remoteSource: WATCH_MODES.WATCHING
+        } : {
+          rating: hasNumericRating(watchingSeed) ? Number(watchingSeed.rating) : null,
+          review: String(watchingSeed.review ?? ""),
+          mode: WATCH_MODES.WATCHING,
+          modeSource: "remote",
+          watchedEpisode: sanitizeWatchedEpisode(
+            watchingSeed.watchedEpisode,
+            null
+          ),
+          remoteSource: WATCH_MODES.WATCHING,
+          syncedFromRemote: true
+        } : storedRecord;
         const inferred = this.inferRecordWatchMode(item);
-        this.recordRemoteSource = normalizeWatchMode(record?.remoteSource, null);
+        this.recordRemoteSource = watchingSeed ? WATCH_MODES.WATCHING : normalizeWatchMode(record?.remoteSource, null);
         if (this.recordRemoteSource === WATCH_MODES.ARCHIVED) {
           this.recordMode = WATCH_MODES.ARCHIVED;
           this.recordModeSource = "remote";
@@ -18288,7 +18337,7 @@ Source: Bilibili follow page in Tampermonkey`,
           this.recordModeSource = "auto";
         }
         this.recordWatchedEpisode = sanitizeWatchedEpisode(
-          record?.watchedEpisode,
+          record?.watchedEpisode ?? watchingSeed?.watchedEpisode,
           null
         );
         this.episodePickerOpen = false;
@@ -18304,8 +18353,8 @@ Source: Bilibili follow page in Tampermonkey`,
           this.loadReviewLexicon();
         }
         this.setRecordStatus(
-          matchingDraft ? this.recognitionDraftCrossPage ? "已载入最近未提交草稿" : "已恢复本机未同步草稿" : hasRecordContent(record) || this.recordRemoteSource === WATCH_MODES.WATCHING ? this.recordRemoteSource === WATCH_MODES.WATCHING ? "已载入缓存的在追记录" : "已载入本地草稿" : "尚未填写",
-          matchingDraft ? "warning" : ""
+          matchingDraft ? watchingSeed ? "已载入在追草稿" : this.recognitionDraftCrossPage ? "已载入最近未提交草稿" : "已恢复本机未同步草稿" : watchingSeed ? hasUnsyncedStored ? "已载入在追草稿" : "正在追 · 已载入追番记录" : hasRecordContent(record) || this.recordRemoteSource === WATCH_MODES.WATCHING ? this.recordRemoteSource === WATCH_MODES.WATCHING ? "已载入缓存的在追记录" : "已载入本地草稿" : "尚未填写",
+          matchingDraft || watchingSeed && hasUnsyncedStored ? "warning" : ""
         );
         const skipDraftCache = this.recordRemoteSource === WATCH_MODES.ARCHIVED || this.selectedResult?.matchedBy?.includes("watching-shelf") || Boolean(record?.syncedFromRemote) && !this.recordDirty;
         if (item?.id && !matchingDraft && !skipDraftCache) {
@@ -18499,15 +18548,32 @@ Source: Bilibili follow page in Tampermonkey`,
       this.recordDirty = false;
       clearTimeout(this.draftSaveTimer);
       this.draftSaveTimer = null;
-      this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
-      if (this.recordItem?.id) {
-        this.recognitionCache?.clearItem(this.recordItem.id);
+      const keepWatchingDraft = normalizedSource === WATCH_MODES.WATCHING && !this.selectedResult?.matchedBy?.includes("watching-shelf") && Boolean(this.recordItem?.id);
+      if (keepWatchingDraft) {
+        this.recognitionCache?.save(this.activeRecognitionDraftPageUrl(), {
+          item: this.recordItem,
+          selectedResult: this.selectedResult?.item?.id === this.recordItem.id ? this.selectedResult : null,
+          recognitionResult: this.currentResult,
+          rating: this.recordRating,
+          review: this.reviewInput.value,
+          mode: WATCH_MODES.WATCHING,
+          modeSource: "remote",
+          watchedEpisode: this.recordWatchedEpisode,
+          remoteSource: WATCH_MODES.WATCHING,
+          syncedFromRemote: true,
+          updatedAt: record?.updatedAt
+        });
+      } else {
+        this.recognitionCache?.clear(this.activeRecognitionDraftPageUrl());
+        if (this.recordItem?.id) {
+          this.recognitionCache?.clearItem(this.recordItem.id);
+        }
+        if (record?.id && record.id !== this.recordItem?.id) {
+          this.recognitionCache?.clearItem(record.id);
+        }
+        this.recognitionDraftPageUrl = null;
+        this.recognitionDraftCrossPage = false;
       }
-      if (record?.id && record.id !== this.recordItem?.id) {
-        this.recognitionCache?.clearItem(record.id);
-      }
-      this.recognitionDraftPageUrl = null;
-      this.recognitionDraftCrossPage = false;
       this.syncRecordRating();
       this.syncRecordWatchState();
       this.personalRecordStore?.save(
